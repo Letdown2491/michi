@@ -79,7 +79,7 @@ unsafe fn headless_display() -> Result<*mut ffi::WPEDisplay> {
     }
 }
 
-fn register(
+pub(crate) fn register(
     parent: GType,
     name: &'static std::ffi::CStr,
     class_size: usize,
@@ -125,6 +125,7 @@ unsafe extern "C" fn display_class_init(class: gpointer, _: gpointer) {
         (*class).get_egl_display = Some(display_get_egl_display);
         (*class).get_drm_device = Some(display_get_drm_device);
         (*class).get_keymap = Some(display_get_keymap);
+        (*class).get_clipboard = Some(crate::clipboard::display_get_clipboard);
     }
 }
 

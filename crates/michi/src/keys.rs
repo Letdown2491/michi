@@ -55,3 +55,13 @@ fn char_keysym(c: char) -> u32 {
         0x0100_0000 | code
     }
 }
+
+/// Whether a key press pastes: Ctrl+V, Ctrl+Shift+V or Shift+Insert.
+pub fn is_paste(keystroke: &Keystroke) -> bool {
+    let m = &keystroke.modifiers;
+    match keystroke.key.as_str() {
+        "v" => m.control && !m.alt,
+        "insert" => m.shift && !m.control && !m.alt,
+        _ => false,
+    }
+}

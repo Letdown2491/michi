@@ -17,13 +17,15 @@ use michi_engine::{Button, Engine, Modifiers, NewPage, Page, Profile, Security};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::presenter::Presenter;
-use crate::tabs::{PinnedStore, Tab, TabSink, UiState, address_for, host};
+use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for, host};
 use crate::{blocklists, keys, niri, pump};
 
 mod find_bar;
+mod page_menu;
 mod zoom;
 
 use find_bar::FindState;
+use page_menu::PageMenu;
 use zoom::ZoomStore;
 
 actions!(
@@ -88,6 +90,9 @@ enum PageEvent {
     /// A link to open in a new tab, next to the tab it came from.
     OpenLink { uri: String, opener: u64, switch: bool },
     FindResult { tab: u64, count: u32 },
+    Menu { tab: u64, target: michi_engine::MenuTarget },
+    /// A page copied this text.
+    Copied(String),
 }
 
 /// A tab being dragged to a new place in the list.
@@ -130,12 +135,16 @@ pub struct Browser {
     active: u64,
     next_id: u64,
     pinned_store: PinnedStore,
+    session_store: SessionStore,
     address: Entity<InputState>,
     /// What the address bar shows while you're not typing in it.
     address_shown: String,
     page_focus: FocusHandle,
     menu: Option<(u64, Point<Pixels>)>,
     ui: UiState,
+    page_menu: Option<PageMenu>,
+    /// Where the pointer last right-clicked the page, in window coordinates.
+    right_click_at: Rc<Cell<Point<Pixels>>>,
     find_input: Entity<InputState>,
     find: FindState,
     zoom: ZoomStore,
@@ -175,13 +184,18 @@ impl Browser {
         let current: Rc<RefCell<Option<Rc<Page>>>> = Rc::default();
         let page_bounds = Rc::new(Cell::new(Bounds::default()));
         let page_clicked = Rc::new(Cell::new(false));
+        let right_click_at = Rc::new(Cell::new(Point::default()));
         {
             let current = current.clone();
             let page_bounds = page_bounds.clone();
             let page_clicked = page_clicked.clone();
+            let right_click_at = right_click_at.clone();
             composition.on_input(surface.id(), move |input| {
-                if matches!(input, PlatformInput::MouseDown(_)) {
-                    page_clicked.set(true);
+                match input {
+                    // A right-click opens the page's menu, which a click closes.
+                    PlatformInput::MouseDown(e) if e.button == MouseButton::Right => right_click_at.set(e.position),
+                    PlatformInput::MouseDown(_) => page_clicked.set(true),
+                    _ => {}
                 }
                 if let Some(page) = current.borrow().as_ref() {
                     forward_pointer(page, page_bounds.get(), input);
@@ -224,11 +238,14 @@ impl Browser {
             active: 0,
             next_id: 1,
             pinned_store: PinnedStore::new(&profile_dir),
+            session_store: SessionStore::new(&profile_dir),
             address,
             address_shown: String::new(),
             page_focus: cx.focus_handle(),
             menu: None,
             ui: UiState::load(&profile_dir),
+            page_menu: None,
+            right_click_at,
             find_input: Self::find_input(window, cx),
             find: FindState::default(),
             zoom: ZoomStore::load(&profile_dir),
@@ -242,12 +259,29 @@ impl Browser {
             tab.pinned = Some(url);
             browser.tabs.push(tab);
         }
+        // Last time's open tabs come back without their pages, which load
+        // when each tab is first shown.
+        let session = browser.session_store.load();
+        let pinned_ids: Vec<u64> = browser.tabs.iter().map(|tab| tab.id).collect();
+        let mut open_ids = Vec::new();
+        for (url, title) in session.open {
+            let mut tab = Tab::new(browser.take_id());
+            tab.uri = url;
+            tab.title = title.into();
+            open_ids.push(tab.id);
+            browser.tabs.push(tab);
+        }
+        let restored = match session.active {
+            Active::Pinned(index) => pinned_ids.get(index).copied(),
+            Active::Open(index) => open_ids.get(index).copied(),
+            Active::None => None,
+        };
         match uri {
             Some(uri) => {
                 let id = browser.open_tab(Some(&uri))?;
                 browser.activate(id, window, cx);
             }
-            None => match browser.tabs.first().map(|tab| tab.id) {
+            None => match restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
                 Some(id) => browser.activate(id, window, cx),
                 None => browser.new_tab(&NewTab, window, cx),
             },
@@ -267,6 +301,9 @@ impl Browser {
             })
             .detach();
         }
+
+        let events = browser.events.clone();
+        browser.engine.on_copy(move |text| events.borrow_mut().push(PageEvent::Copied(text)));
 
         // WebKit runs on GLib's main loop; see pump.rs.
         let window_handle = window.window_handle();
@@ -334,6 +371,8 @@ impl Browser {
         });
         self.connect_find(id, page);
         let events = self.events.clone();
+        page.on_context_menu(move |target| events.borrow_mut().push(PageEvent::Menu { tab: id, target }));
+        let events = self.events.clone();
         page.on_open_link(move |uri, switch| {
             events.borrow_mut().push(PageEvent::OpenLink { uri: uri.to_string(), opener: id, switch });
         });
@@ -369,6 +408,7 @@ impl Browser {
 
     fn activate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        self.page_menu = None;
         if id != self.active {
             self.close_find(&CloseFind, window, cx);
         }
@@ -533,6 +573,14 @@ impl Browser {
                     }
                     Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
                 },
+                PageEvent::Menu { tab, target } => {
+                    if tab == self.active {
+                        self.menu = None;
+                        self.page_menu = Some(PageMenu { tab, target, position: self.right_click_at.get() });
+                        cx.notify();
+                    }
+                }
+                PageEvent::Copied(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
                 PageEvent::FindResult { tab, count } => {
                     if tab == self.active && self.find.open {
                         self.find.matches = Some(count);
@@ -549,6 +597,7 @@ impl Browser {
         if self.page_clicked.take() {
             self.page_focus.focus(window, cx);
             self.menu = None;
+            self.page_menu = None;
             changed = true;
         }
         if changed {
@@ -605,6 +654,12 @@ impl Browser {
             input.select_all(window, cx);
         });
     }
+}
+
+/// Lets pages paste what's on the system clipboard.
+fn share_clipboard(engine: &Engine, cx: &mut gpui::App) {
+    let text = cx.read_from_clipboard().and_then(|item| item.text());
+    engine.set_clipboard_text(text.as_deref());
 }
 
 fn sync_after_dispatch(this: &gpui::WeakEntity<Browser>, window: AnyWindowHandle, cx: &mut gpui::AsyncApp) -> bool {
@@ -720,6 +775,9 @@ fn icon_button(id: impl Into<SharedString>, path: &'static str, _label: &'static
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Every change to the tabs ends in a render, so this keeps the
+        // session file current. It's only written when something changed.
+        self.session_store.save(&self.tabs, self.active);
         let find_field = self.find.open.then(|| self.render_find_field(cx));
         let width = f32::from(window.viewport_size().width);
         let narrow = width - SIDEBAR_WIDTH < READING_WIDTH;
@@ -870,12 +928,16 @@ impl Render for Browser {
 
         let key_page = self.current.clone();
         let key_up_page = self.current.clone();
+        let key_engine = self.engine.clone();
         let page_area = div()
             .id("page")
             .flex_1()
             .min_h_0()
             .track_focus(&self.page_focus)
-            .on_key_down(move |event: &KeyDownEvent, _, _| {
+            .on_key_down(move |event: &KeyDownEvent, _, cx| {
+                if keys::is_paste(&event.keystroke) {
+                    share_clipboard(&key_engine, cx);
+                }
                 if let Some((keyval, _)) = keys::keyval(&event.keystroke)
                     && let Some(page) = key_page.borrow().as_ref()
                 {
@@ -925,6 +987,9 @@ impl Render for Browser {
                     .child(page_area),
             );
 
+        if let Some(menu) = self.render_page_menu(cx) {
+            root = root.child(menu);
+        }
         if let Some((id, position)) = self.menu
             && let Some(tab) = self.tab(id)
         {

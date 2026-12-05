@@ -1,0 +1,172 @@
+//! The menu for right-clicks in a page: links, images, video, text fields
+//! and selected text each bring their own commands.
+
+use gpui::{
+    ClickEvent, Context, ParentElement, Pixels, Point, SharedString, Styled, anchored, deferred, div, prelude::*, px,
+    rgb,
+};
+use michi_engine::{Edit, MenuTarget};
+
+use super::{Back, Browser, Forward, LINE, Reload, SELECTED, TEXT, share_clipboard};
+
+pub(super) struct PageMenu {
+    pub tab: u64,
+    pub target: MenuTarget,
+    pub position: Point<Pixels>,
+}
+
+/// One thing the menu can do.
+#[derive(Clone)]
+enum Command {
+    OpenInNewTab(String),
+    Copy(String),
+    Save(String),
+    Edit(Edit),
+    Back,
+    Forward,
+    Reload,
+}
+
+/// The menu's items for a target, in groups.
+fn groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
+    let mut groups = Vec::new();
+    if let Some(link) = &target.link {
+        groups.push(vec![
+            ("Open link in new tab", Command::OpenInNewTab(link.clone())),
+            ("Copy link", Command::Copy(link.clone())),
+        ]);
+    }
+    if let Some(image) = &target.image {
+        groups.push(vec![
+            ("Open image in new tab", Command::OpenInNewTab(image.clone())),
+            ("Save image", Command::Save(image.clone())),
+            ("Copy image address", Command::Copy(image.clone())),
+        ]);
+    }
+    if let Some(media) = &target.media {
+        groups.push(vec![
+            ("Open video in new tab", Command::OpenInNewTab(media.clone())),
+            ("Save video", Command::Save(media.clone())),
+            ("Copy video address", Command::Copy(media.clone())),
+        ]);
+    }
+    if target.editable {
+        groups.push(vec![
+            ("Cut", Command::Edit(Edit::Cut)),
+            ("Copy", Command::Edit(Edit::Copy)),
+            ("Paste", Command::Edit(Edit::Paste)),
+            ("Select all", Command::Edit(Edit::SelectAll)),
+        ]);
+    } else if target.selection {
+        groups.push(vec![("Copy", Command::Edit(Edit::Copy))]);
+    }
+    if groups.is_empty() {
+        groups.push(vec![("Back", Command::Back), ("Forward", Command::Forward), ("Reload", Command::Reload)]);
+    }
+    groups
+}
+
+impl Browser {
+    fn run(&mut self, command: Command, window: &mut gpui::Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.page_menu.take() else { return };
+        let page = self.tab(menu.tab).and_then(|tab| tab.page.clone());
+        match command {
+            Command::OpenInNewTab(uri) => match self.open_tab(Some(&uri)) {
+                Ok(id) => self.place_next_to(id, menu.tab),
+                Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
+            },
+            Command::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+            Command::Save(uri) => {
+                if let Some(page) = page {
+                    page.download(&uri);
+                }
+            }
+            Command::Edit(edit) => {
+                if let Some(page) = page {
+                    if matches!(edit, Edit::Paste) {
+                        share_clipboard(&self.engine, cx);
+                    }
+                    page.edit(edit);
+                }
+                self.page_focus.focus(window, cx);
+            }
+            Command::Back => self.back(&Back, window, cx),
+            Command::Forward => self.forward(&Forward, window, cx),
+            Command::Reload => self.reload(&Reload, window, cx),
+        }
+        cx.notify();
+    }
+
+    pub(super) fn render_page_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let menu = self.page_menu.as_ref()?;
+        let can_back = self.active_page().is_some_and(|p| p.can_go_back());
+        let can_forward = self.active_page().is_some_and(|p| p.can_go_forward());
+        let mut list = div()
+            .id("page-menu")
+            .w(px(220.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(0x1b1a18))
+            .border_1()
+            .border_color(rgb(0x2e2d2a))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                b.page_menu = None;
+                cx.notify();
+            }));
+        for (index, group) in groups(&menu.target).into_iter().enumerate() {
+            if index > 0 {
+                list = list.child(div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(rgb(LINE)));
+            }
+            for (position, (label, command)) in group.into_iter().enumerate() {
+                let enabled = match command {
+                    Command::Back => can_back,
+                    Command::Forward => can_forward,
+                    _ => true,
+                };
+                let id = SharedString::from(format!("page-menu-{index}-{position}"));
+                list = list.child(
+                    div()
+                        .id(id)
+                        .h(px(30.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .when(enabled, |item| {
+                            item.hover(|s| s.bg(rgb(SELECTED))).on_click(cx.listener(
+                                move |b, _: &ClickEvent, window, cx| b.run(command.clone(), window, cx),
+                            ))
+                        })
+                        .when(!enabled, |item| item.opacity(0.45))
+                        .child(label),
+                );
+            }
+        }
+        Some(deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(list)).into_any_element())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn labels(target: &MenuTarget) -> Vec<Vec<&'static str>> {
+        groups(target).into_iter().map(|g| g.into_iter().map(|(label, _)| label).collect()).collect()
+    }
+
+    #[test]
+    fn offers_what_was_clicked() {
+        assert_eq!(labels(&MenuTarget::default()), [["Back", "Forward", "Reload"]]);
+        let link_image = MenuTarget { link: Some("a".into()), image: Some("b".into()), ..Default::default() };
+        assert_eq!(labels(&link_image)[0], ["Open link in new tab", "Copy link"]);
+        assert_eq!(labels(&link_image)[1][1], "Save image");
+        let field = MenuTarget { editable: true, selection: true, ..Default::default() };
+        assert_eq!(labels(&field), [["Cut", "Copy", "Paste", "Select all"]]);
+        let text = MenuTarget { selection: true, ..Default::default() };
+        assert_eq!(labels(&text), [["Copy"]]);
+    }
+}

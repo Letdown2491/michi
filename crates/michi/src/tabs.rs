@@ -266,3 +266,113 @@ impl UiState {
         }
     }
 }
+
+/// The open tabs, kept in the profile as `session.json` so they come back
+/// after a restart. Pinned tabs have their own file.
+pub struct SessionStore {
+    path: PathBuf,
+    /// What was last written, so unchanged sessions aren't written again.
+    written: RefCell<String>,
+}
+
+/// A saved session: open tabs as `(url, title)`, and which tab was active.
+#[derive(Debug, Default, PartialEq)]
+pub struct Session {
+    pub open: Vec<(String, String)>,
+    pub active: Active,
+}
+
+/// The tab that was active, by its place in its section.
+#[derive(Debug, Default, PartialEq, Clone, Copy)]
+pub enum Active {
+    #[default]
+    None,
+    Pinned(usize),
+    Open(usize),
+}
+
+impl SessionStore {
+    pub fn new(profile_dir: &Path) -> Self {
+        Self { path: profile_dir.join("session.json"), written: RefCell::default() }
+    }
+
+    pub fn load(&self) -> Session {
+        let Ok(text) = std::fs::read_to_string(&self.path) else { return Session::default() };
+        *self.written.borrow_mut() = text.clone();
+        parse_session(&text).unwrap_or_else(|| {
+            log::warn!("couldn't read {}", self.path.display());
+            Session::default()
+        })
+    }
+
+    /// Saves the tabs, if they've changed since the last save.
+    pub fn save(&self, tabs: &[Tab], active: u64) {
+        let text = session_json(tabs, active);
+        if *self.written.borrow() == text {
+            return;
+        }
+        // Written beside the old file and moved over it, so a crash mid-write
+        // can't lose the session.
+        let temporary = self.path.with_extension("json.new");
+        match std::fs::write(&temporary, &text).and_then(|()| std::fs::rename(&temporary, &self.path)) {
+            Ok(()) => *self.written.borrow_mut() = text,
+            Err(error) => log::warn!("couldn't save the session: {error}"),
+        }
+    }
+}
+
+fn session_json(tabs: &[Tab], active: u64) -> String {
+    let open: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_none() && !tab.uri.is_empty()).collect();
+    let pinned: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_some()).collect();
+    let active = match (
+        pinned.iter().position(|tab| tab.id == active),
+        open.iter().position(|tab| tab.id == active),
+    ) {
+        (Some(index), _) => serde_json::json!({ "pinned": index }),
+        (_, Some(index)) => serde_json::json!({ "open": index }),
+        _ => serde_json::Value::Null,
+    };
+    let open: Vec<_> =
+        open.iter().map(|tab| serde_json::json!({ "url": tab.uri, "title": tab.title.as_ref() })).collect();
+    serde_json::to_string_pretty(&serde_json::json!({ "open": open, "active": active }))
+        .expect("JSON values always serialize")
+}
+
+fn parse_session(text: &str) -> Option<Session> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let open = value["open"]
+        .as_array()?
+        .iter()
+        .filter_map(|tab| Some((tab["url"].as_str()?.to_string(), tab["title"].as_str().unwrap_or_default().to_string())))
+        .collect();
+    let index = |key: &str| value["active"][key].as_u64().map(|i| i as usize);
+    let active = match (index("pinned"), index("open")) {
+        (Some(i), _) => Active::Pinned(i),
+        (_, Some(i)) => Active::Open(i),
+        _ => Active::None,
+    };
+    Some(Session { open, active })
+}
+
+#[cfg(test)]
+mod session_tests {
+    use super::*;
+
+    fn tab(id: u64, uri: &str, pinned: bool) -> Tab {
+        let mut tab = Tab::new(id);
+        tab.uri = uri.into();
+        tab.title = format!("Title {id}").into();
+        tab.pinned = pinned.then(|| uri.to_string());
+        tab
+    }
+
+    #[test]
+    fn round_trips_open_tabs_and_the_active_one() {
+        let tabs = [tab(1, "https://p.org/", true), tab(2, "https://a.org/", false), tab(3, "", false), tab(4, "https://b.org/", false)];
+        let session = parse_session(&session_json(&tabs, 4)).unwrap();
+        assert_eq!(session.open, [("https://a.org/".into(), "Title 2".into()), ("https://b.org/".into(), "Title 4".into())]);
+        assert_eq!(session.active, Active::Open(1));
+        assert_eq!(parse_session(&session_json(&tabs, 1)).unwrap().active, Active::Pinned(0));
+        assert_eq!(parse_session(&session_json(&tabs, 3)).unwrap().active, Active::None);
+    }
+}
