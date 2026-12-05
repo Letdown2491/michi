@@ -11,7 +11,10 @@ pub mod host;
 mod install;
 mod scripts;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{App, BorrowAppContext, Global, RenderImage};
@@ -337,6 +340,29 @@ impl Extension {
     }
 
     /// The file an address path points to, if it's inside the extension.
+    /// A script of the extension's, for `executeScript`. Scripts are kept
+    /// once read, as extensions run the same ones on every page.
+    pub fn script(&self, path: &str) -> Option<Rc<str>> {
+        thread_local! {
+            static SCRIPTS: RefCell<HashMap<(PathBuf, String), Rc<str>>> = RefCell::default();
+        }
+        let file = self.file(path)?;
+        let key = (file, self.installed.version.clone());
+        if let Some(script) = SCRIPTS.with(|scripts| scripts.borrow().get(&key).cloned()) {
+            return Some(script);
+        }
+        let script: Rc<str> = std::fs::read_to_string(&key.0).ok()?.into();
+        SCRIPTS.with(|scripts| {
+            let mut scripts = scripts.borrow_mut();
+            // Kept small: old versions' scripts go once there are many.
+            if scripts.len() >= 64 {
+                scripts.clear();
+            }
+            scripts.insert(key, script.clone());
+        });
+        Some(script)
+    }
+
     pub fn file(&self, path: &str) -> Option<PathBuf> {
         let path = path.split(['?', '#']).next().unwrap_or("");
         self.file_decoded(&percent_decode(path.trim_start_matches('/')))

@@ -251,11 +251,7 @@ impl Engine {
         unsafe {
             let allowed = origins(allowed);
             let blocked = origins(blocked);
-            wk::webkit_web_context_initialize_notification_permissions(
-                wk::webkit_web_context_get_default(),
-                allowed,
-                blocked,
-            );
+            wk::webkit_web_context_initialize_notification_permissions(self.context, allowed, blocked);
             free_origins(allowed);
             free_origins(blocked);
         }

@@ -115,12 +115,62 @@ pub fn page_scripts(extension: &Extension, channel: &str, token: &str) -> Vec<Pa
     scripts
 }
 
-/// The small images the extension's scripts name that sites may load, as
-/// data URLs: sites' policies seldom let pages load from other schemes.
-/// Content scripts may come from any script, through `executeScript`.
+/// The small images the extension's content scripts name that sites may
+/// load, as data URLs: sites' policies seldom let pages load from other
+/// schemes. Content scripts may be any script, through `executeScript`,
+/// except those its own pages and background load. They're found once for
+/// each version, as every frame of every page carries them.
 fn inline_images(extension: &Extension) -> Map<String, Value> {
+    thread_local! {
+        static FOUND: std::cell::RefCell<std::collections::HashMap<(std::path::PathBuf, String), Map<String, Value>>> =
+            Default::default();
+    }
+    let key = (extension.dir.clone(), extension.installed.version.clone());
+    if let Some(found) = FOUND.with(|found| found.borrow().get(&key).cloned()) {
+        return found;
+    }
+    let images = find_inline_images(extension);
+    FOUND.with(|found| found.borrow_mut().insert(key, images.clone()));
+    images
+}
+
+/// The scripts an extension's own pages load, and its background's, which
+/// never run in sites' pages.
+fn page_only_scripts(extension: &Extension, pages: &[(String, std::path::PathBuf)]) -> Vec<String> {
+    let mut scripts: Vec<String> = extension.manifest["background"]["scripts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(extension.manifest["background"]["service_worker"].as_str())
+        .map(|s| s.trim_start_matches("./").trim_start_matches('/').to_string())
+        .collect();
+    for (path, file) in pages {
+        let Ok(html) = std::fs::read_to_string(file) else { continue };
+        let dir = path.rsplit_once('/').map_or("", |(dir, _)| dir);
+        let mut rest = html.as_str();
+        while let Some(at) = rest.find("src=") {
+            rest = &rest[at + 4..];
+            let Some(quote) = rest.chars().next().filter(|c| *c == '"' || *c == '\'') else { continue };
+            let Some(end) = rest[1..].find(quote) else { break };
+            let src = &rest[1..1 + end];
+            if !src.contains(':') && src.ends_with(".js") {
+                let src = match src.strip_prefix('/') {
+                    Some(absolute) => absolute.to_string(),
+                    None if dir.is_empty() => src.trim_start_matches("./").to_string(),
+                    None => format!("{dir}/{}", src.trim_start_matches("./")),
+                };
+                scripts.push(src);
+            }
+        }
+    }
+    scripts
+}
+
+fn find_inline_images(extension: &Extension) -> Map<String, Value> {
     let mut candidates = Vec::new();
     let mut scripts = Vec::new();
+    let mut pages = Vec::new();
     let mut dirs = vec![(extension.dir.clone(), String::new())];
     while let Some((dir, prefix)) = dirs.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else { continue };
@@ -135,7 +185,11 @@ fn inline_images(extension: &Extension) -> Map<String, Value> {
             let size = entry.metadata().map(|m| m.len()).unwrap_or(u64::MAX);
             let mime = match name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).as_deref() {
                 Some("js") => {
-                    scripts.push(entry.path());
+                    scripts.push((path, entry.path()));
+                    continue;
+                }
+                Some("html" | "htm") => {
+                    pages.push((path, entry.path()));
                     continue;
                 }
                 Some("svg") => "image/svg+xml",
@@ -149,8 +203,10 @@ fn inline_images(extension: &Extension) -> Map<String, Value> {
             }
         }
     }
+    let page_only = page_only_scripts(extension, &pages);
+    scripts.retain(|(path, _)| !page_only.contains(path));
     let mut images = Map::new();
-    for script in scripts {
+    for (_, script) in scripts {
         if candidates.is_empty() {
             break;
         }

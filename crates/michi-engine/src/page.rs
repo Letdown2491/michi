@@ -45,6 +45,8 @@ impl Page {
                 wk::webkit_web_view_get_type(),
                 c"display".as_ptr(),
                 engine.display,
+                c"web-context".as_ptr(),
+                engine.context,
                 c"network-session".as_ptr(),
                 profile.session,
                 c"user-content-manager".as_ptr(),
@@ -527,6 +529,64 @@ impl Page {
             }
         }
         crate::wake();
+    }
+
+    /// The page's history, to restore it in a new page with
+    /// [`Page::restore_history`] once this one is gone.
+    pub fn history(&self) -> Option<Vec<u8>> {
+        unsafe {
+            let state = wk::webkit_web_view_get_session_state(self.web_view);
+            if state.is_null() {
+                return None;
+            }
+            let bytes = wk::webkit_web_view_session_state_serialize(state);
+            wk::webkit_web_view_session_state_unref(state);
+            if bytes.is_null() {
+                return None;
+            }
+            let mut size = 0;
+            let data = glib_sys::g_bytes_get_data(bytes, &mut size) as *const u8;
+            let copy = if data.is_null() { Vec::new() } else { std::slice::from_raw_parts(data, size).to_vec() };
+            glib_sys::g_bytes_unref(bytes);
+            Some(copy)
+        }
+    }
+
+    /// Restores a history from [`Page::history`], and loads the page it was
+    /// on. Gives false if the history can't be read.
+    pub fn restore_history(&self, history: &[u8]) -> bool {
+        unsafe {
+            let bytes = glib_sys::g_bytes_new(history.as_ptr().cast(), history.len());
+            let state = wk::webkit_web_view_session_state_new(bytes);
+            glib_sys::g_bytes_unref(bytes);
+            if state.is_null() {
+                return false;
+            }
+            wk::webkit_web_view_restore_session_state(self.web_view, state);
+            wk::webkit_web_view_session_state_unref(state);
+            let list = wk::webkit_web_view_get_back_forward_list(self.web_view);
+            let current = wk::webkit_back_forward_list_get_current_item(list);
+            if current.is_null() {
+                return false;
+            }
+            wk::webkit_web_view_go_to_back_forward_list_item(self.web_view, current);
+        }
+        crate::wake();
+        true
+    }
+
+    /// Whether the page is playing sound.
+    pub fn is_playing_audio(&self) -> bool {
+        unsafe { wk::webkit_web_view_is_playing_audio(self.web_view) != glib_sys::GFALSE }
+    }
+
+    /// Turns off keeping left pages in memory for going back, for pages no
+    /// one goes back in, such as extension pages.
+    pub fn without_page_cache(&self) {
+        unsafe {
+            let settings = wk::webkit_web_view_get_settings(self.web_view);
+            wk::webkit_settings_set_enable_page_cache(settings, glib_sys::GFALSE);
+        }
     }
 
     /// Makes the page see-through where it draws nothing, for pages shown

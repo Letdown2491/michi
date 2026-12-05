@@ -256,7 +256,26 @@ if (content && window === window.top) {
     frame.chain = frame.chain.then(() => hello).then(() => call(name, details));
     return frame.chain;
   };
-  let watching = false;
+  // Every frame while one shows, so it follows the page as it scrolls;
+  // otherwise once a second, and at once when the reader does something
+  // that may show one. Not at all while the page is hidden.
+  let watching = false, mode = null, timer = 0;
+  const next = (any, shownAny) => {
+    watching = any;
+    mode = null;
+    if (!any || document.hidden) return;
+    if (shownAny) { mode = "frame"; requestAnimationFrame(watch); }
+    else { mode = "timer"; timer = setTimeout(watch, 1000); }
+  };
+  const kick = () => {
+    if (!watching || mode === "frame" || document.hidden) return;
+    if (mode === "timer") clearTimeout(timer);
+    mode = "frame";
+    requestAnimationFrame(watch);
+  };
+  for (const type of ["focusin", "pointerdown", "keydown", "input", "scroll", "resize", "transitionend", "animationend", "visibilitychange"]) {
+    EventTarget.prototype.addEventListener.call(window, type, kick, { capture: true, passive: true });
+  }
   const watch = () => {
     let any = false, shownAny = false;
     for (const frame of frames.values()) {
@@ -280,9 +299,7 @@ if (content && window === window.top) {
         queue(frame, "frameRect", { id: frame.id, x: r.left, y: r.top, width: r.width, height: r.height, shown }).catch(() => {});
       }
     }
-    watching = any;
-    // Every frame while one shows, so it follows the page as it scrolls.
-    if (any) shownAny ? requestAnimationFrame(watch) : setTimeout(watch, 200);
+    next(any, shownAny);
   };
   const adopt = (element, url) => {
     let frame = byElement.get(element);
@@ -299,7 +316,7 @@ if (content && window === window.top) {
       byElement.delete(element);
       setAttribute.call(element, "src", url);
     });
-    if (!watching) { watching = true; requestAnimationFrame(watch); }
+    if (!watching) { watching = true; mode = null; kick(); }
   };
   const ours = (element, value) => element instanceof HTMLIFrameElement && String(value).startsWith(prefix);
   Element.prototype.setAttribute = function (name, value) {

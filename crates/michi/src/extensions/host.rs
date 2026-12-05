@@ -253,7 +253,7 @@ impl Host {
     }
 
     /// Delivers an event already made JSON, which many contexts can share.
-    fn deliver_json(&mut self, id: &str, event: Rc<str>) {
+    pub fn deliver_json(&mut self, id: &str, event: Rc<str>) {
         let Some(context) = self.contexts.get_mut(id) else { return };
         context.queued_bytes += event.len();
         context.queue.push(event);
@@ -330,7 +330,9 @@ impl Host {
     pub fn forget_tab(&mut self, tab: i64) {
         for running in self.running.values_mut() {
             running.action.tab_values.remove(&tab);
-            running.action.tab_icons.remove(&tab);
+            if let Some(icon) = running.action.tab_icons.remove(&tab) {
+                crate::tabs::retire(icon);
+            }
         }
     }
 

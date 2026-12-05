@@ -501,6 +501,16 @@ impl Browser {
         let events = browser.events.clone();
         browser.engine.on_copy(move |text| events.borrow_mut().push(PageEvent::Copied(text)));
 
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+                if this.update(cx, |browser, _| browser.put_away_idle_tabs()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
         // WebKit runs on GLib's main loop; see pump.rs.
         browser.start_extensions(cx);
         let mut presenters = vec![presenter, browser.ext.presenter()];
@@ -545,6 +555,8 @@ impl Browser {
         let (width, height) = self.page_size.get();
         let sink = TabSink { presenter: self.presenter.clone(), shown: shown.clone() };
         let page = Page::new(&self.engine, &self.profile, width, height, Box::new(sink))?;
+        // Drawn once its tab is shown.
+        page.set_visible(false);
         page.set_scale(self.scale.get());
         let settings = settings::get(cx);
         page.set_font_sizes(settings.font_size, settings.minimum_font_size);
@@ -620,21 +632,12 @@ impl Browser {
                 page.set_visible(false);
             }
         }
-        // A pinned tab opens its page the first time it's shown.
-        if self.tab(id).is_some_and(|tab| tab.page.is_none() && !tab.is_settings()) {
-            let shown = self.tab(id).map(|tab| tab.shown.clone()).unwrap_or_default();
-            match self.create_page(&shown, cx) {
-                Ok(page) => {
-                    self.connect_page(id, &page);
-                    let tab = self.tab_mut(id).expect("checked above");
-                    let start = tab.pinned.clone().unwrap_or_else(|| tab.uri.clone());
-                    page.load_uri(&start);
-                    tab.page = Some(page);
-                }
-                Err(error) => log::error!("couldn't open the tab: {error:#}"),
-            }
+        if let Some(old) = self.tab_mut(self.active).filter(|tab| tab.id != id) {
+            old.hidden_since = Some(std::time::Instant::now());
         }
-        let Some(tab) = self.tab(id) else { return };
+        self.open_page(id, cx);
+        let Some(tab) = self.tab_mut(id) else { return };
+        tab.hidden_since = None;
         tab.shown.set(true);
         let page = tab.page.clone();
         self.active = id;
@@ -650,6 +653,69 @@ impl Browser {
         self.show_address(window, cx);
         self.page_focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Gives a tab without a page one: a pinned tab the first time it's
+    /// used, or a tab put away to save memory, which gets its history back.
+    fn open_page(&mut self, id: u64, cx: &gpui::App) {
+        let needs_page = |tab: &Tab| {
+            tab.page.is_none()
+                && !tab.is_settings()
+                && (!tab.uri.is_empty() || tab.pinned.is_some() || tab.history.is_some())
+        };
+        if !self.tab(id).is_some_and(needs_page) {
+            return;
+        }
+        let shown = self.tab(id).map(|tab| tab.shown.clone()).unwrap_or_default();
+        match self.create_page(&shown, cx) {
+            Ok(page) => {
+                self.connect_page(id, &page);
+                let tab = self.tab_mut(id).expect("checked above");
+                let restored = tab.history.take().is_some_and(|history| page.restore_history(&history));
+                if !restored {
+                    let start =
+                        if tab.uri.is_empty() { tab.pinned.clone().unwrap_or_default() } else { tab.uri.clone() };
+                    page.load_uri(&start);
+                }
+                tab.page = Some(page);
+            }
+            Err(error) => log::error!("couldn't open the tab: {error:#}"),
+        }
+    }
+
+    /// Puts away the pages of tabs hidden for a while, and of the tabs
+    /// hidden longest while more than a few pages are open, keeping their
+    /// history. Tabs playing sound, loading, or not showing a web page
+    /// stay.
+    fn put_away_idle_tabs(&mut self) {
+        const AFTER: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+        const MOST_PAGES: usize = 5;
+        let mut idle: Vec<(std::time::Instant, u64)> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != self.active && !tab.loading && michi_engine::url::is_web(&tab.uri))
+            .filter(|tab| tab.page.as_ref().is_some_and(|page| !page.is_playing_audio()))
+            .filter_map(|tab| Some((tab.hidden_since?, tab.id)))
+            .collect();
+        idle.sort();
+        let open = self.tabs.iter().filter(|tab| tab.page.is_some()).count();
+        let mut over = open.saturating_sub(MOST_PAGES);
+        let mut put_away = false;
+        for (since, id) in idle {
+            if over == 0 && since.elapsed() < AFTER {
+                continue;
+            }
+            over = over.saturating_sub(1);
+            let Some(tab) = self.tab_mut(id) else { continue };
+            let Some(page) = tab.page.take() else { continue };
+            tab.history = page.history();
+            put_away = true;
+            log::debug!("put away a hidden tab's page");
+        }
+        if put_away {
+            // Only now does the memory come back.
+            self.profile.end_idle_processes();
+        }
     }
 
     fn show_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -672,16 +738,16 @@ impl Browser {
         }
         if let Some(page) = self.active_page() {
             page.load_uri(&uri);
-        } else if self.tab(self.active).is_some_and(Tab::is_settings) {
-            // The settings tab becomes a web page.
             if let Some(tab) = self.tab_mut(self.active) {
-                tab.uri = uri.clone();
+                tab.uri = uri;
+            }
+        } else {
+            // An empty tab, or the settings tab, becomes a web page.
+            if let Some(tab) = self.tab_mut(self.active) {
+                tab.uri = uri;
                 tab.title = SharedString::default();
             }
             self.activate(self.active, window, cx);
-        }
-        if let Some(tab) = self.tab_mut(self.active) {
-            tab.uri = uri;
         }
         self.address_shown.clear();
         self.show_address(window, cx);
@@ -713,6 +779,8 @@ impl Browser {
         } else {
             self.tabs.remove(index);
         }
+        // Its web process would otherwise linger in WebKit's cache.
+        self.profile.end_idle_processes();
         if was_active {
             *self.current.borrow_mut() = None;
             // The tab below, or failing that the one above.
@@ -944,14 +1012,14 @@ impl Browser {
         cx.notify();
     }
 
+    /// Opens an empty tab. It gets a page once an address is typed.
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        match self.open_tab(None, cx) {
-            Ok(id) => {
-                self.activate(id, window, cx);
-                self.focus_address(&FocusAddress, window, cx);
-            }
-            Err(error) => log::error!("couldn't open a tab: {error:#}"),
-        }
+        let tab = Tab::new(self.take_id());
+        let id = tab.id;
+        let at = self.pinned_count();
+        self.tabs.insert(at, tab);
+        self.activate(id, window, cx);
+        self.focus_address(&FocusAddress, window, cx);
     }
 
     fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
@@ -1098,6 +1166,7 @@ impl Render for Browser {
         // Every change to the tabs ends in a render, so this keeps the
         // session file current. It's only written when something changed.
         self.session_store.save(&self.tabs, self.active);
+        crate::tabs::free_retired(window, cx);
         let find_field = self.find.open.then(|| self.render_find_field(cx));
         let permission_prompt = self.render_permission_prompt(cx);
         let downloads_button = self.render_downloads_button(window, cx);

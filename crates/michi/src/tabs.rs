@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui::{RenderImage, SharedString};
 use michi_engine::url::site_of;
@@ -32,6 +33,10 @@ pub struct Tab {
     icon_site: String,
     /// The page's icons version the icon was read from.
     icons_version: usize,
+    /// When the tab was last hidden; `None` while it's shown.
+    pub hidden_since: Option<Instant>,
+    /// The history of a page put away to save memory, for when it's back.
+    pub history: Option<Vec<u8>>,
 }
 
 impl Tab {
@@ -50,6 +55,8 @@ impl Tab {
             icon: None,
             icon_site: String::new(),
             icons_version: 0,
+            hidden_since: Some(Instant::now()),
+            history: None,
         }
     }
 
@@ -109,13 +116,17 @@ impl Tab {
         if version != self.icons_version {
             self.icons_version = version;
             if let Some(icon) = page.icon().and_then(render_image) {
-                self.icon = Some(icon);
+                if let Some(old) = self.icon.replace(icon) {
+                    retire(old);
+                }
                 self.icon_site = site.to_string();
                 return true;
             }
         }
-        if self.icon.is_some() && site != self.icon_site {
-            self.icon = None;
+        if site != self.icon_site
+            && let Some(old) = self.icon.take()
+        {
+            retire(old);
             return true;
         }
         false
@@ -232,6 +243,31 @@ mod tests {
         assert_eq!(address_for("  ", DDG), None);
         assert_eq!(address_for("tea", "https://kagi.com/search?q=%s").unwrap(), "https://kagi.com/search?q=tea");
         assert_eq!(address_for("michi:settings", DDG).unwrap(), "michi:settings");
+    }
+}
+
+thread_local! {
+    static RETIRED: RefCell<Vec<Arc<RenderImage>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Hands over an image that's no longer shown, so GPUI frees its texture
+/// on the next draw. GPUI keeps every image it has drawn otherwise.
+pub fn retire(image: Arc<RenderImage>) {
+    RETIRED.with(|retired| retired.borrow_mut().push(image));
+}
+
+/// Frees the textures of retired images. Call while drawing.
+pub fn free_retired(window: &mut gpui::Window, cx: &mut gpui::App) {
+    for image in RETIRED.with(|retired| std::mem::take(&mut *retired.borrow_mut())) {
+        cx.drop_image(image, Some(window));
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        if let Some(icon) = self.icon.take() {
+            retire(icon);
+        }
     }
 }
 

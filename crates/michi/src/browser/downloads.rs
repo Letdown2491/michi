@@ -204,7 +204,15 @@ impl Browser {
                 cx.notify();
             }))
             .child(header);
-        let mut rows = div().id("downloads-rows").max_h(px(400.)).overflow_y_scroll().flex().flex_col().gap(px(2.));
+        // Previews are kept only while the list is open, then freed.
+        let mut rows = div()
+            .image_cache(gpui::retain_all("download-previews"))
+            .id("downloads-rows")
+            .max_h(px(400.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
         for item in &self.downloads.items {
             rows = rows.child(self.render_download(item, cx));
         }

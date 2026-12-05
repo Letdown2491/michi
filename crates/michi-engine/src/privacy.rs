@@ -125,6 +125,27 @@ impl Profile {
     }
 }
 
+impl Profile {
+    /// Ends the web processes of closed pages. WebKit keeps up to 32 of them
+    /// running in case their sites come back, each holding 50 to 200 MB;
+    /// clearing the memory cache is the one way to end them early. Pages
+    /// still open lose only their in-memory cache.
+    pub fn end_idle_processes(&self) {
+        unsafe {
+            let manager = wk::webkit_network_session_get_website_data_manager(self.session);
+            wk::webkit_website_data_manager_clear(
+                manager,
+                wk::WEBKIT_WEBSITE_DATA_MEMORY_CACHE,
+                0,
+                std::ptr::null_mut(),
+                None,
+                std::ptr::null_mut(),
+            );
+        }
+        crate::wake();
+    }
+}
+
 unsafe extern "C" fn cleared(source: *mut GObject, result: *mut gio_sys::GAsyncResult, data: gpointer) {
     let done = unsafe { Box::from_raw(data as *mut ClearDone) };
     let mut error = std::ptr::null_mut();

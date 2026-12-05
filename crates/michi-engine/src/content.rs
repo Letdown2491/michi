@@ -330,7 +330,7 @@ impl Engine {
         let name = CString::new(scheme).unwrap_or_default();
         let handler: Box<SchemeHandler> = Box::new(Box::new(handler));
         unsafe {
-            let context = wk::webkit_web_context_get_default();
+            let context = self.context;
             wk::webkit_web_context_register_uri_scheme(
                 context,
                 name.as_ptr(),

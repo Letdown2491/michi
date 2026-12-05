@@ -312,6 +312,10 @@ impl Browser {
             match Page::new(&self.engine, &self.profile, 800, 600, Box::new(Discard)) {
                 Ok(page) => {
                     let page = Rc::new(page);
+                    // Never on screen, so it shouldn't draw; no one goes
+                    // back in it.
+                    page.set_visible(false);
+                    page.without_page_cache();
                     self.connect_extension_page(&page, &extension);
                     page.load_uri(&url);
                     running.background = Some(page);
@@ -560,6 +564,9 @@ impl Browser {
             content,
         };
         let top = found.top;
+        if call != "poll" {
+            log::trace!("{host} {} {call}", if content { "content" } else { "page" });
+        }
         // Content scripts run in pages that may be hostile, so they get
         // only what content scripts get elsewhere; the rest is for the
         // extension's own pages.
@@ -697,6 +704,9 @@ impl Browser {
                 let sink = OverlaySink { target: target.clone() };
                 let page = background.new_related(&self.engine, 300, 100, Box::new(sink)).map_err(|e| e.to_string())?;
                 let page = Rc::new(page);
+                // Drawn only while it has a place on screen.
+                page.set_visible(false);
+                page.without_page_cache();
                 page.set_transparent();
                 page.set_scale(self.scale.get());
                 if let Some(owner) = self.tab_for_page(caller.page).and_then(|t| t.page.clone()) {
@@ -704,7 +714,6 @@ impl Browser {
                 }
                 self.connect_extension_page(&page, &extension);
                 page.load_uri(url);
-                page.set_visible(true);
                 self.ext.overlays.insert(
                     id,
                     Overlay {
@@ -767,6 +776,7 @@ impl Browser {
         slot.used_by = None;
         *slot.page.borrow_mut() = None;
         *overlay.target.borrow_mut() = None;
+        overlay.page.set_visible(false);
         slot.presenter.borrow_mut().set_hidden(true);
         if let Ok(platform) = slot.surface.platform_surface() {
             platform.set_visible(false).ok();
@@ -827,8 +837,7 @@ impl Browser {
                     *slot.page.borrow_mut() = Some(overlay.page.clone());
                     *overlay.target.borrow_mut() = Some(slot.presenter.clone());
                     slot.presenter.borrow_mut().set_hidden(false);
-                    // Draws again, now that its frames have somewhere to go.
-                    overlay.page.set_visible(false);
+                    // Draws, now that its frames have somewhere to go.
                     overlay.page.set_visible(true);
                     free
                 }
@@ -1036,9 +1045,7 @@ impl Browser {
                         Ok(url) => url,
                         Err(error) => return err(reply, error),
                     };
-                    if self.tab(id).is_some_and(|t| t.page.is_none()) {
-                        self.activate(id, window, cx);
-                    }
+                    self.open_page(id, cx);
                     if let Some(page) = self.tab(id).and_then(|t| t.page.clone()) {
                         // Its own pages only: not another extension's.
                         if url.starts_with(&format!("{}/", extension.origin())) {
@@ -1212,14 +1219,13 @@ impl Browser {
                 let details = arg(args, 0);
                 let icon = icon_from(&extension, &details);
                 if let Some(running) = self.ext.host.running.get_mut(&host) {
-                    match (host::detail_tab(&details), icon) {
-                        (Some(tab), Some(icon)) => {
-                            running.action.tab_icons.insert(tab, icon);
-                        }
-                        (Some(tab), None) => {
-                            running.action.tab_icons.remove(&tab);
-                        }
-                        (None, icon) => running.action.icon = icon,
+                    let old = match (host::detail_tab(&details), icon) {
+                        (Some(tab), Some(icon)) => running.action.tab_icons.insert(tab, icon),
+                        (Some(tab), None) => running.action.tab_icons.remove(&tab),
+                        (None, icon) => std::mem::replace(&mut running.action.icon, icon),
+                    };
+                    if let Some(old) = old {
+                        crate::tabs::retire(old);
                     }
                 }
                 cx.notify();
@@ -1400,7 +1406,7 @@ impl Browser {
         let mut sources = Vec::new();
         if details["func"].as_str().is_none() {
             for file in &files {
-                match extension.file(file).and_then(|f| std::fs::read_to_string(f).ok()) {
+                match extension.script(file) {
                     Some(text) => sources.push(text),
                     None => return err(reply, format!("Could not load file: {file}")),
                 }
@@ -1416,9 +1422,9 @@ impl Browser {
             };
             let main = details["world"].as_str() == Some("MAIN");
             let code = if main { format!("{}{code}", extensions::MAIN_WORLD_SUPPORT) } else { code };
-            let event = json!({ "e": "exec", "main": main, "code": code });
+            let event: Rc<str> = json!({ "e": "exec", "main": main, "code": code }).to_string().into();
             for id in &below {
-                self.ext.host.deliver(id, event.clone());
+                self.ext.host.deliver_json(id, event.clone());
             }
         }
         // Frames below the top run the script but don't send results back.
@@ -1658,6 +1664,7 @@ impl Browser {
             }
         };
         page.set_scale(self.scale.get());
+        page.without_page_cache();
         self.connect_extension_page(&page, &extension);
         let events = self.events.clone();
         let closing = page.content_id();
