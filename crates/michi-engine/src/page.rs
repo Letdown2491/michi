@@ -46,6 +46,7 @@ impl Page {
     pub fn load_uri(&self, uri: &str) {
         let uri = CString::new(uri).unwrap_or_default();
         unsafe { wk::webkit_web_view_load_uri(self.web_view, uri.as_ptr()) }
+        crate::wake();
     }
 
     /// Resizes the page, in logical pixels.
@@ -53,11 +54,13 @@ impl Page {
         unsafe {
             ffi::wpe_toplevel_resize(self.toplevel, width, height);
         }
+        crate::wake();
     }
 
     /// Sets the scale factor between logical and device pixels.
     pub fn set_scale(&self, scale: f64) {
         unsafe { ffi::wpe_toplevel_scale_changed(self.toplevel, scale) }
+        crate::wake();
     }
 
     pub fn title(&self) -> Option<String> {
@@ -135,6 +138,7 @@ impl Page {
             ffi::wpe_view_event(self.view, event);
             ffi::wpe_event_unref(event);
         }
+        crate::wake();
     }
 
     pub fn pointer_button(&self, pressed: bool, button: Button, x: f64, y: f64, clicks: u32, modifiers: Modifiers) {
@@ -214,8 +218,9 @@ impl Page {
     }
 
     /// Sends a key press or release. `keyval` is an XKB keysym; `keycode` is
-    /// the XKB keycode, or 0 if unknown.
+    /// the XKB keycode, or 0 to look it up in the keymap.
     pub fn key(&self, pressed: bool, keycode: u32, keyval: u32, modifiers: Modifiers) {
+        let keycode = if keycode == 0 { self.keycode_for(keyval) } else { keycode };
         let kind = if pressed { ffi::WPE_EVENT_KEYBOARD_KEY_DOWN } else { ffi::WPE_EVENT_KEYBOARD_KEY_UP };
         self.send(unsafe {
             ffi::wpe_event_keyboard_new(
@@ -230,6 +235,25 @@ impl Page {
         });
     }
 
+    /// The keycode that produces `keyval` in the display's keymap, or 0.
+    fn keycode_for(&self, keyval: u32) -> u32 {
+        unsafe {
+            let display = ffi::wpe_view_get_display(self.view);
+            let keymap = ffi::wpe_display_get_keymap(display);
+            if keymap.is_null() {
+                return 0;
+            }
+            let mut entries: *mut ffi::WPEKeymapEntry = ptr::null_mut();
+            let mut n = 0;
+            if ffi::wpe_keymap_get_entries_for_keyval(keymap, keyval, &mut entries, &mut n) == 0 || entries.is_null() {
+                return 0;
+            }
+            let keycode = if n > 0 { (*entries).keycode } else { 0 };
+            glib_sys::g_free(entries.cast());
+            keycode
+        }
+    }
+
     pub fn focus(&self, focused: bool) {
         unsafe {
             if focused {
@@ -238,18 +262,40 @@ impl Page {
                 ffi::wpe_view_focus_out(self.view);
             }
         }
+        crate::wake();
+    }
+
+    /// Runs a script in the page's main world, ignoring its result.
+    pub fn run_javascript(&self, script: &str) {
+        let script = CString::new(script).unwrap_or_default();
+        unsafe {
+            wk::webkit_web_view_evaluate_javascript(
+                self.web_view,
+                script.as_ptr(),
+                -1,
+                ptr::null(),
+                ptr::null(),
+                ptr::null_mut(),
+                None,
+                ptr::null_mut(),
+            );
+        }
+        crate::wake();
     }
 
     pub fn go_back(&self) {
         unsafe { wk::webkit_web_view_go_back(self.web_view) }
+        crate::wake();
     }
 
     pub fn go_forward(&self) {
         unsafe { wk::webkit_web_view_go_forward(self.web_view) }
+        crate::wake();
     }
 
     pub fn reload(&self) {
         unsafe { wk::webkit_web_view_reload(self.web_view) }
+        crate::wake();
     }
 
     pub fn uri(&self) -> Option<String> {

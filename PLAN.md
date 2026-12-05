@@ -21,7 +21,7 @@ A Linux browser written in Rust, with a GPUI interface and the WPE WebKit engine
 
 ## Milestone 0: the prototype
 
-**Status, 4 December 2026:** working. WebKit pages render inside a GPUI window on Wayland at 60 frames per second, and a GPUI popup draws over the page. Scrolling and clicking work well in hands-on use. Typing still needs a check.
+**Status, 4 December 2026:** done. WebKit pages render inside a GPUI window on Wayland at 60 frames per second, and a GPUI popup draws over the page. Scrolling, clicking and typing (Wikipedia's search box) all work in hands-on use.
 
 How it works:
 
@@ -31,10 +31,16 @@ How it works:
 
 Known shortcuts to fix before the MVP:
 
-- GLib's main loop and the presenter's Wayland queue are polled every 2 ms instead of being woken by their file descriptors, which wastes power.
-- Keys are mapped from GPUI's key names to keysyms, with no hardware keycode, so `KeyboardEvent.code` is empty and some non-US layouts may misbehave.
-- A static page still produces about 60 frames per second; check whether that's WebKit or our frame callbacks.
+- Keys are mapped from GPUI's key names to keysyms, then to keycodes through an XKB keymap built from the environment's defaults, not the compositor's real keymap. Non-US layouts may misbehave until GPUI exposes hardware keycodes or the compositor's keymap.
+- Every frame tells the compositor the whole page changed. Passing WebKit's damage rectangles through would save the compositor work.
+- While a frame waits for the compositor, the presenter checks its Wayland queue every 4 ms, because nothing announces events arriving on the shared socket.
 - WebKit's sandbox is disabled inside the development container.
+
+Fixed on 4 December 2026:
+
+- GLib's main loop no longer runs on a 2 ms timer. A helper thread waits on GLib's file descriptors, so an idle page uses no CPU.
+- Pages flickered while scrolling after the window was resized. WebKit reallocates its buffers on resize, and a new buffer could reuse an old one's address, which Michi used as a cache key, so a stale buffer got shown. Buffers now carry their own serial numbers.
+- The constant 60 frames per second on Wikipedia was real: Wikipedia shows a pulsing onboarding dot, and WebKit redraws for it as any browser would. On that page Michi uses about 12.6% of a core in a release build, of which WebKit's own per-frame work is about 7.4%.
 
 The original plan for this milestone:
 

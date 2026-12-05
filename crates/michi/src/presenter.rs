@@ -32,11 +32,13 @@ struct State {
     dmabuf: zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
     surface: Option<wl_surface::WlSurface>,
     /// Imported buffers, keyed by WebKit's buffer identity.
-    buffers: HashMap<usize, (wl_buffer::WlBuffer, u32, u32)>,
+    buffers: HashMap<u64, (wl_buffer::WlBuffer, u32, u32)>,
     /// Frames attached to the surface that the compositor may still read.
-    in_flight: HashMap<usize, Frame>,
+    in_flight: HashMap<u64, Frame>,
     /// The newest frame, kept until there is a surface to show it on.
     waiting: Option<Frame>,
+    /// Frame callbacks the compositor hasn't answered yet.
+    callbacks_pending: u32,
     /// Frames presented since `since`, for the frame-rate log.
     presented: u32,
     since: Instant,
@@ -66,6 +68,7 @@ impl Presenter {
                 buffers: HashMap::new(),
                 in_flight: HashMap::new(),
                 waiting: None,
+                callbacks_pending: 0,
                 presented: 0,
                 since: Instant::now(),
             },
@@ -98,6 +101,12 @@ impl Presenter {
     fn present(&mut self, frame: Frame) {
         self.state.present(frame);
     }
+
+    /// Whether a frame is waiting for the compositor's frame callback, which
+    /// only arrives through [`Presenter::dispatch`].
+    pub fn awaiting_compositor(&self) -> bool {
+        self.state.callbacks_pending > 0
+    }
 }
 
 impl State {
@@ -120,6 +129,7 @@ impl State {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.frame(&self.qh, id);
+        self.callbacks_pending += 1;
         surface.commit();
         if let Err(error) = self.conn.flush() {
             log::warn!("Wayland flush failed: {error}");
@@ -138,6 +148,12 @@ impl State {
     }
 
     fn import(&mut self, frame: &Frame) -> Option<wl_buffer::WlBuffer> {
+        // Free what we imported for buffers WebKit has since destroyed.
+        for id in michi_engine::take_destroyed_buffers() {
+            if let Some((buffer, ..)) = self.buffers.remove(&id) {
+                buffer.destroy();
+            }
+        }
         let (width, height) = (frame.width(), frame.height());
         if let Some((buffer, w, h)) = self.buffers.get(&frame.buffer_id()) {
             if (*w, *h) == (width, height) {
@@ -148,6 +164,16 @@ impl State {
             log::error!("WebKit rendered into shared memory, which Michi can't present yet");
             return None;
         };
+        log::debug!(
+            "importing buffer #{}: {}x{} {} modifier {:#x}, {} plane(s), {} cached",
+            frame.buffer_id(),
+            width,
+            height,
+            dmabuf.format.to_le_bytes().iter().map(|&b| b as char).collect::<String>(),
+            dmabuf.modifier,
+            dmabuf.planes.len(),
+            self.buffers.len(),
+        );
         let params = self.dmabuf.create_params(&self.qh, ());
         for (index, plane) in dmabuf.planes.iter().enumerate() {
             params.add(
@@ -223,12 +249,12 @@ impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for State 
     }
 }
 
-impl Dispatch<wl_buffer::WlBuffer, usize> for State {
+impl Dispatch<wl_buffer::WlBuffer, u64> for State {
     fn event(
         state: &mut Self,
         _: &wl_buffer::WlBuffer,
         event: wl_buffer::Event,
-        id: &usize,
+        id: &u64,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
@@ -240,16 +266,17 @@ impl Dispatch<wl_buffer::WlBuffer, usize> for State {
     }
 }
 
-impl Dispatch<wl_callback::WlCallback, usize> for State {
+impl Dispatch<wl_callback::WlCallback, u64> for State {
     fn event(
         state: &mut Self,
         _: &wl_callback::WlCallback,
         event: wl_callback::Event,
-        id: &usize,
+        id: &u64,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
         if let wl_callback::Event::Done { .. } = event {
+            state.callbacks_pending = state.callbacks_pending.saturating_sub(1);
             if let Some(frame) = state.in_flight.get(id) {
                 frame.rendered();
             }

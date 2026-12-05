@@ -3,10 +3,10 @@
 
 mod keys;
 mod presenter;
+mod pump;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{
@@ -26,7 +26,6 @@ const STRIP_HEIGHT: f32 = 44.;
 struct Browser {
     _engine: Engine,
     page: Rc<Page>,
-    presenter: Rc<RefCell<Presenter>>,
     surface: Rc<WindowCompositionSurface>,
     /// Where the page sits in the window, in logical pixels.
     page_bounds: Rc<Cell<Bounds<Pixels>>>,
@@ -81,34 +80,26 @@ impl Browser {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
 
-        // WebKit runs on GLib's main loop and the presenter on its own
-        // Wayland queue; GPUI's loop drives both. A short poll is enough for
-        // the prototype; proper fd integration comes later.
+        // WebKit runs on GLib's main loop; see pump.rs.
         let pump_presenter = presenter.clone();
         cx.spawn(async move |this, cx| {
-            let context = glib::MainContext::default();
-            loop {
-                while context.iteration(false) {}
-                pump_presenter.borrow_mut().dispatch();
-                let alive = this.update(cx, |browser, cx| {
+            pump::run(pump_presenter, cx, |cx| {
+                this.update(cx, |browser, cx| {
                     let title: SharedString = browser.page.title().unwrap_or_default().into();
                     if title != browser.title {
                         browser.title = title;
                         cx.notify();
                     }
-                });
-                if alive.is_err() {
-                    break;
-                }
-                cx.background_executor().timer(Duration::from_millis(2)).await;
-            }
+                })
+                .is_ok()
+            })
+            .await;
         })
         .detach();
 
         Ok(Self {
             _engine: engine,
             page,
-            presenter,
             surface,
             page_bounds,
             page_size: Rc::new(Cell::new((1280, 800))),

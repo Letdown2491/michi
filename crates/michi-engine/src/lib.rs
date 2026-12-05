@@ -14,9 +14,20 @@ mod frame;
 mod platform;
 mod page;
 
-pub use frame::{DmaBuf, DmaBufPlane, Frame};
+pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
 pub use page::{Button, Modifiers, Page, ScrollDelta};
 pub use platform::Engine;
+
+
+/// Wakes GLib's main context.
+///
+/// Michi polls GLib's file descriptors on a helper thread while GPUI's thread
+/// owns the context. Work queued on the owning thread outside a dispatch (by
+/// calling into WebKit from an input handler, say) doesn't wake that poll by
+/// itself, so every such call ends with this.
+pub fn wake() {
+    unsafe { glib_sys::g_main_context_wakeup(std::ptr::null_mut()) }
+}
 
 /// Receives the frames a page renders.
 pub trait FrameSink {

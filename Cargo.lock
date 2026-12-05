@@ -3283,10 +3283,14 @@ name = "michi"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-channel",
  "env_logger",
+ "futures",
  "glib",
+ "glib-sys",
  "gpui-fast",
  "gpui-fast-platform",
+ "libc",
  "log",
  "michi-engine",
  "raw-window-handle",
