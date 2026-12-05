@@ -1,0 +1,19 @@
+[package]
+name = "michi"
+description = "A Linux web browser."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+michi-engine = { path = "../michi-engine" }
+gpui = { package = "gpui-fast", version = "0.1.20" }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.20", features = ["wayland"] }
+glib.workspace = true
+log.workspace = true
+env_logger.workspace = true
+anyhow.workspace = true
+raw-window-handle = "0.6"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }

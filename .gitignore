@@ -1,0 +1,4 @@
+/target/
+.gertie/
+# Research notes are kept outside the repo.
+/research/

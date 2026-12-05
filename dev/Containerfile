@@ -1,0 +1,25 @@
+# Development container for Michi.
+#
+# Fedora doesn't package WPE WebKit, so this uses Debian sid, which ships
+# WPE WebKit 2.54 with WPEPlatform. The Rust toolchain comes from the host's
+# ~/.cargo and ~/.rustup, mounted by dev/michi-dev.
+FROM docker.io/library/debian:sid
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential clang cmake pkg-config git ca-certificates curl \
+        libwpewebkit-2.0-dev \
+        libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+        libx11-xcb-dev libxcb1-dev \
+        libvulkan-dev libvulkan1 mesa-vulkan-drivers libegl1 libgles2 \
+        libfontconfig-dev libfreetype-dev fonts-noto-core fonts-noto-cjk \
+        libssl-dev libzstd-dev libasound2-dev libsqlite3-dev \
+        libdrm-dev libgbm-dev \
+        dbus \
+    && rm -rf /var/lib/apt/lists/*
+
+ENV PATH=/root/.cargo/bin:$PATH \
+    CARGO_HOME=/root/.cargo \
+    RUSTUP_HOME=/root/.rustup \
+    XDG_RUNTIME_DIR=/tmp/xdg-runtime
+
+WORKDIR /src

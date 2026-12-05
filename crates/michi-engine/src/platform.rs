@@ -1,0 +1,314 @@
+//! Michi's WPEPlatform classes: a display, a toplevel and a view.
+//!
+//! They are registered as GObject subclasses through the raw `-sys` bindings,
+//! because the safe bindings' subclass helpers can't create toplevels and get
+//! the ownership of `create_view` wrong. The design follows WPE's own headless
+//! platform (`Source/WebKit/WPEPlatform/wpe/headless`, BSD licensed).
+
+use std::ffi::{c_char, c_int};
+use std::mem::size_of;
+use std::ptr;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+use anyhow::{Result, bail};
+use glib_sys::{GError, GType, gboolean, gpointer, GFALSE, GTRUE};
+use gobject_sys::{
+    g_object_new, g_type_class_peek_parent, g_type_register_static_simple, GObject, GObjectClass,
+};
+use wpe_platform_sys as ffi;
+
+use crate::FrameSink;
+use crate::frame::Frame;
+
+unsafe extern "C" {
+    // From wpe-platform-headless-2.0, which has no Rust bindings.
+    fn wpe_display_headless_new() -> *mut ffi::WPEDisplay;
+}
+
+/// Michi's connection to WPE: one display that every page renders through.
+pub struct Engine {
+    pub(crate) display: *mut ffi::WPEDisplay,
+}
+
+impl Engine {
+    pub fn new() -> Result<Self> {
+        unsafe {
+            let headless = headless_display()?;
+            let _ = headless;
+            let display = g_object_new(display_type(), ptr::null()) as *mut ffi::WPEDisplay;
+            let mut error: *mut GError = ptr::null_mut();
+            if ffi::wpe_display_connect(display, &mut error) == GFALSE {
+                bail!("couldn't connect the WPE display: {}", take_error(error));
+            }
+            ffi::wpe_display_set_primary(display);
+            Ok(Self { display })
+        }
+    }
+}
+
+unsafe fn take_error(error: *mut GError) -> String {
+    if error.is_null() {
+        return "unknown error".into();
+    }
+    unsafe {
+        let message = std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned();
+        glib_sys::g_error_free(error);
+        message
+    }
+}
+
+// The headless display supplies the EGL display and DRM device. Creating them
+// ourselves would mean opening the render node and setting up GBM and EGL by
+// hand, which the headless platform already does.
+static HEADLESS: AtomicPtr<ffi::WPEDisplay> = AtomicPtr::new(ptr::null_mut());
+
+unsafe fn headless_display() -> Result<*mut ffi::WPEDisplay> {
+    let existing = HEADLESS.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return Ok(existing);
+    }
+    unsafe {
+        let display = wpe_display_headless_new();
+        let mut error: *mut GError = ptr::null_mut();
+        if ffi::wpe_display_connect(display, &mut error) == GFALSE {
+            bail!("couldn't connect the headless WPE display: {}", take_error(error));
+        }
+        HEADLESS.store(display, Ordering::Release);
+        Ok(display)
+    }
+}
+
+fn register(
+    parent: GType,
+    name: &'static std::ffi::CStr,
+    class_size: usize,
+    class_init: unsafe extern "C" fn(gpointer, gpointer),
+    instance_size: usize,
+    instance_init: Option<unsafe extern "C" fn(*mut gobject_sys::GTypeInstance, gpointer)>,
+) -> GType {
+    unsafe {
+        g_type_register_static_simple(
+            parent,
+            name.as_ptr(),
+            class_size as u32,
+            Some(class_init),
+            instance_size as u32,
+            instance_init,
+            0,
+        )
+    }
+}
+
+// ---- Display ------------------------------------------------------------
+
+fn display_type() -> GType {
+    static TYPE: OnceLock<GType> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        register(
+            unsafe { ffi::wpe_display_get_type() },
+            c"MichiDisplay",
+            size_of::<ffi::WPEDisplayClass>(),
+            display_class_init,
+            size_of::<ffi::WPEDisplay>(),
+            None,
+        )
+    })
+}
+
+unsafe extern "C" fn display_class_init(class: gpointer, _: gpointer) {
+    let class = class as *mut ffi::WPEDisplayClass;
+    unsafe {
+        (*class).connect = Some(display_connect);
+        (*class).create_view = Some(display_create_view);
+        (*class).create_toplevel = Some(display_create_toplevel);
+        (*class).get_egl_display = Some(display_get_egl_display);
+        (*class).get_drm_device = Some(display_get_drm_device);
+        (*class).get_keymap = Some(display_get_keymap);
+    }
+}
+
+unsafe extern "C" fn display_get_keymap(_: *mut ffi::WPEDisplay) -> *mut ffi::WPEKeymap {
+    // An XKB keymap built from the environment's defaults (RMLVO). WPE keeps
+    // the reference; it lives as long as the process.
+    static KEYMAP: AtomicPtr<ffi::WPEKeymap> = AtomicPtr::new(ptr::null_mut());
+    let keymap = KEYMAP.load(Ordering::Acquire);
+    if !keymap.is_null() {
+        return keymap;
+    }
+    let keymap = unsafe { ffi::wpe_keymap_xkb_new() };
+    KEYMAP.store(keymap, Ordering::Release);
+    keymap
+}
+
+unsafe extern "C" fn display_connect(_: *mut ffi::WPEDisplay, _: *mut *mut GError) -> gboolean {
+    GTRUE
+}
+
+unsafe extern "C" fn display_create_view(display: *mut ffi::WPEDisplay) -> *mut ffi::WPEView {
+    unsafe {
+        g_object_new(view_type(), c"display".as_ptr(), display, ptr::null::<c_char>())
+            as *mut ffi::WPEView
+    }
+}
+
+unsafe extern "C" fn display_create_toplevel(
+    display: *mut ffi::WPEDisplay,
+    _max_views: u32,
+) -> *mut ffi::WPEToplevel {
+    unsafe {
+        let toplevel = g_object_new(toplevel_type(), c"display".as_ptr(), display, ptr::null::<c_char>())
+            as *mut ffi::WPEToplevel;
+        ffi::wpe_toplevel_state_changed(toplevel, ffi::WPE_TOPLEVEL_STATE_ACTIVE);
+        toplevel
+    }
+}
+
+unsafe extern "C" fn display_get_egl_display(
+    _: *mut ffi::WPEDisplay,
+    error: *mut *mut GError,
+) -> gpointer {
+    unsafe {
+        match headless_display() {
+            Ok(headless) => ffi::wpe_display_get_egl_display(headless, error),
+            Err(_) => ptr::null_mut(),
+        }
+    }
+}
+
+unsafe extern "C" fn display_get_drm_device(_: *mut ffi::WPEDisplay) -> *mut ffi::WPEDRMDevice {
+    unsafe {
+        match headless_display() {
+            Ok(headless) => ffi::wpe_display_get_drm_device(headless),
+            Err(_) => ptr::null_mut(),
+        }
+    }
+}
+
+// ---- Toplevel -----------------------------------------------------------
+
+pub(crate) fn toplevel_type() -> GType {
+    static TYPE: OnceLock<GType> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        register(
+            unsafe { ffi::wpe_toplevel_get_type() },
+            c"MichiToplevel",
+            size_of::<ffi::WPEToplevelClass>(),
+            toplevel_class_init,
+            size_of::<ffi::WPEToplevel>(),
+            None,
+        )
+    })
+}
+
+unsafe extern "C" fn toplevel_class_init(class: gpointer, _: gpointer) {
+    let class = class as *mut ffi::WPEToplevelClass;
+    unsafe {
+        (*class).resize = Some(toplevel_resize);
+    }
+}
+
+unsafe extern "C" fn toplevel_resize(
+    toplevel: *mut ffi::WPEToplevel,
+    width: c_int,
+    height: c_int,
+) -> gboolean {
+    unsafe extern "C" fn resize_view(
+        toplevel: *mut ffi::WPEToplevel,
+        view: *mut ffi::WPEView,
+        _: gpointer,
+    ) -> gboolean {
+        let (mut width, mut height) = (0, 0);
+        unsafe {
+            ffi::wpe_toplevel_get_size(toplevel, &mut width, &mut height);
+            ffi::wpe_view_resized(view, width, height);
+        }
+        GFALSE
+    }
+    unsafe {
+        ffi::wpe_toplevel_resized(toplevel, width, height);
+        ffi::wpe_toplevel_foreach_view(toplevel, Some(resize_view), ptr::null_mut());
+    }
+    GTRUE
+}
+
+// ---- View ---------------------------------------------------------------
+
+#[repr(C)]
+pub(crate) struct MichiView {
+    parent: ffi::WPEView,
+    state: *mut ViewState,
+}
+
+#[derive(Default)]
+pub(crate) struct ViewState {
+    pub(crate) sink: Option<Box<dyn FrameSink>>,
+}
+
+static VIEW_PARENT_CLASS: AtomicPtr<GObjectClass> = AtomicPtr::new(ptr::null_mut());
+
+pub(crate) fn view_type() -> GType {
+    static TYPE: OnceLock<GType> = OnceLock::new();
+    *TYPE.get_or_init(|| {
+        register(
+            unsafe { ffi::wpe_view_get_type() },
+            c"MichiView",
+            size_of::<ffi::WPEViewClass>(),
+            view_class_init,
+            size_of::<MichiView>(),
+            Some(view_instance_init),
+        )
+    })
+}
+
+unsafe extern "C" fn view_class_init(class: gpointer, _: gpointer) {
+    unsafe {
+        VIEW_PARENT_CLASS.store(g_type_class_peek_parent(class) as *mut GObjectClass, Ordering::Release);
+        (*(class as *mut GObjectClass)).finalize = Some(view_finalize);
+        (*(class as *mut ffi::WPEViewClass)).render_buffer = Some(view_render_buffer);
+    }
+}
+
+unsafe extern "C" fn view_instance_init(instance: *mut gobject_sys::GTypeInstance, _: gpointer) {
+    unsafe {
+        (*(instance as *mut MichiView)).state = Box::into_raw(Box::default());
+    }
+}
+
+unsafe extern "C" fn view_finalize(object: *mut GObject) {
+    unsafe {
+        let view = object as *mut MichiView;
+        drop(Box::from_raw((*view).state));
+        (*view).state = ptr::null_mut();
+        if let Some(finalize) = (*VIEW_PARENT_CLASS.load(Ordering::Acquire)).finalize {
+            finalize(object);
+        }
+    }
+}
+
+/// The view's Rust state. The caller must ensure `view` is a `MichiView`.
+pub(crate) unsafe fn view_state<'a>(view: *mut ffi::WPEView) -> &'a mut ViewState {
+    unsafe { &mut *(*(view as *mut MichiView)).state }
+}
+
+unsafe extern "C" fn view_render_buffer(
+    view: *mut ffi::WPEView,
+    buffer: *mut ffi::WPEBuffer,
+    _damage_rects: *const ffi::WPERectangle,
+    _n_damage_rects: u32,
+    _error: *mut *mut GError,
+) -> gboolean {
+    unsafe {
+        let frame = Frame::new(view, buffer);
+        match view_state(view).sink.as_mut() {
+            Some(sink) => sink.frame(frame),
+            None => {
+                // Nobody is presenting this page: acknowledge the frame so
+                // WebKit doesn't stall.
+                frame.rendered();
+                frame.release();
+            }
+        }
+    }
+    GTRUE
+}

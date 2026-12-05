@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Run a command in Michi's development container.
+#
+#   dev/michi-dev build          build (or rebuild) the container image
+#   dev/michi-dev cargo run      run any command inside the container
+#   dev/michi-dev                open a shell inside the container
+#
+# The repo is mounted at /src, the host's Rust toolchain at /root/.cargo and
+# /root/.rustup, and the host's Wayland socket and GPU are passed through.
+set -euo pipefail
+
+image=localhost/michi-dev:latest
+repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [[ "${1:-}" == build ]]; then
+    exec podman build -t "$image" -f "$repo/dev/Containerfile" "$repo/dev"
+fi
+
+if ! podman image exists "$image"; then
+    podman build -t "$image" -f "$repo/dev/Containerfile" "$repo/dev"
+fi
+
+wayland="${WAYLAND_DISPLAY:-wayland-0}"
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+
+args=(
+    --rm --interactive
+    # SELinux would otherwise block the container from the Wayland socket.
+    --security-opt label=disable
+    --device /dev/dri
+    --volume "$repo:/src"
+    --volume "$HOME/.cargo:/root/.cargo"
+    --volume "$HOME/.rustup:/root/.rustup"
+    --volume "$runtime/$wayland:/tmp/xdg-runtime/$wayland"
+    --env WAYLAND_DISPLAY="$wayland"
+    --env RUST_LOG="${RUST_LOG:-info}"
+    --env RUST_BACKTRACE="${RUST_BACKTRACE:-1}"
+    # WebKit's web process sandbox uses bubblewrap, which can't nest inside
+    # a rootless container. Development only: never ship with this set.
+    --env WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
+    --shm-size 1g
+)
+[[ -t 0 ]] && args+=(--tty)
+
+if [[ $# -eq 0 ]]; then
+    set -- bash
+fi
+exec podman run "${args[@]}" "$image" "$@"

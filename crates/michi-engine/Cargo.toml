@@ -1,0 +1,21 @@
+[package]
+name = "michi-engine"
+description = "Michi's WPE WebKit integration: a WPEPlatform display that hands page frames to the embedder."
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+glib.workspace = true
+glib-sys.workspace = true
+gobject-sys.workspace = true
+wpe-platform-sys.workspace = true
+wpe-webkit-sys.workspace = true
+log.workspace = true
+anyhow.workspace = true
+
+[dev-dependencies]
+env_logger.workspace = true
+
+[build-dependencies]
+pkg-config = "0.3"
