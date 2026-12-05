@@ -1,0 +1,205 @@
+//! Downloads: where they go, and news of how they're doing.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::{CStr, c_char};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use glib_sys::{GError, GTRUE, gboolean, gpointer};
+use gobject_sys::{GClosure, g_object_ref, g_object_unref};
+use wpe_webkit_sys as wk;
+
+use crate::profile::{Profile, connect, path_cstring};
+
+/// News about a download.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DownloadEvent {
+    /// A download began, saving to `path`.
+    Started { id: u64, path: PathBuf },
+    /// How far it has got: `fraction` from 0 to 1, and `received` bytes.
+    Progress { id: u64, fraction: f64, received: u64 },
+    Finished { id: u64 },
+    Failed { id: u64, cancelled: bool, message: String },
+}
+
+pub(crate) struct Downloads {
+    dir: PathBuf,
+    next_id: Cell<u64>,
+    listener: RefCell<Option<Rc<dyn Fn(DownloadEvent)>>>,
+    /// Downloads in progress, each holding a reference.
+    running: RefCell<HashMap<u64, *mut wk::WebKitDownload>>,
+}
+
+/// One download's signal data.
+struct Tracked {
+    downloads: Rc<Downloads>,
+    id: u64,
+    failed: Cell<bool>,
+    /// The last progress reported, so not every packet makes news.
+    reported: Cell<f64>,
+}
+
+impl Downloads {
+    pub(crate) fn new(session: *mut wk::WebKitNetworkSession, dir: PathBuf) -> Rc<Self> {
+        let downloads =
+            Rc::new(Self { dir, next_id: Cell::new(1), listener: RefCell::default(), running: RefCell::default() });
+        unsafe {
+            connect(
+                session.cast(),
+                c"download-started",
+                download_started as *const (),
+                Rc::into_raw(downloads.clone()) as gpointer,
+                Some(free_downloads),
+            );
+        }
+        downloads
+    }
+
+    fn tell(&self, event: DownloadEvent) {
+        let listener = self.listener.borrow().clone();
+        if let Some(listener) = listener {
+            listener(event);
+        }
+    }
+}
+
+impl Profile {
+    /// Calls `listener` with news of every download in this profile.
+    pub fn on_download(&self, listener: impl Fn(DownloadEvent) + 'static) {
+        *self.downloads.listener.borrow_mut() = Some(Rc::new(listener));
+    }
+
+    /// Stops a download. It then fails as cancelled.
+    pub fn cancel_download(&self, id: u64) {
+        if let Some(&download) = self.downloads.running.borrow().get(&id) {
+            unsafe { wk::webkit_download_cancel(download) };
+        }
+        crate::wake();
+    }
+}
+
+unsafe extern "C" fn free_downloads(data: gpointer, _: *mut GClosure) {
+    drop(unsafe { Rc::from_raw(data as *const Downloads) });
+}
+
+unsafe extern "C" fn free_tracked(data: gpointer, _: *mut GClosure) {
+    drop(unsafe { Rc::from_raw(data as *const Tracked) });
+}
+
+unsafe extern "C" fn download_started(_: *mut wk::WebKitNetworkSession, download: *mut wk::WebKitDownload, data: gpointer) {
+    let downloads = unsafe { &*(data as *const Downloads) };
+    // Rebuild the Rc without taking the signal's own reference.
+    let downloads = unsafe {
+        Rc::increment_strong_count(downloads as *const Downloads);
+        Rc::from_raw(downloads as *const Downloads)
+    };
+    let id = downloads.next_id.get();
+    downloads.next_id.set(id + 1);
+    unsafe { g_object_ref(download.cast()) };
+    downloads.running.borrow_mut().insert(id, download);
+    let tracked = Rc::new(Tracked { downloads, id, failed: Cell::new(false), reported: Cell::new(0.) });
+    let signals: [(&CStr, *const ()); 4] = [
+        (c"decide-destination", decide_destination as *const ()),
+        (c"received-data", received_data as *const ()),
+        (c"failed", failed as *const ()),
+        (c"finished", finished as *const ()),
+    ];
+    for (signal, handler) in signals {
+        unsafe {
+            connect(download.cast(), signal, handler, Rc::into_raw(tracked.clone()) as gpointer, Some(free_tracked));
+        }
+    }
+}
+
+unsafe extern "C" fn decide_destination(
+    download: *mut wk::WebKitDownload,
+    suggested: *const c_char,
+    data: gpointer,
+) -> gboolean {
+    let tracked = unsafe { &*(data as *const Tracked) };
+    let suggested =
+        if suggested.is_null() { String::new() } else { unsafe { CStr::from_ptr(suggested) }.to_string_lossy().into_owned() };
+    let path = free_destination(&tracked.downloads.dir, &suggested);
+    log::info!("downloading to {}", path.display());
+    if let Ok(c_path) = path_cstring(&path) {
+        unsafe { wk::webkit_download_set_destination(download, c_path.as_ptr()) };
+    }
+    tracked.downloads.tell(DownloadEvent::Started { id: tracked.id, path });
+    GTRUE
+}
+
+unsafe extern "C" fn received_data(download: *mut wk::WebKitDownload, _: u64, data: gpointer) {
+    let tracked = unsafe { &*(data as *const Tracked) };
+    let fraction = unsafe { wk::webkit_download_get_estimated_progress(download) };
+    if fraction - tracked.reported.get() >= 0.01 {
+        tracked.reported.set(fraction);
+        let received = unsafe { wk::webkit_download_get_received_data_length(download) };
+        tracked.downloads.tell(DownloadEvent::Progress { id: tracked.id, fraction, received });
+    }
+}
+
+unsafe extern "C" fn failed(_: *mut wk::WebKitDownload, error: *mut GError, data: gpointer) {
+    let tracked = unsafe { &*(data as *const Tracked) };
+    tracked.failed.set(true);
+    let (cancelled, message) = if error.is_null() {
+        (false, "unknown error".to_string())
+    } else {
+        unsafe {
+            ((*error).code == wk::WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER as i32, CStr::from_ptr((*error).message).to_string_lossy().into_owned())
+        }
+    };
+    if !cancelled {
+        log::warn!("download failed: {message}");
+    }
+    tracked.downloads.tell(DownloadEvent::Failed { id: tracked.id, cancelled, message });
+}
+
+/// WebKit sends this after `failed` too; it's always the last word.
+unsafe extern "C" fn finished(download: *mut wk::WebKitDownload, data: gpointer) {
+    let tracked = unsafe { &*(data as *const Tracked) };
+    if tracked.downloads.running.borrow_mut().remove(&tracked.id).is_some() {
+        unsafe { g_object_unref(download.cast()) };
+    }
+    if !tracked.failed.get() {
+        log::info!("download finished");
+        tracked.downloads.tell(DownloadEvent::Finished { id: tracked.id });
+    }
+}
+
+/// A path in `dir` for `suggested` that doesn't exist yet: `name.ext`, then
+/// `name (1).ext`, `name (2).ext` and so on. The suggested name is reduced to
+/// its last component, so a server can't write outside `dir`.
+fn free_destination(dir: &Path, suggested: &str) -> PathBuf {
+    let name = Path::new(suggested)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|n| !n.is_empty() && n != "." && n != "..")
+        .unwrap_or_else(|| "download".into());
+    let candidate = dir.join(&name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let path = Path::new(&name);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).expect("ran out of numbers")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::free_destination;
+
+    #[test]
+    fn picks_free_names_and_strips_directories() {
+        let dir = std::env::temp_dir().join(format!("michi-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(free_destination(&dir, "report.pdf"), dir.join("report.pdf"));
+        std::fs::write(dir.join("report.pdf"), b"").unwrap();
+        assert_eq!(free_destination(&dir, "report.pdf"), dir.join("report (1).pdf"));
+        assert_eq!(free_destination(&dir, "../../etc/passwd"), dir.join("passwd"));
+        assert_eq!(free_destination(&dir, ""), dir.join("download"));
+        assert_eq!(free_destination(&dir, ".."), dir.join("download"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

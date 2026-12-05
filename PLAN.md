@@ -76,7 +76,8 @@ Progress:
 - **Ad blocking gaps:** about 300 regex rules and 400 others are skipped (WebKit's filter syntax has no `|` or `{n,m}`, and it can't serve uBlock's script stand-ins), and cosmetic filtering (hiding page elements) isn't done yet. The lists are GPL and CC BY-SA licensed data, downloaded at runtime and never shipped with Michi.
 - **Done:** the address bar, tabs and window controls, to the design agreed after the UX research. Tabs sit on the left: pinned ones in an icon grid, open ones newest first, with the sites' own icons. The list can be collapsed by hand (Ctrl+Alt+Z) and collapses by itself when the page would get narrower than 600 pixels. Tabs can be dragged to reorder, pin or unpin them. The address bar shows a padlock, or "Not secure" for plain HTTP and certificate errors.
 - **Done:** links open in new tabs with a middle-click or Ctrl+click; find in page lives in the address field; zoom is remembered per site; right-click menus cover links, images, video, text fields and selected text; the clipboard is bridged between pages and the system; open tabs come back after a restart, loading each page when its tab is first shown.
-- **Next:** showing downloads as they happen and when they finish, then restoring each tab's back and forward history too (WebKit's session state).
+- **Done:** a downloads button beside the address, with a ring that fills as downloads progress and stays full until you look. Its list shows thumbnails or file-type icons, sizes and progress; a click opens a file, and a folder button shows it, both through the desktop portal.
+- **Next:** restoring each tab's back and forward history too (WebKit's session state).
 
 ## After that
 

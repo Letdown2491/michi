@@ -20,10 +20,12 @@ use crate::presenter::Presenter;
 use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for, host};
 use crate::{blocklists, keys, niri, pump};
 
+mod downloads;
 mod find_bar;
 mod page_menu;
 mod zoom;
 
+use downloads::Downloads;
 use find_bar::FindState;
 use page_menu::PageMenu;
 use zoom::ZoomStore;
@@ -91,6 +93,7 @@ enum PageEvent {
     OpenLink { uri: String, opener: u64, switch: bool },
     FindResult { tab: u64, count: u32 },
     Menu { tab: u64, target: michi_engine::MenuTarget },
+    Download(michi_engine::DownloadEvent),
     /// A page copied this text.
     Copied(String),
 }
@@ -143,6 +146,7 @@ pub struct Browser {
     menu: Option<(u64, Point<Pixels>)>,
     ui: UiState,
     page_menu: Option<PageMenu>,
+    downloads: Downloads,
     /// Where the pointer last right-clicked the page, in window coordinates.
     right_click_at: Rc<Cell<Point<Pixels>>>,
     find_input: Entity<InputState>,
@@ -245,6 +249,7 @@ impl Browser {
             menu: None,
             ui: UiState::load(&profile_dir),
             page_menu: None,
+            downloads: Downloads::default(),
             right_click_at,
             find_input: Self::find_input(window, cx),
             find: FindState::default(),
@@ -302,6 +307,8 @@ impl Browser {
             .detach();
         }
 
+        let events = browser.events.clone();
+        browser.profile.on_download(move |event| events.borrow_mut().push(PageEvent::Download(event)));
         let events = browser.events.clone();
         browser.engine.on_copy(move |text| events.borrow_mut().push(PageEvent::Copied(text)));
 
@@ -580,6 +587,10 @@ impl Browser {
                         cx.notify();
                     }
                 }
+                PageEvent::Download(event) => {
+                    self.downloads.apply(event);
+                    cx.notify();
+                }
                 PageEvent::Copied(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
                 PageEvent::FindResult { tab, count } => {
                     if tab == self.active && self.find.open {
@@ -598,6 +609,7 @@ impl Browser {
             self.page_focus.focus(window, cx);
             self.menu = None;
             self.page_menu = None;
+            self.downloads.close();
             changed = true;
         }
         if changed {
@@ -779,6 +791,7 @@ impl Render for Browser {
         // session file current. It's only written when something changed.
         self.session_store.save(&self.tabs, self.active);
         let find_field = self.find.open.then(|| self.render_find_field(cx));
+        let downloads_button = self.render_downloads_button(window, cx);
         let width = f32::from(window.viewport_size().width);
         let narrow = width - SIDEBAR_WIDTH < READING_WIDTH;
         let collapsed = narrow || self.ui.sidebar_collapsed;
@@ -890,6 +903,7 @@ impl Render for Browser {
                         .child(format!("{:.0}%", level * 100.)),
                 )
             })
+            .children(downloads_button)
             .when(show_controls, |strip| strip.child(window_controls()));
 
 

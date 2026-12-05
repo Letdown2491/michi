@@ -52,6 +52,11 @@ args=(
 if [[ -n "${NIRI_SOCKET:-}" && -S "$NIRI_SOCKET" ]]; then
     args+=(--pid host --volume "$NIRI_SOCKET:/tmp/xdg-runtime/niri.sock" --env NIRI_SOCKET=/tmp/xdg-runtime/niri.sock)
 fi
+# The session bus, so Michi can reach the desktop portals, which open
+# downloaded files and show them in their folder.
+if [[ -S "$runtime/bus" ]]; then
+    args+=(--volume "$runtime/bus:/tmp/xdg-runtime/bus" --env DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xdg-runtime/bus)
+fi
 [[ -t 0 ]] && args+=(--tty)
 
 if [[ $# -eq 0 ]]; then
