@@ -397,7 +397,8 @@ a.second {{ color: #e8e4da; border: 1px solid #3a3936; }}
     )
 }
 
-pub(crate) fn escape(text: &str) -> String {
+/// Escapes text for HTML, in text or a double-quoted attribute.
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 

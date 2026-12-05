@@ -5,17 +5,16 @@
 //! before anything can save over it, so what was in it isn't lost.
 //! Failed saves are remembered, so the window can say so.
 
-use std::cell::RefCell;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Sender, SyncSender, channel, sync_channel};
+use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-thread_local! {
-    static PROBLEM: RefCell<Option<String>> = const { RefCell::new(None) };
-}
+static PROBLEM: Mutex<Option<String>> = Mutex::new(None);
 
 /// Reads a JSON file. A missing file gives the default, and so does one
 /// that can't be read, after it's moved aside.
@@ -83,17 +82,59 @@ pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 pub fn report(what: &str, result: &std::io::Result<()>) {
     if let Err(error) = result {
         log::warn!("couldn't save {what}: {error}");
-        PROBLEM.with(|p| *p.borrow_mut() = Some(format!("Michi couldn't save {what}: {error}")));
+        *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("Michi couldn't save {what}: {error}"));
     }
 }
 
 /// The last save that failed, for the window to show.
 pub fn problem() -> Option<String> {
-    PROBLEM.with(|p| p.borrow().clone())
+    PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 pub fn dismiss_problem() {
-    PROBLEM.with(|p| *p.borrow_mut() = None);
+    *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+enum Job {
+    Write { path: PathBuf, bytes: Vec<u8>, what: String },
+    Done(SyncSender<()>),
+}
+
+/// One thread writes in the background, in order, so the window never
+/// waits on the disk for large files.
+fn writer() -> &'static Mutex<Sender<Job>> {
+    static WRITER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (sender, jobs) = channel::<Job>();
+        std::thread::Builder::new()
+            .name("michi-writer".into())
+            .spawn(move || {
+                for job in jobs {
+                    match job {
+                        Job::Write { path, bytes, what } => report(&what, &write(&path, &bytes)),
+                        Job::Done(done) => {
+                            let _ = done.send(());
+                        }
+                    }
+                }
+            })
+            .expect("couldn't start the writer thread");
+        Mutex::new(sender)
+    })
+}
+
+/// Writes a file in the background, as [`write`] does.
+pub fn write_later(path: PathBuf, bytes: Vec<u8>, what: &str) {
+    let job = Job::Write { path, bytes, what: what.to_string() };
+    let _ = writer().lock().unwrap_or_else(|e| e.into_inner()).send(job);
+}
+
+/// Waits for the background writes to finish, as Michi closes.
+pub fn finish_writes() {
+    let (done, finished) = sync_channel(1);
+    if writer().lock().unwrap_or_else(|e| e.into_inner()).send(Job::Done(done)).is_ok() {
+        let _ = finished.recv();
+    }
 }
 
 #[cfg(test)]
@@ -136,5 +177,16 @@ mod tests {
         assert!(kept[0].to_string_lossy().starts_with("list.json.broken-"));
         save(&path, &vec![4], "a list").unwrap();
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn writes_in_the_background_in_order() {
+        let dir = dir("later");
+        let path = dir.join("value.json");
+        for n in 0..20 {
+            write_later(path.clone(), n.to_string().into_bytes(), "a value");
+        }
+        finish_writes();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "19");
     }
 }

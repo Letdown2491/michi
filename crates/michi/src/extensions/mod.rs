@@ -45,6 +45,9 @@ pub struct Installed {
     /// Whether it has been told it was installed.
     #[serde(default)]
     pub welcomed: bool,
+    /// Optional permissions it asked for and got, such as `tabs`.
+    #[serde(default)]
+    pub granted: Vec<String>,
 }
 
 impl Installed {
@@ -138,6 +141,7 @@ impl ExtensionStore {
                 all_sites: false,
                 sites: Vec::new(),
                 welcomed: false,
+                granted: Vec::new(),
             }),
         }
         if let Err(error) = self.save() {
@@ -226,6 +230,46 @@ pub fn valid_host(host: &str) -> bool {
     host.len() == 32 && host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+/// What an installed extension can do, in plain words, for the settings.
+pub fn abilities(store: &ExtensionStore, installed: &Installed) -> Vec<String> {
+    let path = store.files_dir().join(&installed.host).join("manifest.json");
+    let Some(manifest) = std::fs::read(path).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()) else {
+        return vec!["Michi couldn't read what it can do.".into()];
+    };
+    let has = |p: &str| {
+        manifest["permissions"].as_array().into_iter().flatten().any(|v| v.as_str() == Some(p))
+            || installed.granted.iter().any(|g| g == p)
+    };
+    let mut named: Vec<String> = manifest["content_scripts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|entry| entry["matches"].as_array().into_iter().flatten().filter_map(Value::as_str))
+        .filter_map(|p| p.split("://").nth(1)?.split('/').next().filter(|h| !h.contains('*')).map(str::to_string))
+        .collect();
+    named.sort();
+    named.dedup();
+    let mut said = Vec::new();
+    if !named.is_empty() {
+        said.push(format!("Works on {} without asking, as part of how it works.", named.join(", ")));
+    }
+    if has("scripting") {
+        said.push("Can read and change pages on the sites you allow.".into());
+    }
+    if has("tabs") {
+        said.push("Sees the address and title of every tab.".into());
+    } else if has("activeTab") {
+        said.push("Sees the address of the tab you're on when you use its button.".into());
+    }
+    if has("webNavigation") {
+        said.push("Sees which pages you visit on the sites you allow.".into());
+    }
+    if said.is_empty() {
+        said.push("Uses no special permissions.".into());
+    }
+    said
+}
+
 /// An extension read from disk, ready to run.
 pub struct Extension {
     pub installed: Installed,
@@ -295,7 +339,10 @@ impl Extension {
     /// The file an address path points to, if it's inside the extension.
     pub fn file(&self, path: &str) -> Option<PathBuf> {
         let path = path.split(['?', '#']).next().unwrap_or("");
-        let path = percent_decode(path.trim_start_matches('/'));
+        self.file_decoded(&percent_decode(path.trim_start_matches('/')))
+    }
+
+    fn file_decoded(&self, path: &str) -> Option<PathBuf> {
         let mut file = self.dir.clone();
         for part in path.split('/') {
             match part {
@@ -326,8 +373,30 @@ impl Extension {
         patterns
     }
 
+    /// Its API permissions, such as `tabs`: the manifest's, and the
+    /// optional ones it was given.
     pub fn permissions(&self) -> Vec<String> {
-        self.manifest["permissions"]
+        let mut permissions: Vec<String> = self.manifest["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|p| !p.contains("://") && *p != "<all_urls>")
+            .map(str::to_string)
+            .chain(self.installed.granted.iter().cloned())
+            .collect();
+        permissions.sort();
+        permissions.dedup();
+        permissions
+    }
+
+    pub fn has_permission(&self, permission: &str) -> bool {
+        self.permissions().iter().any(|p| p == permission)
+    }
+
+    /// The optional permissions it may ask for.
+    pub fn optional_permissions(&self) -> Vec<String> {
+        self.manifest["optional_permissions"]
             .as_array()
             .into_iter()
             .flatten()
@@ -337,32 +406,82 @@ impl Extension {
             .collect()
     }
 
-    /// Serves one of the extension's files to a page at `from`.
-    pub fn serve(&self, path: &str, from: &str) -> Option<Served> {
-        let path = path.split(['?', '#']).next().unwrap_or("").trim_start_matches('/').to_string();
-        let own = from.starts_with(&format!("{SCHEME}://{}/", self.installed.host));
-        let shared = self.web_accessible(&path);
-        // Sites may frame only the pages the extension offers them.
-        if !own && !shared && (path.ends_with(".html") || path.ends_with(".htm") || path.is_empty()) {
+    /// What its pages may read without the sites' consent: its host
+    /// permissions, cut down to the sites it may use.
+    pub fn cors_patterns(&self) -> Vec<String> {
+        // The named sites its content scripts run on are part of how it
+        // works, such as its maker's sign-in page, so it may read them too.
+        let named = self.manifest["content_scripts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|entry| entry["matches"].as_array().into_iter().flatten().filter_map(Value::as_str))
+            .filter(|p| p.split("://").nth(1).is_some_and(|rest| !rest.split('/').next().unwrap_or("*").contains('*')))
+            .filter(|p| self.host_permissions().iter().any(|h| url_matches(h, &p.replace('*', ""))))
+            .map(str::to_string);
+        let wanted: Vec<String> = self.host_permissions().into_iter().chain(named).collect();
+        scripts::allowed_patterns(&wanted, &self.installed)
+    }
+
+    /// Whether it may read and change the page at `url`: one of its own,
+    /// or a web page on a site it may use that its host permissions cover.
+    pub fn may_access(&self, url: &str) -> bool {
+        if url.starts_with(&format!("{}/", self.origin())) {
+            return true;
+        }
+        if !michi_engine::url::is_web(url) {
+            return false;
+        }
+        self.cors_patterns().iter().any(|p| url_matches(p, url))
+    }
+
+    /// The extension's origin: `michi-extension://<host>`.
+    pub fn origin(&self) -> String {
+        format!("{SCHEME}://{}", self.installed.host)
+    }
+
+    /// Serves one of the extension's files. Its own pages, which the page
+    /// asking is trusted as, get any file; other pages, at `from`, only
+    /// those the extension offers them.
+    pub fn serve(&self, path: &str, trusted: Option<&str>, from: &str) -> Option<Served> {
+        let raw = path.split(['?', '#']).next().unwrap_or("");
+        let path = percent_decode(raw.trim_start_matches('/'));
+        let own = trusted == Some(self.origin().as_str());
+        let shared = !own && self.web_accessible(&path, Some(from));
+        if !own && !shared {
             log::info!("blocked {from} from loading {path} of {}", self.name);
             return None;
         }
         if path == scripts::BACKGROUND_PAGE {
-            return Some(Served { body: self.background_page().into_bytes(), mime: "text/html".into(), shared: false });
+            let body = own.then(|| self.background_page().into_bytes())?;
+            return Some(Served { body, mime: "text/html".into(), shared: false });
         }
-        let file = self.file(&path)?;
+        let file = self.file_decoded(&path)?;
         let body = std::fs::read(&file).ok()?;
         Some(Served { body, mime: mime_type(&path).into(), shared })
     }
 
-    pub fn web_accessible(&self, path: &str) -> bool {
+    /// Whether the extension offers `path` to sites, or to the site at
+    /// `from` when given: `web_accessible_resources`, whose Manifest V3
+    /// entries can name the sites.
+    pub fn web_accessible(&self, path: &str, from: Option<&str>) -> bool {
         let entries = self.manifest["web_accessible_resources"].as_array().cloned().unwrap_or_default();
         entries.iter().any(|entry| {
-            let resources = match entry {
-                Value::String(_) => vec![entry.clone()],
-                _ => entry["resources"].as_array().cloned().unwrap_or_default(),
+            let (resources, matches) = match entry {
+                Value::String(_) => (vec![entry.clone()], None),
+                _ => (
+                    entry["resources"].as_array().cloned().unwrap_or_default(),
+                    entry["matches"].as_array().map(|m| m.iter().filter_map(Value::as_str).collect::<Vec<_>>()),
+                ),
             };
-            resources.iter().filter_map(Value::as_str).any(|pattern| glob(pattern.trim_start_matches('/'), path))
+            let site_ok = match (from, matches) {
+                (Some(from), Some(matches)) => matches.iter().any(|p| url_matches(p, from)),
+                // Entries for other extensions only, by ID.
+                (_, None) if entry.is_object() => false,
+                _ => true,
+            };
+            site_ok
+                && resources.iter().filter_map(Value::as_str).any(|pattern| glob(pattern.trim_start_matches('/'), path))
         })
     }
 
@@ -385,7 +504,7 @@ impl Extension {
             .map(|s| {
                 format!(
                     "<script src=\"/{}\"{}></script>\n",
-                    s.trim_start_matches('/'),
+                    michi_engine::escape_html(s.trim_start_matches('/')),
                     if module { " type=\"module\"" } else { "" }
                 )
             })
@@ -552,6 +671,8 @@ fn load_messages(dir: &Path, manifest: &Value) -> Map<String, Value> {
     }
     locales.push(short);
     locales.push(lang);
+    // Locale names become folder names.
+    locales.retain(|l| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'));
     for locale in locales {
         for (key, mut value) in read(&locale).unwrap_or_default() {
             if let Some(placeholders) = value.get_mut("placeholders").and_then(Value::as_object_mut) {

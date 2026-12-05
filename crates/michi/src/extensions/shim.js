@@ -22,6 +22,22 @@ const random = () => Array.from(crypto.getRandomValues(new Uint32Array(4)), n =>
 const context = random();
 const content = C.kind === "content";
 
+// The "message" listeners this world adds to the window, so messages from
+// extension frames reach them without the page's own listeners.
+const messageListeners = new Set();
+if (content) {
+  const add = EventTarget.prototype.addEventListener;
+  const remove = EventTarget.prototype.removeEventListener;
+  window.addEventListener = function (type, listener, options) {
+    if (type === "message" && listener) messageListeners.add(listener);
+    return add.call(this, type, listener, options);
+  };
+  window.removeEventListener = function (type, listener, options) {
+    if (type === "message") messageListeners.delete(listener);
+    return remove.call(this, type, listener, options);
+  };
+}
+
 const post = (call, args) => send(JSON.stringify({ t: C.token, c: context, call, args }));
 const call = async (name, ...args) => {
   const reply = JSON.parse(await post(name, args));
@@ -50,10 +66,19 @@ const api = (name, prepare) => (...args) => {
 const constant = value => () => Promise.resolve(value);
 
 const events = new Map();
+// Michi sends a context only the events it listens for.
+const listening = new Set();
+const listen = (name) => {
+  const wanted = /^storage\.\w+\.onChanged$/.test(name) ? "storage.onChanged" : name;
+  if (listening.has(wanted)) return;
+  listening.add(wanted);
+  // After the script that added it, once `hello` exists.
+  Promise.resolve().then(() => hello).then(() => call("listen", wanted)).catch(() => {});
+};
 const event = (name) => {
   const listeners = new Set();
   const target = {
-    addListener(f) { listeners.add(f); },
+    addListener(f) { listeners.add(f); if (name) listen(name); },
     removeListener(f) { listeners.delete(f); },
     hasListener(f) { return listeners.has(f); },
     hasListeners() { return listeners.size > 0; },
@@ -141,8 +166,15 @@ const dispatch = (e) => {
       break;
     }
     case "frameMessage": {
-      // A message between a frame Michi shows over the page and the page.
-      window.dispatchEvent(new MessageEvent("message", { data: e.data, origin: e.origin }));
+      // A message between a frame Michi shows over the page and the page,
+      // for this world's listeners only: the page mustn't see it.
+      const event = new MessageEvent("message", { data: e.data, origin: e.origin });
+      for (const f of [...messageListeners]) {
+        try { typeof f === "function" ? f.call(window, event) : f.handleEvent(event); } catch (error) { console.error(error); }
+      }
+      if (typeof window.onmessage === "function") {
+        try { window.onmessage(event); } catch (error) { console.error(error); }
+      }
       break;
     }
     case "connect": fire("runtime.onConnect", [makePort(e.port, e.name, e.sender)]); break;
@@ -188,7 +220,11 @@ const start = () => call("hello", { url: location.href, top: window === window.t
   });
 let hello = start();
 addEventListener("pagehide", () => { post("bye", []).catch(() => {}); });
-addEventListener("pageshow", (e) => { if (e.persisted) hello = start(); });
+addEventListener("pageshow", (e) => {
+  if (!e.persisted) return;
+  hello = start();
+  for (const name of listening) hello.then(() => call("listen", name)).catch(() => {});
+});
 const plain = (data) => data === undefined ? null : JSON.parse(JSON.stringify(data));
 
 // A frame an extension puts in a page shows over the page instead, so the
@@ -365,7 +401,7 @@ const runtime = {
     return "michi-extension://" + C.host + "/" + path;
   },
   getManifest: () => JSON.parse(JSON.stringify(C.manifest)),
-  getPlatformInfo: constant({ os: "linux", arch: "x86-64", nacl_arch: "x86-64" }),
+  getPlatformInfo: constant({ os: "linux", arch: C.arch, nacl_arch: C.arch }),
   // Extensions compare the version with Firefox's to choose features.
   getBrowserInfo: constant({ name: "Michi", vendor: "Michi", version: "140.0", buildID: "20261204000000" }),
   getBackgroundPage: () => Promise.reject(new Error("The background page isn't reachable from here")),
@@ -548,8 +584,8 @@ if (content) {
   // Content scripts get only part of the API.
   const allowed = { runtime: 1, extension: 1, i18n: 1, storage: 1 };
   for (const key of Object.keys(browser)) if (!allowed[key]) delete browser[key];
-  for (const key of ["openOptionsPage", "reload", "setUninstallURL", "getBackgroundPage", "onInstalled", "onStartup", "getPlatformInfo", "getBrowserInfo", "connectNative"]) {
-    if (key !== "getPlatformInfo" && key !== "getBrowserInfo") delete runtime[key];
+  for (const key of ["openOptionsPage", "reload", "setUninstallURL", "getBackgroundPage", "onInstalled", "onStartup", "connectNative"]) {
+    delete runtime[key];
   }
 }
 

@@ -314,13 +314,19 @@ impl Profile {
     }
 }
 
-type SchemeHandler = Box<dyn Fn(&str, &str) -> Option<Served>>;
+/// Gets the address asked for, the origin the asking page is trusted as
+/// (see [`crate::Page::trust`]), and the address of the asking page.
+type SchemeHandler = Box<dyn Fn(&str, Option<&str>, &str) -> Option<Served>>;
 
 impl Engine {
     /// Serves addresses with `scheme`. The handler gets the address and the
     /// address of the page asking, and returns the content and its type.
     /// The scheme counts as secure, so HTTPS pages can load from it.
-    pub fn register_scheme(&self, scheme: &str, handler: impl Fn(&str, &str) -> Option<Served> + 'static) {
+    pub fn register_scheme(
+        &self,
+        scheme: &str,
+        handler: impl Fn(&str, Option<&str>, &str) -> Option<Served> + 'static,
+    ) {
         let name = CString::new(scheme).unwrap_or_default();
         let handler: Box<SchemeHandler> = Box::new(Box::new(handler));
         unsafe {
@@ -352,7 +358,8 @@ unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, da
         let uri = text(wk::webkit_uri_scheme_request_get_uri(request));
         let view = wk::webkit_uri_scheme_request_get_web_view(request);
         let from = if view.is_null() { String::new() } else { text(wk::webkit_web_view_get_uri(view)) };
-        match handler(&uri, &from) {
+        let trusted = if view.is_null() { None } else { crate::page::trusted_origin(view) };
+        match handler(&uri, trusted.as_deref(), &from) {
             Some(served) => {
                 let length = served.body.len() as i64;
                 let bytes = glib_sys::g_bytes_new(served.body.as_ptr().cast(), served.body.len());

@@ -11,6 +11,8 @@ pub(in crate::browser) struct ExtensionsState {
     outcome: Option<(bool, String)>,
     /// The extension whose Remove button is waiting for a second click.
     removing: Option<String>,
+    /// What each extension can do, by host, for the version it was read at.
+    abilities: std::cell::RefCell<std::collections::HashMap<String, (String, Vec<String>)>>,
 }
 
 impl ExtensionsState {
@@ -27,7 +29,7 @@ impl ExtensionsState {
             _ => {}
         })
         .detach();
-        Self { address, installing: false, outcome: None, removing: None }
+        Self { address, installing: false, outcome: None, removing: None, abilities: Default::default() }
     }
 }
 
@@ -132,6 +134,24 @@ impl SettingsPage {
             .into_any_element();
             let about = format!("Version {}", installed.version);
             let mut items = vec![row(&installed.name, Some(&about), remove).keywords("extension remove version")];
+            let abilities = {
+                let mut cache = state.abilities.borrow_mut();
+                let entry = cache.entry(host.clone()).or_default();
+                if entry.0 != installed.version || entry.1.is_empty() {
+                    *entry = (installed.version.clone(), extensions::abilities(extensions::get(cx), &installed));
+                }
+                entry.1.clone()
+            };
+            let can_do = div()
+                .px(px(16.))
+                .py(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(title("What it can do"))
+                .children(abilities.iter().map(|text| description(text)))
+                .into_any_element();
+            items.push(item("extension permissions what it can do", can_do));
             let all = installed.all_sites;
             let access_about = if all {
                 "It can read and change every site you visit."

@@ -14,10 +14,14 @@ pub(crate) fn notify(title: &str, body: &str) {
         let mut error: *mut glib::GError = ptr::null_mut();
         let bus = gio::g_bus_get_sync(gio::G_BUS_TYPE_SESSION, ptr::null_mut(), &mut error);
         if bus.is_null() {
-            if !error.is_null() {
+            let reason = if error.is_null() {
+                "unknown error".to_string()
+            } else {
+                let reason = std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned();
                 glib::g_error_free(error);
-            }
-            log::warn!("couldn't reach the session bus to show a notification");
+                reason
+            };
+            log::warn!("couldn't reach the session bus to show a notification: {reason}");
             return;
         }
         // Notify(app_name, replaces_id, app_icon, summary, body, actions, hints, timeout)

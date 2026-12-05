@@ -104,10 +104,11 @@ pub(super) struct Extensions {
     pub popup_clicked: Rc<Cell<bool>>,
     focus: FocusHandle,
     buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
-    seen: Vec<Seen>,
+    seen: HashMap<u64, Seen>,
     active: Option<u64>,
-    /// Optional permissions each extension asked for and got.
-    granted: HashMap<String, HashSet<String>>,
+    /// The tab each extension with `activeTab` may see, since its button
+    /// or shortcut was used there, and the origin the tab was on.
+    active_grants: HashMap<String, (u64, String)>,
     /// Each popup's last size, so the next opens at it.
     popup_sizes: HashMap<String, (f32, f32)>,
     slots: Vec<OverlaySlot>,
@@ -115,8 +116,8 @@ pub(super) struct Extensions {
     overlays: HashMap<String, Overlay>,
 }
 
+#[derive(Clone)]
 struct Seen {
-    id: u64,
     page: Option<u64>,
     url: String,
     title: String,
@@ -164,9 +165,9 @@ impl Extensions {
             popup_clicked,
             focus,
             buttons: Rc::default(),
-            seen: Vec::new(),
+            seen: HashMap::new(),
             active: None,
-            granted: HashMap::new(),
+            active_grants: HashMap::new(),
             popup_sizes: HashMap::new(),
             slots,
             overlays: HashMap::new(),
@@ -212,11 +213,11 @@ impl Browser {
     /// their pages talk through, and the installed ones.
     pub(super) fn start_extensions(&mut self, cx: &mut Context<Self>) {
         let files = self.ext.files.clone();
-        self.engine.register_scheme(SCHEME, move |uri, from| {
+        self.engine.register_scheme(SCHEME, move |uri, trusted, from| {
             let rest = uri.strip_prefix(&format!("{SCHEME}://"))?;
             let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
             let extension = files.borrow().get(host).cloned()?;
-            extension.serve(path, from)
+            extension.serve(path, trusted, from)
         });
         let events = self.events.clone();
         self.profile.on_script_message(move |page, channel, message, reply| {
@@ -225,13 +226,37 @@ impl Browser {
         self.profile.set_channels(&self.ext.channels);
         cx.observe_global::<ExtensionStore>(|browser, cx| browser.apply_extensions(cx)).detach();
         self.apply_extensions(cx);
+        // Wakes only when an alarm is due or storage needs saving.
+        let (waker, woken) = async_channel::bounded::<()>(1);
+        self.ext.host.waker = Some(waker);
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
-                if this.update(cx, |browser, _| browser.ext.host.ring_alarms()).is_err() {
+                let Ok(due) = this.update(cx, |browser, _| browser.ext.host.next_due()) else { break };
+                match due {
+                    Some(due) => {
+                        let timer = cx.background_executor().timer(due);
+                        futures::future::select(Box::pin(timer), Box::pin(woken.recv())).await;
+                    }
+                    None => {
+                        if woken.recv().await.is_err() {
+                            break;
+                        }
+                    }
+                }
+                let done = this.update(cx, |browser, _| {
+                    browser.ext.host.ring_alarms();
+                    browser.ext.host.save_storage();
+                });
+                if done.is_err() {
                     break;
                 }
             }
+        })
+        .detach();
+        cx.on_app_quit(|browser, _| {
+            browser.ext.host.save_storage();
+            crate::store::finish_writes();
+            async {}
         })
         .detach();
     }
@@ -257,7 +282,11 @@ impl Browser {
             };
             self.ext.files.borrow_mut().insert(installed.host.clone(), loaded.clone());
             match self.ext.host.running.get_mut(&installed.host) {
-                Some(running) => running.extension = loaded,
+                Some(running) => {
+                    running.extension = loaded.clone();
+                    // The sites it may read may have changed.
+                    self.retrust_extension_pages(&loaded);
+                }
                 None => self.start_extension(loaded, cx),
             }
         }
@@ -302,17 +331,47 @@ impl Browser {
         self.ext.files.borrow_mut().remove(host);
     }
 
-    /// Gives a page of an extension's own what it needs: reading sites
-    /// without their consent, and opening windows as tabs.
-    fn connect_extension_page(&self, page: &Page, extension: &Extension) {
-        let patterns = extension.host_permissions();
+    /// Trusts a page as the extension's while it shows the extension's
+    /// pages: it may load all their files, and read the sites the
+    /// extension may without their consent.
+    fn trust_extension_page(page: &Page, extension: &Extension) {
+        let patterns = extension.cors_patterns();
         let patterns: Vec<&str> = patterns.iter().map(String::as_str).collect();
-        page.set_cors_allowlist(&patterns);
+        page.trust(&extension.origin(), &patterns);
+    }
+
+    /// Trusts the extension's open pages again, with what it may read now.
+    fn retrust_extension_pages(&self, extension: &Extension) {
+        let host = extension.host();
+        let own = format!("{}/", extension.origin());
+        let pages = self
+            .ext
+            .host
+            .running
+            .get(host)
+            .and_then(|r| r.background.clone())
+            .into_iter()
+            .chain(self.ext.popup.iter().filter(|p| p.host == host).map(|p| p.page.clone()))
+            .chain(self.ext.overlays.values().filter(|o| o.host == host).map(|o| o.page.clone()))
+            .chain(self.tabs.iter().filter(|t| t.uri.starts_with(&own)).filter_map(|t| t.page.clone()));
+        for page in pages {
+            if page.uri().is_some_and(|uri| uri.starts_with(&own)) {
+                Self::trust_extension_page(&page, extension);
+            }
+        }
+    }
+
+    /// Gives a page of an extension's own what it needs: trust, and opening
+    /// windows as tabs. For pages that aren't tabs, which have their own.
+    fn connect_extension_page(&self, page: &Page, extension: &Extension) {
+        Self::trust_extension_page(page, extension);
         let engine = self.engine.clone();
         let presenter = self.presenter.clone();
         let page_size = self.page_size.clone();
         let scale = self.scale.clone();
         let events = self.events.clone();
+        let origin = extension.origin();
+        let patterns = extension.cors_patterns();
         page.on_new_page(move |request: &NewPage| {
             let shown = Rc::new(Cell::new(false));
             let sink = TabSink { presenter: presenter.clone(), shown: shown.clone() };
@@ -320,6 +379,9 @@ impl Browser {
             match request.create(&engine, width, height, Box::new(sink)) {
                 Ok(page) => {
                     page.set_scale(scale.get());
+                    // A window it opens on its own pages is its own too,
+                    // until it leaves them.
+                    page.trust(&origin, &patterns.iter().map(String::as_str).collect::<Vec<_>>());
                     events.borrow_mut().push(PageEvent::Opened { page, shown, opener: u64::MAX });
                 }
                 Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
@@ -351,11 +413,44 @@ impl Browser {
         self.tabs.iter().find(|t| t.page.as_ref().is_some_and(|p| p.content_id() == page))
     }
 
-    fn tab_json(&self, tab: &Tab) -> Value {
+    /// Whether `page` is one Michi has open: a tab, a popup, an extension
+    /// frame or a background page.
+    fn page_is_live(&self, page: u64) -> bool {
+        self.tab_for_page(page).is_some()
+            || self.ext.popup.as_ref().is_some_and(|p| p.page.content_id() == page)
+            || self.ext.overlays.values().any(|o| o.page.content_id() == page)
+            || self.ext.host.running.values().any(|r| r.background.as_ref().is_some_and(|b| b.content_id() == page))
+    }
+
+    /// Whether the extension may see the tab's address and title: with the
+    /// `tabs` permission, access to its site, or `activeTab` after its
+    /// button or shortcut was used there.
+    fn can_see_tab(&self, extension: &Extension, tab: &Tab) -> bool {
+        extension.has_permission("tabs")
+            || extension.may_access(&tab.uri)
+            || extension.has_permission("activeTab")
+                && self.ext.active_grants.get(extension.host()).is_some_and(|(id, origin)| {
+                    *id == tab.id && michi_engine::url::origin(&tab.uri).as_deref() == Some(origin.as_str())
+                })
+    }
+
+    /// The extension's button or shortcut was used: with `activeTab`, it
+    /// may see the active tab until the tab leaves its site.
+    fn grant_active_tab(&mut self, host: &str) {
+        if let Some(tab) = self.tab(self.active)
+            && let Some(origin) = michi_engine::url::origin(&tab.uri)
+        {
+            self.ext.active_grants.insert(host.to_string(), (tab.id, origin));
+        }
+    }
+
+    /// A tab as an extension sees it: without its address and title when
+    /// it may not see them. `None` shows everything.
+    fn tab_json(&self, tab: &Tab, viewer: Option<&Extension>) -> Value {
         let index = self.tabs.iter().position(|t| t.id == tab.id).unwrap_or(0);
         let active = tab.id == self.active;
         let (width, height) = self.page_size.get();
-        json!({
+        let mut value = json!({
             "id": Self::ext_tab_id(tab.id),
             "index": index,
             "windowId": WINDOW_ID,
@@ -374,17 +469,24 @@ impl Browser {
             "width": width,
             "height": height,
             "lastAccessed": host::now_ms(),
-        })
+        });
+        if viewer.is_some_and(|extension| !self.can_see_tab(extension, tab))
+            && let Some(object) = value.as_object_mut()
+        {
+            object.remove("url");
+            object.remove("title");
+        }
+        value
     }
 
-    fn window_json(&self, populate: bool) -> Value {
+    fn window_json(&self, populate: bool, viewer: &Extension) -> Value {
         let (width, height) = self.page_size.get();
         let mut window = json!({
             "id": WINDOW_ID, "focused": true, "top": 0, "left": 0, "width": width, "height": height,
             "incognito": false, "type": "normal", "state": "normal", "alwaysOnTop": false,
         });
         if populate {
-            window["tabs"] = Value::Array(self.tabs.iter().map(|t| self.tab_json(t)).collect());
+            window["tabs"] = Value::Array(self.tabs.iter().map(|t| self.tab_json(t, Some(viewer))).collect());
         }
         window
     }
@@ -402,7 +504,7 @@ impl Browser {
             sender["origin"] = json!(origin);
         }
         if let Some(tab) = self.tab_for_page(caller.page) {
-            sender["tab"] = self.tab_json(tab);
+            sender["tab"] = self.tab_json(tab, None);
         }
         sender
     }
@@ -433,6 +535,11 @@ impl Browser {
             return err(reply, "no context");
         }
         if call == "hello" {
+            // Only pages Michi has: not one already closed, whose address
+            // another page may get.
+            if !self.page_is_live(page) {
+                return err(reply, "the page has closed");
+            }
             let info = arg(&args, 0);
             let url = info["url"].as_str().unwrap_or("").to_string();
             let top = info["top"].as_bool().unwrap_or(true);
@@ -453,8 +560,19 @@ impl Browser {
             content,
         };
         let top = found.top;
+        // Content scripts run in pages that may be hostile, so they get
+        // only what content scripts get elsewhere; the rest is for the
+        // extension's own pages.
+        if content && !content_may_call(&call) {
+            log::info!("refused {call} from a content script of {host}");
+            return err(reply, format!("{call} isn't available to content scripts"));
+        }
         match call.as_str() {
             "poll" => self.ext.host.poll(&context, reply),
+            "listen" => {
+                self.ext.host.listen(&context, str_arg(&args, 0).unwrap_or(""));
+                ok(reply, Value::Null);
+            }
             "bye" => {
                 self.ext.host.drop_context(&context);
                 ok(reply, Value::Null);
@@ -860,25 +978,33 @@ impl Browser {
             }
             "tabs.query" => {
                 let query = arg(args, 0);
-                let found: Vec<Value> =
-                    self.tabs.iter().filter(|t| self.tab_matches(t, &query)).map(|t| self.tab_json(t)).collect();
+                let found: Vec<Value> = self
+                    .tabs
+                    .iter()
+                    .filter(|t| self.tab_matches(t, &query, &extension))
+                    .map(|t| self.tab_json(t, Some(&extension)))
+                    .collect();
                 ok(reply, Value::Array(found));
             }
             "tabs.get" => match args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)) {
-                Some(tab) => ok(reply, self.tab_json(tab)),
+                Some(tab) => ok(reply, self.tab_json(tab, Some(&extension))),
                 None => err(reply, "No tab with that id"),
             },
             "tabs.getCurrent" => {
-                let tab = self.tab_for_page(caller.page).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                let tab =
+                    self.tab_for_page(caller.page).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
                 ok(reply, tab);
             }
             "tabs.create" => {
                 let details = arg(args, 0);
-                let url = details["url"].as_str().map(|u| resolve(u, &extension));
+                let url = match details["url"].as_str().map(|u| openable(u, &extension)).transpose() {
+                    Ok(url) => url,
+                    Err(error) => return err(reply, error),
+                };
                 let active = details["active"].as_bool().or(details["selected"].as_bool()).unwrap_or(true);
                 match self.extension_open_tab(url.as_deref().unwrap_or(""), active, &extension, window, cx) {
                     Some(id) => {
-                        let tab = self.tab(id).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                        let tab = self.tab(id).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
                         ok(reply, tab);
                     }
                     None => err(reply, "couldn't open a tab"),
@@ -889,7 +1015,7 @@ impl Browser {
                     args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)).map(|t| t.uri.clone());
                 match url.and_then(|url| self.extension_open_tab(&url, true, &extension, window, cx)) {
                     Some(id) => {
-                        let tab = self.tab(id).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                        let tab = self.tab(id).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
                         ok(reply, tab);
                     }
                     None => err(reply, "No tab with that id"),
@@ -906,14 +1032,17 @@ impl Browser {
                     self.activate(id, window, cx);
                 }
                 if let Some(url) = details["url"].as_str() {
-                    let url = resolve(url, &extension);
+                    let url = match openable(url, &extension) {
+                        Ok(url) => url,
+                        Err(error) => return err(reply, error),
+                    };
                     if self.tab(id).is_some_and(|t| t.page.is_none()) {
                         self.activate(id, window, cx);
                     }
                     if let Some(page) = self.tab(id).and_then(|t| t.page.clone()) {
-                        if url.starts_with(&format!("{SCHEME}://")) {
-                            let patterns = extension.host_permissions();
-                            page.set_cors_allowlist(&patterns.iter().map(String::as_str).collect::<Vec<_>>());
+                        // Its own pages only: not another extension's.
+                        if url.starts_with(&format!("{}/", extension.origin())) {
+                            Self::trust_extension_page(&page, &extension);
                         }
                         page.load_uri(&url);
                     }
@@ -922,7 +1051,7 @@ impl Browser {
                     }
                 }
                 cx.notify();
-                let tab = self.tab(id).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                let tab = self.tab(id).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
                 ok(reply, tab);
             }
             "tabs.remove" => {
@@ -939,8 +1068,14 @@ impl Browser {
                 ok(reply, Value::Null);
             }
             "tabs.reload" => {
-                let id = args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id).map(|t| t.id));
-                if let Some(page) = self.tab(id.unwrap_or(self.active)).and_then(|t| t.page.clone()) {
+                let id = match args.first().and_then(Value::as_i64) {
+                    Some(id) => match self.tab_by_ext_id(id) {
+                        Some(tab) => tab.id,
+                        None => return err(reply, "No tab with that id"),
+                    },
+                    None => self.active,
+                };
+                if let Some(page) = self.tab(id).and_then(|t| t.page.clone()) {
                     page.reload();
                 }
                 ok(reply, Value::Null);
@@ -949,12 +1084,12 @@ impl Browser {
                 let populate = args.get(1).and_then(|o| o["populate"].as_bool()).unwrap_or(false);
                 match args.first().and_then(Value::as_i64) {
                     Some(id) if id != WINDOW_ID && id != -2 => err(reply, "No window with that id"),
-                    _ => ok(reply, self.window_json(populate)),
+                    _ => ok(reply, self.window_json(populate, &extension)),
                 }
             }
             "windows.getAll" => {
                 let populate = args.first().and_then(|o| o["populate"].as_bool()).unwrap_or(false);
-                ok(reply, json!([self.window_json(populate)]));
+                ok(reply, json!([self.window_json(populate, &extension)]));
             }
             "windows.create" => {
                 let details = arg(args, 0);
@@ -963,13 +1098,16 @@ impl Browser {
                     Value::Array(urls) => urls.iter().filter_map(Value::as_str).map(str::to_string).collect(),
                     _ => Vec::new(),
                 };
+                let urls = match urls.iter().map(|u| openable(u, &extension)).collect::<Result<Vec<_>, _>>() {
+                    Ok(urls) => urls,
+                    Err(error) => return err(reply, error),
+                };
                 for url in urls {
-                    let url = resolve(&url, &extension);
                     self.extension_open_tab(&url, true, &extension, window, cx);
                 }
-                ok(reply, self.window_json(true));
+                ok(reply, self.window_json(true, &extension));
             }
-            "windows.update" => ok(reply, self.window_json(false)),
+            "windows.update" => ok(reply, self.window_json(false, &extension)),
             "permissions.contains" => {
                 let details = arg(args, 0);
                 ok(reply, json!(self.has_permissions(&extension, &details)));
@@ -983,41 +1121,58 @@ impl Browser {
                     .filter_map(Value::as_str)
                     .map(str::to_string)
                     .collect();
-                if asked.iter().any(|p| p == "nativeMessaging") {
+                // Only optional permissions it declared, and only those
+                // that show nothing more of what you do: Michi doesn't ask.
+                let optional = extension.optional_permissions();
+                if asked.iter().any(|p| !optional.contains(p) || !QUIET_PERMISSIONS.contains(&p.as_str())) {
+                    log::info!("{} asked for {asked:?}, which Michi doesn't give", extension.name);
                     return ok(reply, json!(false));
                 }
-                let granted = self.ext.granted.entry(host.clone()).or_default();
-                granted.extend(asked.iter().cloned());
-                if !asked.is_empty() {
-                    self.ext.host.fire(&host, "permissions.onAdded", json!([{ "permissions": asked, "origins": [] }]));
+                let new: Vec<String> = asked.into_iter().filter(|p| !extension.has_permission(p)).collect();
+                if !new.is_empty() {
+                    let added = new.clone();
+                    extensions::update(cx, |store| store.change(&host, |e| e.granted.extend(added)));
+                    self.ext.host.fire(&host, "permissions.onAdded", json!([{ "permissions": new, "origins": [] }]));
                 }
                 let origins_ok = self.has_permissions(&extension, &json!({ "origins": details["origins"] }));
                 ok(reply, json!(origins_ok));
             }
             "permissions.getAll" => {
-                let mut permissions = extension.permissions();
-                permissions.extend(self.ext.granted.get(&host).into_iter().flatten().cloned());
-                ok(reply, json!({ "permissions": permissions, "origins": extension.host_permissions() }));
+                ok(reply, json!({ "permissions": extension.permissions(), "origins": extension.cors_patterns() }));
             }
             "scripting.executeScript" => self.execute_script(&extension.clone(), &arg(args, 0), reply),
             "scripting.insertCSS" | "scripting.removeCSS" => {
                 let details = arg(args, 0);
-                if call == "scripting.insertCSS" {
-                    let mut css = details["css"].as_str().unwrap_or("").to_string();
-                    for file in details["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                        if let Some(text) = extension.file(file).and_then(|f| std::fs::read_to_string(f).ok()) {
-                            css.push_str(&text);
-                        }
-                    }
-                    let script = format!(
-                        "(() => {{ const s = document.createElement('style'); s.textContent = {}; (document.head || document.documentElement).appendChild(s); }})()",
-                        Value::String(css)
-                    );
-                    if let Some(page) = self.script_target(&details) {
-                        page.evaluate(&script, None, false, |_| {});
+                let (page, origin) = match self.script_target(&extension, &details) {
+                    Ok(target) => target,
+                    Err(error) => return err(reply, error),
+                };
+                let mut css = details["css"].as_str().unwrap_or("").to_string();
+                for file in details["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    match extension.file(file).and_then(|f| std::fs::read_to_string(f).ok()) {
+                        Some(text) => css.push_str(&text),
+                        None => return err(reply, format!("Could not load file: {file}")),
                     }
                 }
-                ok(reply, Value::Null);
+                // Marked, so removeCSS finds the same style again.
+                let key = format!(
+                    "{:016x}",
+                    css.bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
+                );
+                let body = if call == "scripting.insertCSS" {
+                    format!(
+                        "const s = document.createElement('style'); s.dataset.michiCss = {key:?}; s.textContent = {}; (document.head || document.documentElement).appendChild(s);",
+                        Value::String(css)
+                    )
+                } else {
+                    format!("for (const s of document.querySelectorAll('style[data-michi-css=\"{key}\"]')) s.remove();")
+                };
+                let script = format!("{}{body}", origin_guard(&origin));
+                let world = extensions::host_world(extension.host());
+                page.evaluate(&script, Some(&world), true, move |result| match result {
+                    Ok(_) => ok(reply, Value::Null),
+                    Err(error) => err(reply, format!("{error:#}")),
+                });
             }
             "webNavigation.getAllFrames" | "webNavigation.getFrame" => {
                 let details = arg(args, 0);
@@ -1144,8 +1299,7 @@ impl Browser {
     }
 
     fn has_permissions(&self, extension: &Extension, details: &Value) -> bool {
-        let mut have = extension.permissions();
-        have.extend(self.ext.granted.get(extension.host()).into_iter().flatten().cloned());
+        let have = extension.permissions();
         let permissions_ok = details["permissions"]
             .as_array()
             .into_iter()
@@ -1153,16 +1307,16 @@ impl Browser {
             .filter_map(Value::as_str)
             .all(|p| have.iter().any(|h| h == p));
         let origins_ok = details["origins"].as_array().into_iter().flatten().filter_map(Value::as_str).all(|origin| {
-            if extension.installed.all_sites {
-                return true;
-            }
-            let host = michi_engine::url::host(origin).unwrap_or_default();
-            !host.contains('*') && extension.installed.allowed_on(&host)
+            let pattern = if origin == "<all_urls>" { "*://*/*" } else { origin };
+            let example = pattern.replace("*.", "").replace('*', "x");
+            extension.installed.all_sites
+                && extension.host_permissions().iter().any(|p| extensions::url_matches(p, &example))
+                || !pattern.contains('*') && extension.may_access(origin)
         });
         permissions_ok && origins_ok
     }
 
-    fn tab_matches(&self, tab: &Tab, query: &Value) -> bool {
+    fn tab_matches(&self, tab: &Tab, query: &Value, viewer: &Extension) -> bool {
         let active = tab.id == self.active;
         if query["active"].as_bool().is_some_and(|a| a != active)
             || query["highlighted"].as_bool().is_some_and(|a| a != active)
@@ -1193,6 +1347,10 @@ impl Browser {
             Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
             _ => Vec::new(),
         };
+        // Asking by address or title mustn't reveal what it can't see.
+        if (!patterns.is_empty() || query["title"].is_string()) && !self.can_see_tab(viewer, tab) {
+            return false;
+        }
         if !patterns.is_empty() && !patterns.iter().any(|p| extensions::url_matches(p, &tab.uri)) {
             return false;
         }
@@ -1204,13 +1362,28 @@ impl Browser {
         true
     }
 
-    fn script_target(&self, details: &Value) -> Option<Rc<Page>> {
-        let tab = details["target"]["tabId"].as_i64()?;
-        self.tab_by_ext_id(tab)?.page.clone()
+    /// The page an extension may run scripts in, with the origin it was
+    /// checked at: it needs the `scripting` permission and access to the
+    /// tab's site.
+    fn script_target(&self, extension: &Extension, details: &Value) -> Result<(Rc<Page>, String), String> {
+        if !extension.has_permission("scripting") {
+            return Err("this needs the scripting permission".into());
+        }
+        let id = details["target"]["tabId"].as_i64().ok_or("this needs a tab")?;
+        let tab = self.tab_by_ext_id(id).ok_or("No tab with that id")?;
+        let page = tab.page.clone().ok_or("the tab hasn't loaded")?;
+        let uri = page.uri().unwrap_or_default();
+        if !extension.may_access(&uri) {
+            return Err("Missing host permission for the tab".into());
+        }
+        Ok((page, michi_engine::url::origin(&uri).unwrap_or_default()))
     }
 
     fn execute_script(&mut self, extension: &Extension, details: &Value, reply: Reply) {
-        let Some(page) = self.script_target(details) else { return err(reply, "No tab with that id") };
+        let (page, origin) = match self.script_target(extension, details) {
+            Ok(target) => target,
+            Err(error) => return err(reply, error),
+        };
         let target = &details["target"];
         let frames: Option<Vec<i64>> =
             target["frameIds"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect());
@@ -1223,20 +1396,23 @@ impl Browser {
                 && c.frame != 0
                 && (all_frames || frames.as_ref().is_some_and(|ids| ids.contains(&c.frame)))
         });
+        let files: Vec<&str> = details["files"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let mut sources = Vec::new();
+        if details["func"].as_str().is_none() {
+            for file in &files {
+                match extension.file(file).and_then(|f| std::fs::read_to_string(f).ok()) {
+                    Some(text) => sources.push(text),
+                    None => return err(reply, format!("Could not load file: {file}")),
+                }
+            }
+        }
         if !below.is_empty() {
             let code = match details["func"].as_str() {
                 Some(func) => format!(
                     "({func}).apply(null, {});",
                     Value::Array(details["args"].as_array().cloned().unwrap_or_default())
                 ),
-                None => details["files"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter_map(|f| extension.file(f).and_then(|f| std::fs::read_to_string(f).ok()))
-                    .collect::<Vec<_>>()
-                    .join("\n;\n"),
+                None => sources.join("\n;\n"),
             };
             let main = details["world"].as_str() == Some("MAIN");
             let code = if main { format!("{}{code}", extensions::MAIN_WORLD_SUPPORT) } else { code };
@@ -1245,10 +1421,17 @@ impl Browser {
                 self.ext.host.deliver(id, event.clone());
             }
         }
+        // Frames below the top run the script but don't send results back.
+        let below_results: Vec<Value> = self
+            .ext
+            .host
+            .contexts
+            .iter()
+            .filter(|(id, _)| below.contains(id))
+            .map(|(_, c)| json!({ "frameId": c.frame, "result": null }))
+            .collect();
         if !top {
-            let results: Vec<Value> =
-                frames.unwrap_or_default().iter().map(|f| json!({ "frameId": f, "result": null })).collect();
-            return ok(reply, Value::Array(results));
+            return ok(reply, Value::Array(below_results));
         }
         let world = (details["world"].as_str() != Some("MAIN")).then(|| extensions::host_world(extension.host()));
         let (script, function) = match details["func"].as_str() {
@@ -1256,27 +1439,21 @@ impl Browser {
                 let args = details["args"].as_array().cloned().unwrap_or_default();
                 (format!("return ({func}).apply(null, {});", Value::Array(args)), true)
             }
-            None => {
-                let mut source = String::new();
-                for file in details["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    match extension.file(file).and_then(|f| std::fs::read_to_string(f).ok()) {
-                        Some(text) => {
-                            source.push_str(&text);
-                            source.push_str("\n;\n");
-                        }
-                        None => return err(reply, format!("Could not load file: {file}")),
-                    }
-                }
-                (source, false)
-            }
+            None => (sources.join("\n;\n"), false),
         };
         let script =
             if world.is_none() && !function { format!("{}{script}", extensions::MAIN_WORLD_SUPPORT) } else { script };
+        // Checked in the page as it runs, as the tab may have moved on.
+        let script = format!("{}{script}", origin_guard(&origin));
         page.evaluate(&script, world.as_deref(), function, move |result| match result {
-            Ok(json) => {
-                let result: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
-                ok(reply, json!([{ "frameId": 0, "result": result }]));
-            }
+            Ok(json) => match serde_json::from_str::<Value>(&json) {
+                Ok(result) => {
+                    let mut results = vec![json!({ "frameId": 0, "result": result })];
+                    results.extend(below_results);
+                    ok(reply, Value::Array(results));
+                }
+                Err(_) => err(reply, "the script's result can't be sent"),
+            },
             Err(error) => err(reply, format!("{error:#}")),
         });
     }
@@ -1290,19 +1467,24 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        let url = if url.is_empty() { None } else { Some(url) };
-        let id = match self.open_tab(url, cx) {
+        let id = match self.open_tab(None, cx) {
             Ok(id) => id,
             Err(error) => {
                 log::warn!("couldn't open a tab for {}: {error:#}", extension.name);
                 return None;
             }
         };
-        if let Some(url) = url
-            && url.starts_with(&format!("{SCHEME}://{}/", extension.host()))
+        if !url.is_empty()
             && let Some(page) = self.tab(id).and_then(|t| t.page.clone())
         {
-            self.connect_extension_page(&page, extension);
+            // Trusted before it loads, so its first request is let through.
+            if url.starts_with(&format!("{}/", extension.origin())) {
+                Self::trust_extension_page(&page, extension);
+            }
+            page.load_uri(url);
+            if let Some(tab) = self.tab_mut(id) {
+                tab.uri = url.to_string();
+            }
         }
         self.place_next_to(id, self.active);
         if active {
@@ -1313,90 +1495,139 @@ impl Browser {
         Some(id)
     }
 
-    /// Tells extensions what changed in the tabs since the last look.
+    /// Tells extensions what changed in the tabs since the last look. Each
+    /// hears only about tabs it may see, and only events it listens for.
     pub(super) fn extension_tab_events(&mut self) {
-        let now: Vec<Seen> = self
-            .tabs
-            .iter()
-            .map(|t| Seen {
-                id: t.id,
-                page: t.page.as_ref().map(|p| p.content_id()),
-                url: t.uri.clone(),
-                title: t.title.to_string(),
-                loading: t.loading,
-            })
-            .collect();
-        let old = std::mem::take(&mut self.ext.seen);
-        let running = !self.ext.host.running.is_empty();
-        for before in &old {
-            let after = now.iter().find(|s| s.id == before.id);
-            if let Some(page) = before.page
-                && after.is_none_or(|a| a.page != Some(page))
-            {
-                self.ext.host.drop_page(page);
-            }
-            if after.is_none() && running {
-                self.ext.host.fire_all(
-                    "tabs.onRemoved",
-                    json!([Self::ext_tab_id(before.id), { "windowId": WINDOW_ID, "isWindowClosing": false }]),
-                );
+        let mut seen = std::mem::take(&mut self.ext.seen);
+        let mut gone_pages = Vec::new();
+        let removed: Vec<u64> = seen.keys().filter(|id| self.tab(**id).is_none()).copied().collect();
+        // Created tabs have no earlier state.
+        let mut changed: Vec<(u64, Option<Seen>)> = Vec::new();
+        for tab in &self.tabs {
+            let page = tab.page.as_ref().map(|p| p.content_id());
+            match seen.get_mut(&tab.id) {
+                Some(s) if s.page == page && s.loading == tab.loading && s.url == tab.uri && *s.title == *tab.title => {
+                }
+                Some(s) => {
+                    if s.page.is_some() && s.page != page {
+                        gone_pages.extend(s.page);
+                    }
+                    changed.push((tab.id, Some(s.clone())));
+                    *s = Seen { page, url: tab.uri.clone(), title: tab.title.to_string(), loading: tab.loading };
+                }
+                None => {
+                    changed.push((tab.id, None));
+                    seen.insert(
+                        tab.id,
+                        Seen { page, url: tab.uri.clone(), title: tab.title.to_string(), loading: tab.loading },
+                    );
+                }
             }
         }
-        if running {
-            for seen in &now {
-                let Some(tab) = self.tab(seen.id) else { continue };
-                let id = Self::ext_tab_id(seen.id);
-                let stamp = host::now_ms();
-                let Some(before) = old.iter().find(|s| s.id == seen.id) else {
-                    let tab = self.tab_json(tab);
-                    self.ext.host.fire_all("tabs.onCreated", json!([tab]));
-                    continue;
-                };
+        for id in &removed {
+            if let Some(before) = seen.remove(id) {
+                gone_pages.extend(before.page);
+            }
+            self.ext.host.forget_tab(Self::ext_tab_id(*id));
+            self.ext.active_grants.retain(|_, (tab, _)| tab != id);
+        }
+        for page in gone_pages {
+            self.ext.host.drop_page(page);
+        }
+        // A tab that left the site it was granted on is no longer granted.
+        let tabs = &self.tabs;
+        self.ext.active_grants.retain(|_, (id, origin)| {
+            tabs.iter().any(|t| t.id == *id && michi_engine::url::origin(&t.uri).as_deref() == Some(origin.as_str()))
+        });
+        self.ext.seen = seen;
+        if self.ext.host.running.is_empty() {
+            self.ext.active = Some(self.active);
+            return;
+        }
+        for id in removed {
+            let args = json!([Self::ext_tab_id(id), { "windowId": WINDOW_ID, "isWindowClosing": false }]);
+            self.fire_to_listeners("tabs.onRemoved", |_, _| Some(args.clone()));
+        }
+        for (id, before) in changed {
+            let Some(tab) = self.tab(id) else { continue };
+            let ext_id = Self::ext_tab_id(id);
+            let (url, loading) = (tab.uri.clone(), tab.loading);
+            let Some(before) = before else {
+                self.fire_to_listeners("tabs.onCreated", |b, e| Some(json!([b.tab_json(b.tab(id)?, Some(e))])));
+                continue;
+            };
+            let stamp = host::now_ms();
+            let navigation = json!({ "tabId": ext_id, "frameId": 0, "parentFrameId": -1, "url": url, "timeStamp": stamp, "processId": 0 });
+            let visible = |b: &Self, e: &Extension| b.tab(id).is_some_and(|t| b.can_see_tab(e, t));
+            // Navigation events tell where you go, so they need access.
+            let navigating = |b: &Self, e: &Extension| e.has_permission("webNavigation") && visible(b, e);
+            if loading && !before.loading {
+                let args = json!([navigation.clone()]);
+                self.fire_to_listeners("webNavigation.onBeforeNavigate", |b, e| navigating(b, e).then(|| args.clone()));
+            }
+            if url != before.url {
+                let mut committed = navigation.clone();
+                committed["transitionType"] = json!("link");
+                committed["transitionQualifiers"] = json!([]);
+                let args = json!([committed]);
+                self.fire_to_listeners("webNavigation.onCommitted", |b, e| navigating(b, e).then(|| args.clone()));
+            }
+            if !loading && before.loading {
+                let args = json!([navigation]);
+                self.fire_to_listeners("webNavigation.onDOMContentLoaded", |b, e| {
+                    navigating(b, e).then(|| args.clone())
+                });
+                self.fire_to_listeners("webNavigation.onCompleted", |b, e| navigating(b, e).then(|| args.clone()));
+            }
+            self.fire_to_listeners("tabs.onUpdated", |b, e| {
+                let tab = b.tab(id)?;
                 let mut change = serde_json::Map::new();
-                if seen.loading != before.loading {
-                    change.insert("status".into(), json!(if seen.loading { "loading" } else { "complete" }));
+                if tab.loading != before.loading {
+                    change.insert("status".into(), json!(if tab.loading { "loading" } else { "complete" }));
                 }
-                if seen.url != before.url {
-                    change.insert("url".into(), json!(seen.url));
+                if b.can_see_tab(e, tab) {
+                    if tab.uri != before.url {
+                        change.insert("url".into(), json!(tab.uri));
+                    }
+                    if *tab.title != *before.title {
+                        change.insert("title".into(), json!(tab.title.to_string()));
+                    }
                 }
-                if seen.title != before.title {
-                    change.insert("title".into(), json!(seen.title));
-                }
-                if change.is_empty() {
-                    continue;
-                }
-                let tab_value = self.tab_json(tab);
-                let navigation = json!({ "tabId": id, "frameId": 0, "parentFrameId": -1, "url": seen.url, "timeStamp": stamp, "processId": 0 });
-                if seen.loading && !before.loading {
-                    self.ext.host.fire_all("webNavigation.onBeforeNavigate", json!([navigation.clone()]));
-                }
-                if seen.url != before.url {
-                    let mut committed = navigation.clone();
-                    committed["transitionType"] = json!("link");
-                    committed["transitionQualifiers"] = json!([]);
-                    self.ext.host.fire_all("webNavigation.onCommitted", json!([committed]));
-                }
-                if !seen.loading && before.loading {
-                    self.ext.host.fire_all("webNavigation.onDOMContentLoaded", json!([navigation.clone()]));
-                    self.ext.host.fire_all("webNavigation.onCompleted", json!([navigation]));
-                }
-                self.ext.host.fire_all("tabs.onUpdated", json!([id, Value::Object(change), tab_value]));
+                (!change.is_empty()).then(|| json!([ext_id, Value::Object(change), b.tab_json(tab, Some(e))]))
+            });
+        }
+        if self.ext.active != Some(self.active) {
+            let mut info = json!({ "tabId": Self::ext_tab_id(self.active), "windowId": WINDOW_ID });
+            if let Some(previous) = self.ext.active {
+                info["previousTabId"] = json!(Self::ext_tab_id(previous));
             }
-            if self.ext.active != Some(self.active) {
-                let mut info = json!({ "tabId": Self::ext_tab_id(self.active), "windowId": WINDOW_ID });
-                if let Some(previous) = self.ext.active {
-                    info["previousTabId"] = json!(Self::ext_tab_id(previous));
-                }
-                self.ext.host.fire_all("tabs.onActivated", json!([info]));
-            }
+            self.fire_to_listeners("tabs.onActivated", |_, _| Some(json!([info.clone()])));
         }
         self.ext.active = Some(self.active);
-        self.ext.seen = now;
+    }
+
+    /// Fires `name` in each extension that listens for it, with the
+    /// arguments `args` makes for it, if any.
+    fn fire_to_listeners(&mut self, name: &str, args: impl Fn(&Self, &Extension) -> Option<Value>) {
+        let listeners: Vec<(String, Rc<Extension>)> = self
+            .ext
+            .host
+            .running
+            .iter()
+            .filter(|(host, _)| self.ext.host.listened(host, name))
+            .map(|(host, running)| (host.clone(), running.extension.clone()))
+            .collect();
+        for (host, extension) in listeners {
+            if let Some(args) = args(self, &extension) {
+                self.ext.host.fire(&host, name, args);
+            }
+        }
     }
 
     /// Opens an extension's popup, or tells it its button was clicked.
     pub(super) fn open_popup(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
+        self.grant_active_tab(host);
         let Some(running) = self.ext.host.running.get(host) else { return };
         let extension = running.extension.clone();
         let tab = Self::ext_tab_id(self.active);
@@ -1408,7 +1639,7 @@ impl Browser {
             .or_else(|| extension.popup().map(|p| extension.url(&p)))
             .filter(|p| !p.is_empty());
         let Some(url) = popup else {
-            let tab = self.tab(self.active).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+            let tab = self.tab(self.active).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
             self.ext.host.fire(host, "action.onClicked", json!([tab]));
             return;
         };
@@ -1475,10 +1706,14 @@ impl Browser {
         cx: &mut Context<Self>,
     ) -> bool {
         let keystroke = &event.keystroke;
+        // Michi's own shortcuts and text editing keys come first.
+        if RESERVED_KEYS.iter().any(|keys| shortcut_matches(keys, keystroke)) {
+            return false;
+        }
         let mut matched: Option<(String, String)> = None;
         'outer: for (host, running) in &self.ext.host.running {
             for (name, keys) in running.extension.shortcuts() {
-                if shortcut_matches(&keys, keystroke) {
+                if shortcut_allowed(&keys) && shortcut_matches(&keys, keystroke) {
                     matched = Some((host.clone(), name));
                     break 'outer;
                 }
@@ -1488,7 +1723,13 @@ impl Browser {
         if name == "_execute_action" || name == "_execute_browser_action" {
             self.toggle_popup(&host, window, cx);
         } else {
-            let tab = self.tab(self.active).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+            self.grant_active_tab(&host);
+            let extension = self.ext.host.running.get(&host).map(|r| r.extension.clone());
+            let tab = self
+                .tab(self.active)
+                .zip(extension.as_deref())
+                .map(|(t, e)| self.tab_json(t, Some(e)))
+                .unwrap_or(Value::Null);
             self.ext.host.fire(&host, "commands.onCommand", json!([name, tab]));
         }
         true
@@ -1716,6 +1957,27 @@ impl Browser {
     }
 }
 
+/// What content scripts may ask for, as in other browsers: messaging,
+/// storage, translations, and the frames they put in their page.
+fn content_may_call(call: &str) -> bool {
+    matches!(
+        call,
+        "poll"
+            | "listen"
+            | "bye"
+            | "respond"
+            | "portPost"
+            | "portClose"
+            | "connect"
+            | "runtime.sendMessage"
+            | "i18n.getAcceptLanguages"
+            | "frameOpen"
+            | "framePost"
+            | "frameRect"
+            | "frameClose"
+    ) || call.starts_with("storage.")
+}
+
 /// Whether an extension does anything on the sites you visit.
 fn wants_sites(extension: &Extension) -> bool {
     extension.manifest["content_scripts"].as_array().is_some_and(|s| !s.is_empty())
@@ -1736,6 +1998,31 @@ fn popup_button(id: &'static str, label: &str, primary: bool) -> gpui::Stateful<
         })
         .child(label.to_string())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// Optional permissions Michi gives when asked, as they show nothing more
+/// of what you do.
+const QUIET_PERMISSIONS: &[&str] =
+    &["alarms", "storage", "unlimitedStorage", "activeTab", "clipboardWrite", "notifications", "idle"];
+
+/// Stops a script from running if the page has moved to another origin
+/// since it was checked.
+fn origin_guard(origin: &str) -> String {
+    format!(
+        "if (location.origin !== {}) throw new Error('The tab moved to another site');\n",
+        Value::String(origin.to_string())
+    )
+}
+
+/// An address an extension may open in a tab: a web page, one of its own
+/// pages, or a blank page. Not files, settings or other extensions.
+fn openable(url: &str, extension: &Extension) -> Result<String, String> {
+    let url = resolve(url, extension);
+    if url == "about:blank" || michi_engine::url::is_web(&url) || url.starts_with(&format!("{}/", extension.origin())) {
+        Ok(url)
+    } else {
+        Err(format!("Michi doesn't let extensions open {url}"))
+    }
 }
 
 /// An address an extension gave, made whole: paths are inside the extension.
@@ -1819,9 +2106,62 @@ fn decode_base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Keys an extension can't take: Michi's own shortcuts, and editing.
+const RESERVED_KEYS: &[&str] = &[
+    "Ctrl+T",
+    "Ctrl+W",
+    "Ctrl+Tab",
+    "Ctrl+PageDown",
+    "Ctrl+Shift+Tab",
+    "Ctrl+PageUp",
+    "Ctrl+L",
+    "Alt+D",
+    "Ctrl+R",
+    "F5",
+    "Alt+Left",
+    "Alt+Right",
+    "Ctrl+Alt+Z",
+    "Ctrl+F",
+    "Ctrl+G",
+    "F3",
+    "Ctrl+Shift+G",
+    "Shift+F3",
+    "Ctrl+=",
+    "Ctrl++",
+    "Ctrl+Shift+=",
+    "Ctrl+-",
+    "Ctrl+0",
+    "Ctrl+,",
+    "Ctrl+A",
+    "Ctrl+C",
+    "Ctrl+V",
+    "Ctrl+X",
+    "Ctrl+Z",
+    "Ctrl+Y",
+    "Ctrl+Shift+Z",
+    "Ctrl+Shift+V",
+    "Ctrl+Q",
+];
+
+/// Whether an extension may use keys such as `Ctrl+Shift+Y`: they need
+/// Ctrl or Alt, as in other browsers, so typing never reaches extensions.
+fn shortcut_allowed(keys: &str) -> bool {
+    keys.split('+')
+        .map(|p| p.trim().to_lowercase())
+        .any(|p| matches!(p.as_str(), "ctrl" | "alt" | "macctrl" | "command"))
+}
+
 /// Whether keys such as `Ctrl+Shift+Y` match a key press.
 fn shortcut_matches(keys: &str, keystroke: &gpui::Keystroke) -> bool {
-    let parts: Vec<String> = keys.split('+').map(|p| p.trim().to_lowercase()).collect();
+    // The plus key itself ends in "++".
+    let (keys, plus) = match keys.strip_suffix("++") {
+        Some(rest) => (rest, true),
+        None => (keys, false),
+    };
+    let mut parts: Vec<String> = keys.split('+').map(|p| p.trim().to_lowercase()).collect();
+    if plus {
+        parts.push("+".into());
+    }
     let Some(key) = parts.last() else { return false };
     let has = |name: &str| parts.iter().any(|p| p == name);
     let m = &keystroke.modifiers;
@@ -1841,6 +2181,23 @@ mod tests {
         assert_eq!(color_of(&json!("#c8431f")), Some(0xc8431f));
         assert_eq!(color_of(&json!("#fff")), Some(0xffffff));
         assert_eq!(color_of(&json!([1, 2, 3, 255])), Some(0x010203));
+    }
+
+    #[test]
+    fn keeps_michis_keys() {
+        assert!(shortcut_allowed("Ctrl+Shift+Y"));
+        assert!(shortcut_allowed("Alt+P"));
+        assert!(!shortcut_allowed("Y"));
+        assert!(!shortcut_allowed("Shift+Y"));
+        // Every key Michi binds is kept from extensions.
+        for binding in crate::browser::key_bindings() {
+            let keystroke = &binding.keystrokes()[0];
+            if keystroke.key() == "escape" {
+                continue;
+            }
+            let reserved = RESERVED_KEYS.iter().any(|keys| shortcut_matches(keys, keystroke.inner()));
+            assert!(reserved, "{keystroke:?} isn't reserved");
+        }
     }
 
     #[test]

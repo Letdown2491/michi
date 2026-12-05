@@ -124,26 +124,66 @@ pub(crate) unsafe fn connect(
     }
 }
 
-/// WebKit ignores responses it can't display unless they are marked as
-/// attachments. Michi downloads them instead.
+/// How long after a click, or an address typed, a page may start a
+/// download, such as a link that redirects to the file.
+const DOWNLOAD_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// When the reader last did something that may lead to a download: a
+/// click in the page, or a load Michi started.
+pub(crate) type LastGesture = std::cell::Cell<Option<std::time::Instant>>;
+
+/// Downloads start only soon after the reader did something, so a page
+/// can't drop files on its own. WebKit ignores responses it can't display
+/// unless they are marked as attachments; Michi downloads them instead.
 pub(crate) unsafe extern "C" fn decide_policy(
     _: *mut wk::WebKitWebView,
     decision: *mut wk::WebKitPolicyDecision,
     kind: wk::WebKitPolicyDecisionType,
-    _: gpointer,
+    data: gpointer,
 ) -> gboolean {
-    if kind != wk::WEBKIT_POLICY_DECISION_TYPE_RESPONSE {
-        return GFALSE;
-    }
+    let gesture = unsafe { &*(data as *const LastGesture) };
     unsafe {
-        let response = decision as *mut wk::WebKitResponsePolicyDecision;
-        if wk::webkit_response_policy_decision_is_mime_type_supported(response) == GFALSE
-            && wk::webkit_response_policy_decision_is_main_frame_main_resource(response) != GFALSE
+        if kind == wk::WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION
+            || kind == wk::WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION
         {
+            let action = wk::webkit_navigation_policy_decision_get_navigation_action(decision.cast());
+            if !action.is_null() && wk::webkit_navigation_action_is_user_gesture(action) != GFALSE {
+                gesture.set(Some(std::time::Instant::now()));
+            }
+            return GFALSE;
+        }
+        if kind != wk::WEBKIT_POLICY_DECISION_TYPE_RESPONSE {
+            return GFALSE;
+        }
+        let response = decision as *mut wk::WebKitResponsePolicyDecision;
+        let main = wk::webkit_response_policy_decision_is_main_frame_main_resource(response) != GFALSE;
+        let unshowable = wk::webkit_response_policy_decision_is_mime_type_supported(response) == GFALSE;
+        let attachment = is_attachment(wk::webkit_response_policy_decision_get_response(response));
+        if !(attachment || main && unshowable) {
+            // Everything else: WebKit's default handling.
+            return GFALSE;
+        }
+        if gesture.get().is_some_and(|at| at.elapsed() < DOWNLOAD_WINDOW) {
             wk::webkit_policy_decision_download(decision);
-            return GTRUE;
+        } else {
+            log::info!("refused a download the page started on its own");
+            wk::webkit_policy_decision_ignore(decision);
         }
     }
-    // Everything else: WebKit's default handling.
-    GFALSE
+    GTRUE
+}
+
+unsafe fn is_attachment(response: *mut wk::WebKitURIResponse) -> bool {
+    if response.is_null() {
+        return false;
+    }
+    unsafe {
+        let headers = wk::webkit_uri_response_get_http_headers(response);
+        if headers.is_null() {
+            return false;
+        }
+        let value = soup3_sys::soup_message_headers_get_one(headers, c"Content-Disposition".as_ptr());
+        !value.is_null()
+            && CStr::from_ptr(value).to_string_lossy().trim_start().to_ascii_lowercase().starts_with("attachment")
+    }
 }

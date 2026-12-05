@@ -209,8 +209,8 @@ unsafe extern "C" fn finished(download: *mut wk::WebKitDownload, data: gpointer)
 fn free_destination(dir: &Path, suggested: &str) -> PathBuf {
     let name = Path::new(suggested)
         .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .filter(|n| !n.is_empty() && n != "." && n != "..")
+        .map(|n| safe_name(&n.to_string_lossy()))
+        .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "download".into());
     let candidate = dir.join(&name);
     if !candidate.exists() {
@@ -222,9 +222,46 @@ fn free_destination(dir: &Path, suggested: &str) -> PathBuf {
     (1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).expect("ran out of numbers")
 }
 
+/// A file name that can't hide or mislead: no leading dots, which would
+/// hide it, no control or direction characters, which can make
+/// `invoice\u{202e}fdp.exe` read as `invoiceexe.pdf`, and short enough for
+/// the file system, keeping its extension.
+fn safe_name(name: &str) -> String {
+    let name: String = name
+        .chars()
+        .filter(|c| !c.is_control() && !matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+        .collect();
+    let name = name.trim().trim_start_matches('.').trim().to_string();
+    const LIMIT: usize = 200;
+    if name.len() <= LIMIT {
+        return name;
+    }
+    let ext = Path::new(&name).extension().map(|e| e.to_string_lossy().into_owned()).filter(|e| e.len() <= 16);
+    let keep = LIMIT - ext.as_ref().map_or(0, |e| e.len() + 1);
+    let mut cut = keep;
+    while !name.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    match ext {
+        Some(ext) => format!("{}.{ext}", &name[..cut]),
+        None => name[..cut].to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::free_destination;
+    use super::{free_destination, safe_name};
+
+    #[test]
+    fn makes_names_safe() {
+        assert_eq!(safe_name(".bashrc"), "bashrc");
+        assert_eq!(safe_name("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(safe_name("a\nb.txt"), "ab.txt");
+        let long = format!("{}.pdf", "é".repeat(300));
+        let safe = safe_name(&long);
+        assert!(safe.len() <= 200 && safe.ends_with(".pdf"));
+        assert_eq!(safe_name("..."), "");
+    }
 
     #[test]
     fn picks_free_names_and_strips_directories() {

@@ -16,6 +16,16 @@ use crate::platform::{Engine, view_state};
 use crate::profile::{Profile, connect, decide_policy};
 
 const CONTENT_KEY: &std::ffi::CStr = c"michi-content";
+const TRUST_KEY: &std::ffi::CStr = c"michi-trust";
+const GESTURE_KEY: &std::ffi::CStr = c"michi-gesture";
+
+unsafe extern "C" fn free_gesture(data: gpointer) {
+    drop(unsafe { Box::from_raw(data as *mut crate::profile::LastGesture) });
+}
+
+/// The origin a page is trusted as while it shows that origin's pages, such
+/// as an extension's, with what that lets it read.
+type Trust = std::cell::RefCell<Option<String>>;
 
 pub struct Page {
     pub(crate) web_view: *mut wk::WebKitWebView,
@@ -89,10 +99,21 @@ impl Page {
                 let settings = wk::webkit_web_view_get_settings(web_view);
                 wk::webkit_settings_set_enable_write_console_messages_to_stdout(settings, 1);
             }
-            // HTTPS-only goes first, so its upgrades happen before anything else.
+            // Clicks are noted first, as HTTPS-only may take a click over.
+            let gesture: *mut crate::profile::LastGesture = Box::into_raw(Box::default());
+            gobject_sys::g_object_set_data_full(
+                web_view.cast(),
+                GESTURE_KEY.as_ptr(),
+                gesture.cast(),
+                Some(free_gesture),
+            );
+            connect(web_view.cast(), c"decide-policy", decide_policy as *const (), gesture.cast(), None);
+            // HTTPS-only goes next, so its upgrades happen before anything else.
             crate::https::watch(web_view);
             crate::crash::watch(web_view);
-            connect(web_view.cast(), c"decide-policy", decide_policy as *const (), ptr::null_mut(), None);
+            let trust: *mut Trust = Box::into_raw(Box::default());
+            gobject_sys::g_object_set_data_full(web_view.cast(), TRUST_KEY.as_ptr(), trust.cast(), Some(free_trust));
+            connect(web_view.cast(), c"load-changed", end_trust as *const (), trust.cast(), None);
             let view = wk::webkit_web_view_get_wpe_view(web_view);
             anyhow::ensure!(!view.is_null(), "WebKit created no WPE view");
             view_state(view).sink = Some(sink);
@@ -185,7 +206,18 @@ impl Page {
         }
     }
 
+    /// Notes that the reader asked for what loads next, which may be a
+    /// download.
+    fn reader_asked(&self) {
+        let gesture = unsafe { gobject_sys::g_object_get_data(self.web_view.cast(), GESTURE_KEY.as_ptr()) }
+            as *const crate::profile::LastGesture;
+        if let Some(gesture) = unsafe { gesture.as_ref() } {
+            gesture.set(Some(std::time::Instant::now()));
+        }
+    }
+
     pub fn load_uri(&self, uri: &str) {
+        self.reader_asked();
         let uri = crate::https::address_for(self.web_view, uri);
         let uri = CString::new(uri).unwrap_or_default();
         unsafe { wk::webkit_web_view_load_uri(self.web_view, uri.as_ptr()) }
@@ -211,6 +243,46 @@ impl Page {
             let title = wk::webkit_web_view_get_title(self.web_view);
             (!title.is_null()).then(|| std::ffi::CStr::from_ptr(title).to_string_lossy().into_owned())
         }
+    }
+}
+
+fn set_cors_allowlist(web_view: *mut wk::WebKitWebView, patterns: &[&str]) {
+    let patterns: Vec<CString> = patterns.iter().filter_map(|p| CString::new(*p).ok()).collect();
+    let mut pointers: Vec<*const c_char> = patterns.iter().map(|p| p.as_ptr()).collect();
+    pointers.push(ptr::null());
+    unsafe { wk::webkit_web_view_set_cors_allowlist(web_view, pointers.as_ptr()) }
+}
+
+unsafe fn trust_of<'a>(web_view: *mut wk::WebKitWebView) -> Option<&'a Trust> {
+    unsafe { (gobject_sys::g_object_get_data(web_view.cast(), TRUST_KEY.as_ptr()) as *const Trust).as_ref() }
+}
+
+/// The origin a web view is trusted as, if any: see [`Page::trust`].
+pub(crate) fn trusted_origin(web_view: *mut wk::WebKitWebView) -> Option<String> {
+    unsafe { trust_of(web_view) }.and_then(|trust| trust.borrow().clone())
+}
+
+unsafe extern "C" fn free_trust(data: gpointer) {
+    drop(unsafe { Box::from_raw(data as *mut Trust) });
+}
+
+/// Ends a page's trust as it starts loading from another origin, before
+/// that origin's page can make a request.
+unsafe extern "C" fn end_trust(web_view: *mut wk::WebKitWebView, event: wk::WebKitLoadEvent, data: gpointer) {
+    if event != wk::WEBKIT_LOAD_STARTED && event != wk::WEBKIT_LOAD_REDIRECTED {
+        return;
+    }
+    let trust = unsafe { &*(data as *const Trust) };
+    let Some(origin) = trust.borrow().clone() else { return };
+    let uri = unsafe { wk::webkit_web_view_get_uri(web_view) };
+    let uri = if uri.is_null() {
+        String::new()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(uri) }.to_string_lossy().into_owned()
+    };
+    if crate::url::origin(&uri).as_deref() != Some(origin.as_str()) {
+        trust.borrow_mut().take();
+        set_cors_allowlist(web_view, &[]);
     }
 }
 
@@ -457,8 +529,6 @@ impl Page {
         crate::wake();
     }
 
-    /// Lets the page read any address matching these patterns, such as
-    /// `https://*/*`, without the site's consent. For extension pages.
     /// Makes the page see-through where it draws nothing, for pages shown
     /// over others.
     pub fn set_transparent(&self) {
@@ -466,11 +536,15 @@ impl Page {
         unsafe { wk::webkit_web_view_set_background_color(self.web_view, &mut clear) }
     }
 
-    pub fn set_cors_allowlist(&self, patterns: &[&str]) {
-        let patterns: Vec<CString> = patterns.iter().filter_map(|p| CString::new(*p).ok()).collect();
-        let mut pointers: Vec<*const c_char> = patterns.iter().map(|p| p.as_ptr()).collect();
-        pointers.push(ptr::null());
-        unsafe { wk::webkit_web_view_set_cors_allowlist(self.web_view, pointers.as_ptr()) }
+    /// Trusts the page as `origin`, such as an extension's, while it shows
+    /// that origin's pages: it may read addresses matching `cors`, such as
+    /// `https://*/*`, without the sites' consent, and [`trusted_origin`]
+    /// names it. Both end as soon as the page loads anything else.
+    pub fn trust(&self, origin: &str, cors: &[&str]) {
+        if let Some(trust) = unsafe { trust_of(self.web_view) } {
+            *trust.borrow_mut() = Some(origin.to_string());
+        }
+        set_cors_allowlist(self.web_view, cors);
     }
 
     /// Runs a script in the top frame, in `world` or the page's own, and
@@ -546,6 +620,7 @@ impl Page {
     }
 
     pub fn reload(&self) {
+        self.reader_asked();
         unsafe { wk::webkit_web_view_reload(self.web_view) }
         crate::wake();
     }

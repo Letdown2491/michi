@@ -33,6 +33,12 @@ fn shim(extension: &Extension, kind: &str, channel: &str, token: &str, inline: M
         "manifest": extension.manifest,
         "messages": extension.messages,
         "lang": ui_language(),
+        "arch": match std::env::consts::ARCH {
+            "x86_64" => "x86-64",
+            "x86" => "x86-32",
+            "aarch64" => "arm64",
+            other => other,
+        },
     });
     SHIM.replace("__MICHI_CONFIG__", &config.to_string())
 }
@@ -138,7 +144,7 @@ fn inline_images(extension: &Extension) -> Map<String, Value> {
                 Some("webp") => "image/webp",
                 _ => continue,
             };
-            if size <= INLINE_LIMIT && extension.web_accessible(&path) {
+            if size <= INLINE_LIMIT && extension.web_accessible(&path, None) {
                 candidates.push((path, entry.path(), mime));
             }
         }
@@ -192,7 +198,7 @@ fn read(extension: &Extension, file: &str) -> Option<String> {
 
 /// The patterns a content script runs on, cut down to the sites the
 /// extension may use.
-fn allowed_patterns(matches: &[String], installed: &super::Installed) -> Vec<String> {
+pub(super) fn allowed_patterns(matches: &[String], installed: &super::Installed) -> Vec<String> {
     let mut allowed = Vec::new();
     for pattern in matches {
         let pattern = if pattern == "<all_urls>" { "*://*/*" } else { pattern.as_str() };
@@ -243,6 +249,7 @@ mod tests {
             all_sites: all,
             sites: sites.iter().map(|s| s.to_string()).collect(),
             welcomed: false,
+            granted: Vec::new(),
         }
     }
 

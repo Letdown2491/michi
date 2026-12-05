@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::RenderImage;
@@ -20,6 +21,15 @@ use super::Extension;
 
 pub const NO_RECEIVER: &str = "Could not establish connection. Receiving end does not exist.";
 
+/// A context that stops collecting its events, such as one whose page
+/// crashed, is dropped once this many wait for it.
+const MAX_QUEUED_EVENTS: usize = 1000;
+const MAX_QUEUED_BYTES: usize = 16 << 20;
+/// Alarms go off at most this often, in minutes, as in other browsers.
+const MIN_ALARM_MINUTES: f64 = 0.5;
+/// How long storage changes wait before they're saved together.
+pub const STORAGE_DELAY: Duration = Duration::from_secs(1);
+
 pub struct Context {
     pub host: String,
     /// The page it's in, as [`Page::content_id`].
@@ -29,8 +39,32 @@ pub struct Context {
     /// Content scripts, rather than one of the extension's own pages.
     pub content: bool,
     pub top: bool,
+    /// The events it has listeners for.
+    listening: HashSet<String>,
     poll: Option<Reply>,
-    queue: Vec<Value>,
+    /// Its events, as JSON, waiting for it to collect them.
+    queue: Vec<Rc<str>>,
+    queued_bytes: usize,
+}
+
+impl Context {
+    pub fn listens(&self, event: &str) -> bool {
+        self.listening.contains(event)
+    }
+}
+
+/// Sends a context its events.
+fn hand_over(reply: Reply, queue: Vec<Rc<str>>) {
+    let mut text = String::with_capacity(queue.iter().map(|e| e.len() + 1).sum::<usize>() + 8);
+    text.push_str("{\"ok\":[");
+    for (i, event) in queue.iter().enumerate() {
+        if i > 0 {
+            text.push(',');
+        }
+        text.push_str(event);
+    }
+    text.push_str("]}");
+    reply.send(&text);
 }
 
 #[derive(Default)]
@@ -71,6 +105,8 @@ pub struct Running {
     pub alarms: BTreeMap<String, Alarm>,
     storage: BTreeMap<String, Map<String, Value>>,
     storage_path: PathBuf,
+    /// Since when storage has had changes not yet saved.
+    storage_changed: Option<std::time::Instant>,
 }
 
 impl Running {
@@ -87,6 +123,7 @@ impl Running {
             alarms: BTreeMap::new(),
             storage,
             storage_path,
+            storage_changed: None,
         }
     }
 
@@ -94,17 +131,20 @@ impl Running {
         self.storage.entry(area.to_string()).or_default()
     }
 
-    fn save_storage(&self) {
+    /// Saves storage, if it changed, in the background.
+    fn save_storage(&mut self) {
+        if self.storage_changed.take().is_none() {
+            return;
+        }
         let lasting: BTreeMap<&String, &Map<String, Value>> =
             self.storage.iter().filter(|(k, _)| *k != "session").collect();
-        let Some(dir) = self.storage_path.parent() else { return };
-        let temporary = self.storage_path.with_extension("json.new");
-        let written = std::fs::create_dir_all(dir)
-            .and_then(|()| serde_json::to_vec(&lasting).map_err(std::io::Error::other))
-            .and_then(|json| std::fs::write(&temporary, json))
-            .and_then(|()| std::fs::rename(&temporary, &self.storage_path));
-        if let Err(error) = written {
-            log::warn!("couldn't save {}'s storage: {error}", self.extension.name);
+        match serde_json::to_vec(&lasting) {
+            Ok(json) => crate::store::write_later(
+                self.storage_path.clone(),
+                json,
+                &format!("what {} stores", self.extension.name),
+            ),
+            Err(error) => log::warn!("couldn't save {}'s storage: {error}", self.extension.name),
         }
     }
 }
@@ -128,6 +168,8 @@ pub struct Host {
     pending: HashMap<u64, Pending>,
     ports: HashMap<String, Port>,
     next_message: u64,
+    /// Tells the browser something is due sooner than it thought.
+    pub waker: Option<async_channel::Sender<()>>,
 }
 
 pub fn now_ms() -> f64 {
@@ -175,13 +217,22 @@ impl Host {
             *next += 1;
             *next
         };
-        let (poll, queue) = match self.contexts.remove(id) {
-            Some(old) => (old.poll, old.queue),
-            None => (None, Vec::new()),
+        let (poll, queue, queued_bytes, listening) = match self.contexts.remove(id) {
+            Some(old) => (old.poll, old.queue, old.queued_bytes, old.listening),
+            None => (None, Vec::new(), 0, HashSet::new()),
         };
-        self.contexts
-            .insert(id.to_string(), Context { host: host.to_string(), page, frame, url, content, top, poll, queue });
+        self.contexts.insert(
+            id.to_string(),
+            Context { host: host.to_string(), page, frame, url, content, top, listening, poll, queue, queued_bytes },
+        );
         frame
+    }
+
+    /// A context has listeners for `event` now.
+    pub fn listen(&mut self, id: &str, event: &str) {
+        if let Some(context) = self.contexts.get_mut(id) {
+            context.listening.insert(event.to_string());
+        }
     }
 
     pub fn poll(&mut self, id: &str, reply: Reply) {
@@ -192,15 +243,26 @@ impl Host {
         if context.queue.is_empty() {
             context.poll = Some(reply);
         } else {
-            ok(reply, Value::Array(std::mem::take(&mut context.queue)));
+            context.queued_bytes = 0;
+            hand_over(reply, std::mem::take(&mut context.queue));
         }
     }
 
     pub fn deliver(&mut self, id: &str, event: Value) {
+        self.deliver_json(id, event.to_string().into());
+    }
+
+    /// Delivers an event already made JSON, which many contexts can share.
+    fn deliver_json(&mut self, id: &str, event: Rc<str>) {
         let Some(context) = self.contexts.get_mut(id) else { return };
+        context.queued_bytes += event.len();
         context.queue.push(event);
         if let Some(reply) = context.poll.take() {
-            ok(reply, Value::Array(std::mem::take(&mut context.queue)));
+            context.queued_bytes = 0;
+            hand_over(reply, std::mem::take(&mut context.queue));
+        } else if context.queue.len() > MAX_QUEUED_EVENTS || context.queued_bytes > MAX_QUEUED_BYTES {
+            log::warn!("dropping an extension context that stopped collecting its events");
+            self.drop_context(id);
         }
     }
 
@@ -209,20 +271,22 @@ impl Host {
         self.contexts.iter().filter(|(_, c)| c.host == host && filter(c)).map(|(id, _)| id.clone()).collect()
     }
 
-    /// Fires an API event, such as `tabs.onUpdated`, in the extension's own pages.
+    /// Fires an API event, such as `tabs.onUpdated`, in the extension's own
+    /// pages that listen for it.
     pub fn fire(&mut self, host: &str, name: &str, args: Value) {
-        let event = json!({ "e": "event", "name": name, "args": args });
-        for id in self.contexts_where(host, |c| !c.content) {
-            self.deliver(&id, event.clone());
+        let targets = self.contexts_where(host, |c| !c.content && c.listens(name));
+        if targets.is_empty() {
+            return;
+        }
+        let event: Rc<str> = json!({ "e": "event", "name": name, "args": args }).to_string().into();
+        for id in targets {
+            self.deliver_json(&id, event.clone());
         }
     }
 
-    /// Fires an event in every running extension's own pages.
-    pub fn fire_all(&mut self, name: &str, args: Value) {
-        let hosts: Vec<String> = self.running.keys().cloned().collect();
-        for host in hosts {
-            self.fire(&host, name, args.clone());
-        }
+    /// Whether any of the extension's own pages listen for `name`.
+    pub fn listened(&self, host: &str, name: &str) -> bool {
+        self.contexts.values().any(|c| c.host == host && !c.content && c.listens(name))
     }
 
     pub fn drop_context(&mut self, id: &str) {
@@ -257,7 +321,17 @@ impl Host {
         for id in self.contexts_where(host, |_| true) {
             self.drop_context(&id);
         }
-        self.running.remove(host);
+        if let Some(mut running) = self.running.remove(host) {
+            running.save_storage();
+        }
+    }
+
+    /// Forgets what extensions set for a tab that has closed.
+    pub fn forget_tab(&mut self, tab: i64) {
+        for running in self.running.values_mut() {
+            running.action.tab_values.remove(&tab);
+            running.action.tab_icons.remove(&tab);
+        }
     }
 
     /// Sends a message to `targets`; the first to answer it answers `reply`.
@@ -279,6 +353,10 @@ impl Host {
     /// A context answers a message: `answer` is `{handled, value, error, listeners}`.
     pub fn respond(&mut self, from: &str, answer: &Value) {
         let Some(id) = answer["id"].as_u64() else { return };
+        // Only a context the message went to can answer it.
+        if !self.pending.get(&id).is_some_and(|p| p.waiting.contains(from)) {
+            return;
+        }
         let result = if answer["handled"].as_bool() == Some(true) {
             Some(match answer["error"].as_str() {
                 Some(error) => Err(error.to_string()),
@@ -319,6 +397,9 @@ impl Host {
 
     /// Opens a port from `opener` to `targets`.
     pub fn connect(&mut self, opener: &str, port: &str, name: &str, targets: Vec<String>, sender: Value) {
+        if self.ports.contains_key(port) || !port.starts_with(&format!("{opener}:")) {
+            return;
+        }
         if targets.is_empty() {
             self.deliver(opener, json!({ "e": "disconnect", "port": port, "error": NO_RECEIVER }));
             return;
@@ -332,7 +413,13 @@ impl Host {
 
     pub fn port_post(&mut self, from: &str, port: &str, message: Value) {
         let Some(open) = self.ports.get(port) else { return };
-        let targets: Vec<String> = if open.opener == from { open.peers.clone() } else { vec![open.opener.clone()] };
+        let targets: Vec<String> = if open.opener == from {
+            open.peers.clone()
+        } else if open.peers.iter().any(|p| p == from) {
+            vec![open.opener.clone()]
+        } else {
+            return;
+        };
         let event = json!({ "e": "port", "port": port, "msg": message });
         for target in targets {
             self.deliver(&target, event.clone());
@@ -342,6 +429,9 @@ impl Host {
     /// Closes a port. `from` closed it, or is gone; the other end hears of it.
     pub fn close_port(&mut self, port: &str, from: Option<&str>) {
         let Some(open) = self.ports.get_mut(port) else { return };
+        if from.is_some_and(|from| open.opener != from && !open.peers.iter().any(|p| p == from)) {
+            return;
+        }
         let targets: Vec<String> = match from {
             Some(from) if open.opener != from => {
                 // One peer leaving closes the port only when it was the last.
@@ -434,11 +524,18 @@ impl Host {
         };
         if !changes.is_empty() {
             if area != "session" {
-                running.save_storage();
+                running.storage_changed.get_or_insert_with(std::time::Instant::now);
+                self.wake();
             }
-            let event = json!({ "e": "event", "name": "storage.onChanged", "args": [changes, area] });
-            for id in self.contexts_where(host, |_| true) {
-                self.deliver(&id, event.clone());
+            // Only to contexts that listen: a large value would otherwise
+            // be copied into every frame of every tab.
+            let targets = self.contexts_where(host, |c| c.listens("storage.onChanged"));
+            if !targets.is_empty() {
+                let event: Rc<str> =
+                    json!({ "e": "event", "name": "storage.onChanged", "args": [changes, area] }).to_string().into();
+                for id in targets {
+                    self.deliver_json(&id, event.clone());
+                }
             }
         }
         Ok(result)
@@ -458,13 +555,14 @@ impl Host {
             "alarms.create" => {
                 let info = args.get(1).cloned().unwrap_or(Value::Null);
                 let now = now_ms();
-                let period = info["periodInMinutes"].as_f64();
+                let period = info["periodInMinutes"].as_f64().map(|m| m.max(MIN_ALARM_MINUTES));
                 let when = info["when"]
                     .as_f64()
-                    .or_else(|| info["delayInMinutes"].as_f64().map(|m| now + m * 60_000.))
+                    .or_else(|| info["delayInMinutes"].as_f64().map(|m| now + m.max(MIN_ALARM_MINUTES) * 60_000.))
                     .or_else(|| period.map(|m| now + m * 60_000.))
                     .unwrap_or(now);
                 running.alarms.insert(name, Alarm { when, period });
+                self.wake();
                 Value::Null
             }
             "alarms.get" => running.alarms.get(&name).map(|a| describe(&name, a)).unwrap_or(Value::Null),
@@ -477,6 +575,37 @@ impl Host {
             }
             _ => return Err(format!("{call} isn't available")),
         })
+    }
+
+    fn wake(&self) {
+        if let Some(waker) = &self.waker {
+            let _ = waker.try_send(());
+        }
+    }
+
+    /// Saves the storage that changed, in the background.
+    pub fn save_storage(&mut self) {
+        for running in self.running.values_mut() {
+            running.save_storage();
+        }
+    }
+
+    /// When something next needs doing: an alarm, or saving storage.
+    pub fn next_due(&self) -> Option<Duration> {
+        let save = self
+            .running
+            .values()
+            .filter_map(|r| r.storage_changed)
+            .map(|since| STORAGE_DELAY.saturating_sub(since.elapsed()))
+            .min();
+        let now = now_ms();
+        let alarm = self
+            .running
+            .values()
+            .flat_map(|r| r.alarms.values())
+            .map(|a| Duration::from_millis((a.when - now).max(0.) as u64))
+            .min();
+        save.into_iter().chain(alarm).min()
     }
 
     /// Fires the alarms that are due.
@@ -493,7 +622,7 @@ impl Host {
                 match alarm.period {
                     Some(period) => {
                         info["periodInMinutes"] = json!(period);
-                        alarm.when = now + period.max(0.5) * 60_000.;
+                        alarm.when = now + period * 60_000.;
                     }
                     None => finished.push(name.clone()),
                 }

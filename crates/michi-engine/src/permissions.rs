@@ -202,14 +202,45 @@ unsafe extern "C" fn show_notification(
             if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() }
         };
         let title = text(wk::webkit_notification_get_title(notification));
-        let mut body = text(wk::webkit_notification_get_body(notification));
+        let body = text(wk::webkit_notification_get_body(notification));
         let uri = text(wk::webkit_web_view_get_uri(web_view));
-        if let Some(site) = crate::url::host(&uri) {
-            body = if body.is_empty() { site.to_string() } else { format!("{body}\n{site}") };
-        }
+        let site = crate::url::host(&uri).unwrap_or_default();
+        let (title, body) = notification_text(&title, &body, &site);
         crate::desktop::notify(&title, &body);
     }
     GTRUE
+}
+
+/// A notification's title and body as the desktop shows them: one short
+/// title line, and a body that can't carry markup or push the site out of
+/// sight, with the site always last.
+fn notification_text(title: &str, body: &str, site: &str) -> (String, String) {
+    let clean = |text: &str, limit: usize, lines: bool| -> String {
+        let text: String = text
+            .chars()
+            .map(|c| {
+                if c == '\n' && lines {
+                    c
+                } else if c.is_control() {
+                    ' '
+                } else {
+                    c
+                }
+            })
+            .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+            .take(limit)
+            .collect();
+        let text = text.lines().take(4).collect::<Vec<_>>().join("\n");
+        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    };
+    let title = clean(title, 120, false);
+    let body = clean(body, 400, true);
+    let body = match (body.is_empty(), site.is_empty()) {
+        (_, true) => body,
+        (true, false) => site.to_string(),
+        (false, false) => format!("{body}\n{site}"),
+    };
+    (title, body)
 }
 
 impl Engine {
@@ -253,4 +284,20 @@ unsafe fn free_origins(list: *mut glib_sys::GList) {
         }
     }
     unsafe { glib_sys::g_list_free(list) }
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::notification_text;
+
+    #[test]
+    fn keeps_notifications_plain() {
+        let (title, body) = notification_text("Hi\nthere", "<b>bold</b> & more\n\n\n\n\nhidden", "example.org");
+        assert_eq!(title, "Hi there");
+        assert!(body.starts_with("&lt;b&gt;bold&lt;/b&gt; &amp; more"));
+        assert!(!body.contains("hidden"));
+        assert!(body.ends_with("\nexample.org"));
+        assert_eq!(notification_text("", "", "a.org").1, "a.org");
+        assert!(!notification_text("a\u{202e}b", "", "").0.contains('\u{202e}'));
+    }
 }
