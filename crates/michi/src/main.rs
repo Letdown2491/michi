@@ -22,7 +22,7 @@ use browser::Browser;
 
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-    let uri = std::env::args().nth(1);
+    let uris: Vec<String> = std::env::args().skip(1).collect();
 
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_kit::component::init(cx);
@@ -40,7 +40,7 @@ fn main() -> Result<()> {
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {
-            let browser = cx.new(|cx| match Browser::new(uri.clone(), window, cx) {
+            let browser = cx.new(|cx| match Browser::new(uris.clone(), window, cx) {
                 Ok(browser) => browser,
                 Err(error) => {
                     log::error!("couldn't start: {error:#}");

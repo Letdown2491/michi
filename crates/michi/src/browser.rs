@@ -236,7 +236,10 @@ pub struct Browser {
 }
 
 impl Browser {
-    pub fn new(uri: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
+    /// Opens Michi's window. Addresses given on the command line open as
+    /// tabs in that order, the first one shown; with none, last time's tabs
+    /// come back.
+    pub fn new(uris: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
         let engine = Rc::new(Engine::new()?);
         let (data_dir, cache_dir) = profile_dirs();
         cx.set_global(SettingsStore::load(&data_dir));
@@ -424,16 +427,22 @@ impl Browser {
             Active::Open(index) => open_ids.get(index).copied(),
             Active::None => None,
         };
-        match uri {
-            Some(uri) if uri == SETTINGS_URI => browser.open_settings(&OpenSettings, window, cx),
-            Some(uri) => {
-                let id = browser.open_tab(Some(&uri), cx)?;
-                browser.activate(id, window, cx);
-            }
-            None => match restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
+        if uris.is_empty() {
+            match restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
                 Some(id) => browser.activate(id, window, cx),
                 None => browser.new_tab(&NewTab, window, cx),
-            },
+            }
+        } else {
+            // Each new tab goes on top, so the last address opens first.
+            let mut first = None;
+            for uri in uris.iter().rev().filter(|uri| *uri != SETTINGS_URI) {
+                first = Some(browser.open_tab(Some(uri), cx)?);
+            }
+            if uris.iter().any(|uri| uri == SETTINGS_URI) {
+                browser.open_settings(&OpenSettings, window, cx);
+            } else if let Some(id) = first {
+                browser.activate(id, window, cx);
+            }
         }
 
         browser.apply_settings(window, cx);
