@@ -211,7 +211,7 @@ pub(crate) fn address_for(web_view: *mut wk::WebKitWebView, uri: &str) -> String
 }
 
 fn load(web_view: *mut wk::WebKitWebView, uri: &str) {
-    let uri = CString::new(uri).unwrap_or_default();
+    let uri = crate::c_string(uri);
     unsafe { wk::webkit_web_view_load_uri(web_view, uri.as_ptr()) }
 }
 

@@ -31,6 +31,8 @@ struct Item {
     state: State,
     /// Bytes received so far, or the file's size once it's done.
     bytes: u64,
+    /// Why it failed, as WebKit says.
+    reason: String,
 }
 
 #[derive(Default)]
@@ -49,7 +51,7 @@ impl Downloads {
     pub fn apply(&mut self, event: DownloadEvent) {
         match event {
             DownloadEvent::Started { id, path } => {
-                self.items.insert(0, Item { id, path, state: State::Running(0.), bytes: 0 })
+                self.items.insert(0, Item { id, path, state: State::Running(0.), bytes: 0, reason: String::new() })
             }
             DownloadEvent::Progress { id, fraction, received } => {
                 self.set(id, State::Running(fraction));
@@ -64,8 +66,11 @@ impl Downloads {
                 }
                 self.unseen = !self.open;
             }
-            DownloadEvent::Failed { id, cancelled, .. } => {
+            DownloadEvent::Failed { id, cancelled, message } => {
                 self.set(id, if cancelled { State::Cancelled } else { State::Failed });
+                if let Some(item) = self.items.iter_mut().find(|item| item.id == id) {
+                    item.reason = message;
+                }
                 self.unseen = !self.open && !cancelled;
             }
         }
@@ -233,7 +238,12 @@ impl Browser {
             }
             State::Running(_) => "Starting".into(),
             State::Done => size(item.bytes),
-            State::Failed => "Failed".into(),
+            State::Failed if item.reason.is_empty() => "Failed".into(),
+            State::Failed => {
+                let reason: String = item.reason.chars().take(60).collect();
+                let more = if item.reason.chars().count() > 60 { "…" } else { "" };
+                format!("Failed: {reason}{more}")
+            }
             State::Cancelled => "Cancelled".into(),
         };
         let done = item.state == State::Done;

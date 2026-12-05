@@ -63,3 +63,9 @@ pub trait FrameSink {
     /// longer reads from it; WebKit stalls until it gets both.
     fn frame(&mut self, frame: Frame);
 }
+
+/// Text for C, without the NUL bytes C can't carry. WebKit would refuse
+/// an address with one anyway; elsewhere they mean nothing.
+pub(crate) fn c_string(text: impl AsRef<str>) -> std::ffi::CString {
+    std::ffi::CString::new(text.as_ref().replace('\0', "")).expect("no NUL is left")
+}

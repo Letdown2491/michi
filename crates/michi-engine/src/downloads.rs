@@ -98,7 +98,9 @@ impl Profile {
 
     /// Stops a download. It then fails as cancelled.
     pub fn cancel_download(&self, id: u64) {
-        if let Some(&download) = self.downloads.running.borrow().get(&id) {
+        // Not borrowed while cancelling: WebKit may say it finished at once.
+        let download = self.downloads.running.borrow().get(&id).copied();
+        if let Some(download) = download {
             unsafe { wk::webkit_download_cancel(download) };
         }
         crate::wake();
@@ -153,10 +155,15 @@ unsafe extern "C" fn decide_destination(
     } else {
         unsafe { CStr::from_ptr(suggested) }.to_string_lossy().into_owned()
     };
-    let path = free_destination(&tracked.downloads.dir.borrow(), &suggested);
+    let dir = tracked.downloads.dir.borrow().clone();
+    let path = free_destination(&dir, &suggested);
     log::info!("downloading to {}", path.display());
     if let Ok(c_path) = path_cstring(&path) {
-        unsafe { wk::webkit_download_set_destination(download, c_path.as_ptr()) };
+        unsafe {
+            // The empty file free_destination made to claim the name.
+            wk::webkit_download_set_allow_overwrite(download, GTRUE);
+            wk::webkit_download_set_destination(download, c_path.as_ptr());
+        }
     }
     tracked.downloads.tell(DownloadEvent::Started { id: tracked.id, path });
     GTRUE
@@ -172,9 +179,17 @@ unsafe extern "C" fn received_data(download: *mut wk::WebKitDownload, _: u64, da
     }
 }
 
-unsafe extern "C" fn failed(_: *mut wk::WebKitDownload, error: *mut GError, data: gpointer) {
+unsafe extern "C" fn failed(download: *mut wk::WebKitDownload, error: *mut GError, data: gpointer) {
     let tracked = unsafe { &*(data as *const Tracked) };
     tracked.failed.set(true);
+    // Not leaving behind the empty file that claimed the name.
+    let destination = unsafe { wk::webkit_download_get_destination(download) };
+    if !destination.is_null() {
+        let path = PathBuf::from(unsafe { CStr::from_ptr(destination) }.to_string_lossy().into_owned());
+        if std::fs::metadata(&path).is_ok_and(|m| m.is_file() && m.len() == 0) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
     let (cancelled, message) = if error.is_null() {
         (false, "unknown error".to_string())
     } else {
@@ -203,23 +218,31 @@ unsafe extern "C" fn finished(download: *mut wk::WebKitDownload, data: gpointer)
     }
 }
 
-/// A path in `dir` for `suggested` that doesn't exist yet: `name.ext`, then
-/// `name (1).ext`, `name (2).ext` and so on. The suggested name is reduced to
-/// its last component, so a server can't write outside `dir`.
+/// A path in `dir` for `suggested` that didn't exist: `name.ext`, then
+/// `name (1).ext`, `name (2).ext` and so on. An empty file claims it, so two
+/// downloads can't pick the same name. The suggested name is reduced to its
+/// last component, so a server can't write outside `dir`.
 fn free_destination(dir: &Path, suggested: &str) -> PathBuf {
     let name = Path::new(suggested)
         .file_name()
         .map(|n| safe_name(&n.to_string_lossy()))
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| "download".into());
-    let candidate = dir.join(&name);
-    if !candidate.exists() {
-        return candidate;
-    }
     let path = Path::new(&name);
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let ext = path.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-    (1..).map(|n| dir.join(format!("{stem} ({n}){ext}"))).find(|p| !p.exists()).expect("ran out of numbers")
+    let claim = |path: &Path| {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => false,
+            // Can't claim it, as when the folder is missing: WebKit says why.
+            Err(_) => !path.exists(),
+        }
+    };
+    std::iter::once(dir.join(&name))
+        .chain((1..10_000).map(|n| dir.join(format!("{stem} ({n}){ext}"))))
+        .find(|p| claim(p))
+        .unwrap_or_else(|| dir.join(format!("{stem} ({}){ext}", std::process::id())))
 }
 
 /// A file name that can't hide or mislead: no leading dots, which would
@@ -268,11 +291,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("michi-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         assert_eq!(free_destination(&dir, "report.pdf"), dir.join("report.pdf"));
-        std::fs::write(dir.join("report.pdf"), b"").unwrap();
         assert_eq!(free_destination(&dir, "report.pdf"), dir.join("report (1).pdf"));
+        assert_eq!(free_destination(&dir, "report.pdf"), dir.join("report (2).pdf"));
         assert_eq!(free_destination(&dir, "../../etc/passwd"), dir.join("passwd"));
         assert_eq!(free_destination(&dir, ""), dir.join("download"));
-        assert_eq!(free_destination(&dir, ".."), dir.join("download"));
+        assert_eq!(free_destination(&dir, ".."), dir.join("download (1)"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

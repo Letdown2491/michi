@@ -86,6 +86,11 @@ pub fn report(what: &str, result: &std::io::Result<()>) {
     }
 }
 
+/// Tells the reader about a problem through the same bar as failed saves.
+pub fn tell(message: String) {
+    *PROBLEM.lock().unwrap_or_else(|e| e.into_inner()) = Some(message);
+}
+
 /// The last save that failed, for the window to show.
 pub fn problem() -> Option<String> {
     PROBLEM.lock().unwrap_or_else(|e| e.into_inner()).clone()

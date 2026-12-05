@@ -37,6 +37,7 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
         Ok(store) => Rc::new(store),
         Err(error) => {
             log::warn!("ad blocking is off: {error:#}");
+            crate::store::tell(format!("Ads aren't blocked: Michi couldn't open its block lists ({error:#})."));
             return;
         }
     };
@@ -79,6 +80,8 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
             // Already current: note the check so it waits another day.
             touch(&stamp_path);
         }
+        // A newer run took over while this one was fetching.
+        Ok(Ok(Some(_))) if !wanted() => {}
         Ok(Ok(Some(update))) => {
             log::info!(
                 "compiling uBlock Origin Lite {}: {} rules ({} skipped)",
@@ -101,10 +104,22 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
                         started.elapsed()
                     );
                 }
-                Err(error) => log::warn!("couldn't compile the ad blocking lists: {error:#}"),
+                Err(error) => {
+                    log::warn!("couldn't compile the ad blocking lists: {error:#}");
+                    crate::store::tell(format!("Michi couldn't update its ad block lists: {error:#}"));
+                }
             });
         }
-        Ok(Err(error)) => log::warn!("couldn't update the ad blocking lists: {error:#}"),
+        Ok(Err(error)) => {
+            log::warn!("couldn't update the ad blocking lists: {error:#}");
+            // Only worth a word when there are no lists at all; otherwise
+            // the old ones block ads and it tries again later.
+            if stamp.is_none() {
+                crate::store::tell(format!(
+                    "Ads aren't blocked yet: Michi couldn't download its block lists ({error:#})."
+                ));
+            }
+        }
         Err(_) => {}
     }
 }

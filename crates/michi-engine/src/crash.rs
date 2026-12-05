@@ -1,7 +1,7 @@
 //! When a page's process dies, the page says so and offers to reload,
 //! rather than freezing on its last frame.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::ptr;
 
 use glib_sys::gpointer;
@@ -9,6 +9,13 @@ use wpe_webkit_sys as wk;
 
 use crate::https::escape;
 use crate::profile::connect;
+
+const CRASHED: &CStr = c"michi-crashed";
+
+/// Whether the page's process has died since it was last asked.
+pub(crate) fn take_crashed(web_view: *mut wk::WebKitWebView) -> bool {
+    unsafe { !gobject_sys::g_object_steal_data(web_view.cast(), CRASHED.as_ptr()).is_null() }
+}
 
 pub(crate) fn watch(web_view: *mut wk::WebKitWebView) {
     unsafe { connect(web_view.cast(), c"web-process-terminated", terminated as *const (), ptr::null_mut(), None) }
@@ -28,8 +35,9 @@ unsafe extern "C" fn terminated(
     };
     let why = if reason == wk::WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT { "ran out of memory" } else { "crashed" };
     log::warn!("the page {uri} {why}");
-    let html = CString::new(crashed_page(&uri, why)).unwrap_or_default();
-    let base = CString::new(uri).unwrap_or_default();
+    unsafe { gobject_sys::g_object_set_data(web_view.cast(), CRASHED.as_ptr(), 1 as gpointer) };
+    let html = crate::c_string(crashed_page(&uri, why));
+    let base = crate::c_string(uri);
     unsafe { wk::webkit_web_view_load_alternate_html(web_view, html.as_ptr(), base.as_ptr(), ptr::null()) };
     crate::wake();
 }

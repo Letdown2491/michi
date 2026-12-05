@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ffi::{CString, c_char};
 use std::ptr;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use glib_sys::gpointer;
 use gobject_sys::{g_object_new, g_object_unref};
 use wpe_platform_sys as ffi;
@@ -116,12 +116,22 @@ impl Page {
             let trust: *mut Trust = Box::into_raw(Box::default());
             gobject_sys::g_object_set_data_full(web_view.cast(), TRUST_KEY.as_ptr(), trust.cast(), Some(free_trust));
             connect(web_view.cast(), c"load-changed", end_trust as *const (), trust.cast(), None);
+            // On failure the web view goes, and its content manager with it.
+            let fail = |why: &str| {
+                g_object_unref(web_view.cast());
+                Content::release_manager(&content, manager);
+                anyhow::anyhow!("{why}")
+            };
             let view = wk::webkit_web_view_get_wpe_view(web_view);
-            anyhow::ensure!(!view.is_null(), "WebKit created no WPE view");
+            if view.is_null() {
+                return Err(fail("WebKit created no WPE view"));
+            }
             view_state(view).sink = Some(sink);
 
             let toplevel = ffi::wpe_display_create_toplevel(engine.display, 1);
-            let toplevel = ptr::NonNull::new(toplevel).context("couldn't create a WPE toplevel")?.as_ptr();
+            if toplevel.is_null() {
+                return Err(fail("couldn't create a WPE toplevel"));
+            }
             ffi::wpe_view_set_toplevel(view, toplevel);
             ffi::wpe_toplevel_resize(toplevel, width, height);
             ffi::wpe_view_map(view);
@@ -221,7 +231,7 @@ impl Page {
     pub fn load_uri(&self, uri: &str) {
         self.reader_asked();
         let uri = crate::https::address_for(self.web_view, uri);
-        let uri = CString::new(uri).unwrap_or_default();
+        let uri = crate::c_string(uri);
         unsafe { wk::webkit_web_view_load_uri(self.web_view, uri.as_ptr()) }
         crate::wake();
     }
@@ -575,6 +585,11 @@ impl Page {
         true
     }
 
+    /// Whether the page's process has died since this was last asked.
+    pub fn take_crashed(&self) -> bool {
+        crate::crash::take_crashed(self.web_view)
+    }
+
     /// Whether the page is playing sound.
     pub fn is_playing_audio(&self) -> bool {
         unsafe { wk::webkit_web_view_is_playing_audio(self.web_view) != glib_sys::GFALSE }
@@ -617,8 +632,8 @@ impl Page {
         function: bool,
         done: impl FnOnce(Result<String>) + 'static,
     ) {
-        let script = CString::new(script.replace('\0', "")).unwrap_or_default();
-        let world = world.map(|w| CString::new(w).unwrap_or_default());
+        let script = crate::c_string(script);
+        let world = world.map(crate::c_string);
         let world = world.as_ref().map_or(ptr::null(), |w| w.as_ptr());
         let done: Box<Box<dyn FnOnce(Result<String>)>> = Box::new(Box::new(done));
         let data = Box::into_raw(done).cast();
@@ -653,7 +668,7 @@ impl Page {
 
     /// Runs a script in the page's main world, ignoring its result.
     pub fn run_javascript(&self, script: &str) {
-        let script = CString::new(script).unwrap_or_default();
+        let script = crate::c_string(script);
         unsafe {
             wk::webkit_web_view_evaluate_javascript(
                 self.web_view,

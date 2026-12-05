@@ -327,6 +327,33 @@ impl Browser {
         self.ext.host.running.insert(host, running);
     }
 
+    /// Starts again the backgrounds whose process died, a few times, so an
+    /// extension doesn't stay broken until Michi restarts.
+    pub(super) fn restart_crashed_backgrounds(&mut self) {
+        let mut crashed = Vec::new();
+        for running in self.ext.host.running.values_mut() {
+            let Some(page) = &running.background else { continue };
+            if !page.take_crashed() {
+                continue;
+            }
+            if running.restarts >= 3 {
+                log::warn!("{}'s background keeps stopping, so it stays stopped", running.extension.name);
+                continue;
+            }
+            running.restarts += 1;
+            running.background_loaded = false;
+            crashed.push((page.clone(), running.extension.clone()));
+        }
+        for (page, extension) in crashed {
+            log::info!("restarting {}'s background", extension.name);
+            self.ext.host.drop_page(page.content_id());
+            if let Some(url) = extension.background_url() {
+                Self::trust_extension_page(&page, &extension);
+                page.load_uri(&url);
+            }
+        }
+    }
+
     fn stop_extension(&mut self, host: &str, cx: &mut Context<Self>) {
         if self.ext.popup.as_ref().is_some_and(|p| p.host == host) {
             self.close_popup(cx);

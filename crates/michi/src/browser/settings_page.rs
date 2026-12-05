@@ -1001,8 +1001,11 @@ impl SettingsPage {
             self.profile.forget_site(&site.name, move |ok| {
                 tx.try_send(ok).ok();
             });
+            let name = site.name.clone();
             cx.spawn(async move |page, cx| {
-                rx.recv().await.ok();
+                if rx.recv().await != Ok(true) {
+                    crate::store::tell(format!("Michi couldn't remove everything {name} stored."));
+                }
                 page.update(cx, |page, cx| {
                     page.site_data = None;
                     cx.notify();

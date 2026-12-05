@@ -101,6 +101,8 @@ pub struct Running {
     pub channel: String,
     pub background: Option<Rc<Page>>,
     pub background_loaded: bool,
+    /// How often the background has been restarted after its process died.
+    pub restarts: u32,
     pub action: Action,
     pub alarms: BTreeMap<String, Alarm>,
     storage: BTreeMap<String, Map<String, Value>>,
@@ -119,6 +121,7 @@ impl Running {
             channel,
             background: None,
             background_loaded: false,
+            restarts: 0,
             action: Action::default(),
             alarms: BTreeMap::new(),
             storage,

@@ -51,7 +51,7 @@ pub struct Reply {
 impl Reply {
     /// Answers with a JSON string, which the script receives as a string.
     pub fn send(self, json: &str) {
-        let text = CString::new(json.replace('\0', "")).unwrap_or_default();
+        let text = crate::c_string(json);
         unsafe {
             let value = jsc::jsc_value_new_string(self.context, text.as_ptr());
             wk::webkit_script_message_reply_return_value(self.raw, value);
@@ -230,7 +230,7 @@ impl Drop for Content {
 
 /// Makes a WebKit user script.
 pub(crate) fn user_script(script: &PageScript) -> *mut wk::WebKitUserScript {
-    let source = CString::new(script.source.replace('\0', "")).unwrap_or_default();
+    let source = crate::c_string(&script.source);
     let frames = if script.all_frames {
         wk::WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES
     } else {
@@ -241,7 +241,7 @@ pub(crate) fn user_script(script: &PageScript) -> *mut wk::WebKitUserScript {
     } else {
         wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END
     };
-    let world = script.world.as_ref().map(|w| CString::new(w.as_str()).unwrap_or_default());
+    let world = script.world.as_ref().map(|w| crate::c_string(w.as_str()));
     let list = |patterns: &[String]| -> Vec<CString> {
         patterns.iter().filter_map(|p| CString::new(p.as_str()).ok()).collect()
     };
@@ -293,10 +293,7 @@ impl Profile {
     pub fn set_channels(&self, channels: &[(String, Option<String>)]) {
         let start = self.content.borrow().channels.len();
         for (name, world) in channels.iter().skip(start) {
-            let channel = (
-                CString::new(name.as_str()).unwrap_or_default(),
-                world.as_ref().map(|w| CString::new(w.as_str()).unwrap_or_default()),
-            );
+            let channel = (crate::c_string(name.as_str()), world.as_ref().map(|w| crate::c_string(w.as_str())));
             self.content.borrow_mut().channels.push(channel);
         }
         let end = self.content.borrow().channels.len();
@@ -327,7 +324,7 @@ impl Engine {
         scheme: &str,
         handler: impl Fn(&str, Option<&str>, &str) -> Option<Served> + 'static,
     ) {
-        let name = CString::new(scheme).unwrap_or_default();
+        let name = crate::c_string(scheme);
         let handler: Box<SchemeHandler> = Box::new(Box::new(handler));
         unsafe {
             let context = self.context;
@@ -366,7 +363,7 @@ unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, da
                 let stream = gio_sys::g_memory_input_stream_new_from_bytes(bytes);
                 glib_sys::g_bytes_unref(bytes);
                 let response = wk::webkit_uri_scheme_response_new(stream, length);
-                let mime = CString::new(served.mime).unwrap_or_default();
+                let mime = crate::c_string(served.mime);
                 wk::webkit_uri_scheme_response_set_content_type(response, mime.as_ptr());
                 let headers = soup3_sys::soup_message_headers_new(soup3_sys::SOUP_MESSAGE_HEADERS_RESPONSE);
                 soup3_sys::soup_message_headers_append(headers, c"Content-Type".as_ptr(), mime.as_ptr());

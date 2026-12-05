@@ -211,13 +211,18 @@ const start = () => call("hello", { url: location.href, top: window === window.t
     (async () => {
       for (;;) {
         let list;
-        try { list = await call("poll"); } catch (error) { return; }
+        try { list = await call("poll"); } catch (error) {
+          // Michi has let this context go, such as when it fell far behind.
+          console.warn("Michi: this extension context no longer gets events:", error.message);
+          return;
+        }
         for (const e of list || []) {
           try { dispatch(e); } catch (error) { console.error(error); }
         }
       }
     })();
-  });
+  })
+  .catch(error => { console.warn("Michi: the extension couldn't connect here:", error.message); throw error; });
 let hello = start();
 addEventListener("pagehide", () => { post("bye", []).catch(() => {}); });
 addEventListener("pageshow", (e) => {

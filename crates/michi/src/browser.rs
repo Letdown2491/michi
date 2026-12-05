@@ -504,7 +504,11 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
-                if this.update(cx, |browser, _| browser.put_away_idle_tabs()).is_err() {
+                let checked = this.update(cx, |browser, _| {
+                    browser.put_away_idle_tabs();
+                    browser.restart_crashed_backgrounds();
+                });
+                if checked.is_err() {
                     break;
                 }
             }
