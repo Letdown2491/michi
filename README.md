@@ -6,6 +6,8 @@ Michi (道, "the way") is a light web browser for Linux. It's built on WPE WebKi
 
 Michi is young. It's used every day by its author, but expect rough edges.
 
+![Michi showing a Wikipedia article, with its tabs listed on the left](packaging/screenshots/main.png)
+
 ## Features
 
 - **Light on resources.** Tabs you haven't looked at in a while are put away and reload when you return. Hidden tabs slow their timers and pause animations, and extensions sleep when they have nothing to do.

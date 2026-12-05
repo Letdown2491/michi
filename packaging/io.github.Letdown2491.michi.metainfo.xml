@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
   <id>io.github.Letdown2491.michi</id>
+  <developer id="io.github.letdown2491">
+    <name>Letdown2491</name>
+  </developer>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>MIT</project_license>
   <name>Michi</name>
@@ -15,6 +18,12 @@
   </categories>
   <url type="homepage">https://github.com/Letdown2491/michi</url>
   <url type="bugtracker">https://github.com/Letdown2491/michi/issues</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A page, with the tabs listed on the left</caption>
+      <image>https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/main.png</image>
+    </screenshot>
+  </screenshots>
   <launchable type="desktop-id">io.github.Letdown2491.michi.desktop</launchable>
   <provides>
     <binary>michi</binary>
