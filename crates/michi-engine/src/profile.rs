@@ -59,6 +59,10 @@ impl Profile {
 
     fn with_session(session: *mut wk::WebKitNetworkSession) -> Self {
         let content_manager = unsafe { wk::webkit_user_content_manager_new() };
+        unsafe {
+            let manager = wk::webkit_network_session_get_website_data_manager(session);
+            wk::webkit_website_data_manager_set_favicons_enabled(manager, GTRUE);
+        }
         Self { session, content_manager }
     }
 

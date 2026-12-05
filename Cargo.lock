@@ -3957,6 +3957,7 @@ dependencies = [
  "gpui-fast",
  "gpui-fast-platform",
  "gpui-kit",
+ "image",
  "libc",
  "log",
  "michi-engine",

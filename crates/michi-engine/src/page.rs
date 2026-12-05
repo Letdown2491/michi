@@ -15,7 +15,7 @@ use crate::profile::{connect, decide_policy, Profile};
 use crate::FrameSink;
 
 pub struct Page {
-    web_view: *mut wk::WebKitWebView,
+    pub(crate) web_view: *mut wk::WebKitWebView,
     view: *mut ffi::WPEView,
     toplevel: *mut ffi::WPEToplevel,
 }
@@ -391,6 +391,33 @@ impl Page {
             (!uri.is_null()).then(|| std::ffi::CStr::from_ptr(uri).to_string_lossy().into_owned())
         }
     }
+
+    /// How safely the page reached us.
+    pub fn security(&self) -> Security {
+        let uri = self.uri().unwrap_or_default();
+        if uri.starts_with("http://") {
+            return Security::NotSecure;
+        }
+        if !uri.starts_with("https://") {
+            return Security::Local;
+        }
+        let mut certificate = ptr::null_mut();
+        let mut errors = 0;
+        let answered = unsafe { wk::webkit_web_view_get_tls_info(self.web_view, &mut certificate, &mut errors) != 0 };
+        if answered && errors != 0 { Security::NotSecure } else { Security::Secure }
+    }
+}
+
+/// How a page reached us.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Security {
+    /// Over HTTPS with a valid certificate.
+    Secure,
+    /// Over plain HTTP, or HTTPS with certificate errors.
+    NotSecure,
+    /// Not from the network: a local file, `about:` or `data:`.
+    #[default]
+    Local,
 }
 
 type NewPageHandler = Box<dyn Fn(&NewPage)>;

@@ -47,6 +47,11 @@ args=(
     --env WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
     --shm-size 1g
 )
+# On niri, Michi asks niri whether its window floats. It finds its window by
+# process ID, so the container shares the host's process IDs.
+if [[ -n "${NIRI_SOCKET:-}" && -S "$NIRI_SOCKET" ]]; then
+    args+=(--pid host --volume "$NIRI_SOCKET:/tmp/xdg-runtime/niri.sock" --env NIRI_SOCKET=/tmp/xdg-runtime/niri.sock)
+fi
 [[ -t 0 ]] && args+=(--tty)
 
 if [[ $# -eq 0 ]]; then

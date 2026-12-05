@@ -13,16 +13,16 @@ use gpui::{
     anchored, canvas, deferred, div, prelude::*, px, rgb, svg,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use michi_engine::{Button, Engine, Modifiers, NewPage, Page, Profile};
+use michi_engine::{Button, Engine, Modifiers, NewPage, Page, Profile, Security};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::presenter::Presenter;
-use crate::tabs::{PinnedStore, Tab, TabSink, address_for, host};
-use crate::{blocklists, keys, pump};
+use crate::tabs::{PinnedStore, Tab, TabSink, UiState, address_for, host};
+use crate::{blocklists, keys, niri, pump};
 
 actions!(
     michi,
-    [NewTab, CloseTab, NextTab, PreviousTab, FocusAddress, Reload, Back, Forward]
+    [NewTab, CloseTab, NextTab, PreviousTab, FocusAddress, Reload, Back, Forward, ToggleSidebar]
 );
 
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
@@ -40,6 +40,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("f5", Reload, None),
         KeyBinding::new("alt-left", Back, None),
         KeyBinding::new("alt-right", Forward, None),
+        KeyBinding::new("ctrl-alt-z", ToggleSidebar, None),
     ]
 }
 
@@ -66,6 +67,30 @@ enum PageEvent {
     CloseRequested(u64),
 }
 
+/// A tab being dragged to a new place in the list.
+#[derive(Clone)]
+struct DraggedTab {
+    id: u64,
+    label: SharedString,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .h(px(32.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(6.))
+            .bg(rgb(SELECTED))
+            .text_color(rgb(TEXT_STRONG))
+            .text_size(px(13.))
+            .font_family("Noto Sans")
+            .opacity(0.9)
+            .child(self.label.clone())
+    }
+}
+
 pub struct Browser {
     engine: Rc<Engine>,
     profile: Rc<Profile>,
@@ -87,6 +112,9 @@ pub struct Browser {
     address_shown: String,
     page_focus: FocusHandle,
     menu: Option<(u64, Point<Pixels>)>,
+    ui: UiState,
+    /// niri's answer to whether the window floats; `None` outside niri.
+    niri_floating: Option<bool>,
 }
 
 impl Browser {
@@ -174,6 +202,8 @@ impl Browser {
             address_shown: String::new(),
             page_focus: cx.focus_handle(),
             menu: None,
+            ui: UiState::load(&profile_dir),
+            niri_floating: niri::present().then_some(false),
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -192,6 +222,21 @@ impl Browser {
                 Some(id) => browser.activate(id, window, cx),
                 None => browser.new_tab(&NewTab, window, cx),
             },
+        }
+
+        if let Some(floating) = niri::watch_floating() {
+            cx.spawn(async move |this, cx| {
+                while let Ok(floating) = floating.recv().await {
+                    let still_open = this.update(cx, |browser, cx| {
+                        browser.niri_floating = Some(floating);
+                        cx.notify();
+                    });
+                    if still_open.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
         }
 
         // WebKit runs on GLib's main loop; see pump.rs.
@@ -448,6 +493,37 @@ impl Browser {
         }
     }
 
+    /// Moves a tab to just before `before`, or to the end of a section when
+    /// `before` is `None`. The tab takes on its new section: pinned or open.
+    fn move_tab(&mut self, id: u64, before: Option<u64>, pinned: bool, cx: &mut Context<Self>) {
+        // The list around a tab takes drops too; the innermost target wins.
+        cx.stop_propagation();
+        if before == Some(id) {
+            return;
+        }
+        let Some(index) = self.index_of(id) else { return };
+        let mut tab = self.tabs.remove(index);
+        match (pinned, tab.pinned.is_some()) {
+            (true, false) => tab.pinned = Some(tab.uri.clone()),
+            (false, true) => tab.pinned = None,
+            _ => {}
+        }
+        let at = match before.and_then(|b| self.index_of(b)) {
+            Some(at) => at,
+            None if pinned => self.pinned_count(),
+            None => self.tabs.len(),
+        };
+        self.tabs.insert(at, tab);
+        self.save_pinned();
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+        self.ui.sidebar_collapsed = !self.ui.sidebar_collapsed;
+        self.ui.save();
+        cx.notify();
+    }
+
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
         match self.open_tab(None) {
             Ok(id) => {
@@ -532,6 +608,17 @@ fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
     }
 }
 
+/// A tab's icon: the site's own, or a letter tile standing in for it.
+fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
+    match &tab.icon {
+        Some(icon) => gpui::img(icon.clone()).size(px(size)).flex_shrink_0().into_any_element(),
+        None => {
+            let uri = if tab.uri.is_empty() { tab.pinned.as_deref().unwrap_or_default() } else { &tab.uri };
+            site_tile(uri, &tab.label(), size).into_any_element()
+        }
+    }
+}
+
 /// A square standing in for a site's icon: its first letter on a colour
 /// picked from its host.
 fn site_tile(uri: &str, label: &str, size: f32) -> impl IntoElement {
@@ -569,12 +656,17 @@ fn icon_button(id: impl Into<SharedString>, path: &'static str, _label: &'static
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width = f32::from(window.viewport_size().width);
-        let collapsed = width - SIDEBAR_WIDTH < READING_WIDTH;
+        let narrow = width - SIDEBAR_WIDTH < READING_WIDTH;
+        let collapsed = narrow || self.ui.sidebar_collapsed;
         let decorations = window.window_decorations();
-        let show_controls = matches!(decorations, Decorations::Client { tiling } if !tiling.is_tiled());
+        let show_controls = match self.niri_floating {
+            Some(floating) => floating,
+            None => matches!(decorations, Decorations::Client { tiling } if !tiling.is_tiled()),
+        };
         let active = self.tab(self.active);
         let loading = active.is_some_and(|tab| tab.loading);
         let progress = active.map(|tab| tab.progress).unwrap_or_default();
+        let security = active.map(|tab| tab.security).unwrap_or_default();
         let page = self.active_page();
         let can_back = page.as_ref().is_some_and(|p| p.can_go_back());
         let can_forward = page.as_ref().is_some_and(|p| p.can_go_forward());
@@ -608,7 +700,7 @@ impl Render for Browser {
                     .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx)))
             });
 
-        let sidebar = if collapsed { self.render_collapsed_sidebar(cx).into_any_element() } else { self.render_sidebar(nav, cx).into_any_element() };
+        let sidebar = if collapsed { self.render_collapsed_sidebar(!narrow, cx).into_any_element() } else { self.render_sidebar(nav, cx).into_any_element() };
 
         let strip = div()
             .id("strip")
@@ -635,6 +727,10 @@ impl Render for Browser {
                         .when(!can_back, |b| b.opacity(0.45))
                         .on_click(cx.listener(|b, _, w, cx| b.back(&Back, w, cx))),
                 )
+                .child(
+                    icon_button("reload-strip", "icons/refresh-cw.svg", "Reload")
+                        .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx))),
+                )
             })
             .child(
                 div()
@@ -648,6 +744,7 @@ impl Render for Browser {
                     .rounded(px(6.))
                     .bg(rgb(0x201f1d))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(security_badge(security))
                     .child(Input::new(&self.address).appearance(false)),
             )
             .when(show_controls, |strip| strip.child(window_controls()));
@@ -723,6 +820,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))
+            .on_action(cx.listener(Self::toggle_sidebar))
             .child(sidebar)
             .child(
                 div()
@@ -774,11 +872,24 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(4.))
-            .child(seal(24.))
+            .pl(px(2.))
+            .child(
+                icon_button("sidebar-toggle", "icons/panel-left-close.svg", "Collapse tabs (Ctrl+Alt+Z)")
+                    .on_click(cx.listener(|b, _, w, cx| b.toggle_sidebar(&ToggleSidebar, w, cx))),
+            )
             .child(div().flex_1())
             .child(nav);
 
-        let pinned = div().flex().flex_wrap().gap(px(6.)).children(
+        let pinned = div()
+            .id("pinned-grid")
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .min_h(px(44.))
+            .rounded(px(8.))
+            .drag_over::<DraggedTab>(|s, _, _, _| s.bg(rgb(0x1d1c1a)))
+            .on_drop(cx.listener(|b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, None, true, cx)))
+            .children(
             self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
                 let id = tab.id;
                 let active = id == self.active;
@@ -794,16 +905,20 @@ impl Browser {
                     .rounded(px(8.))
                     .bg(rgb(if active { SELECTED } else { RAISED }))
                     .hover(|s| s.bg(rgb(SELECTED)))
-                    .child(site_tile(tab.pinned.as_deref().unwrap_or_default(), &tab.label(), 22.))
+                    .child(tab_icon(tab, 22.))
                     .when(tab.drifted(), |cell| {
                         cell.child(div().w(px(14.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f)))
                     })
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+                    .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    .drag_over::<DraggedTab>(|s, _, _, _| s.border_l_2().border_color(rgb(SEAL)))
+                    .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)))
             }),
         );
 
         let open_header = div()
+            .id("open-header")
             .flex()
             .items_center()
             .justify_between()
@@ -811,6 +926,11 @@ impl Browser {
             .pl(px(8.))
             .border_t_1()
             .border_color(rgb(LINE))
+            .drag_over::<DraggedTab>(|s, _, _, _| s.border_color(rgb(SEAL)))
+            .on_drop(cx.listener(|b, dragged: &DraggedTab, _, cx| {
+                let first_open = b.tabs.iter().find(|t| t.pinned.is_none() && t.id != dragged.id).map(|t| t.id);
+                b.move_tab(dragged.id, first_open, false, cx)
+            }))
             .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("OPEN"))
             .child(
                 div()
@@ -846,7 +966,7 @@ impl Browser {
                     .when(active, |row| row.bg(rgb(SELECTED)))
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .text_color(rgb(if active { TEXT_STRONG } else { TEXT_SOFT }))
-                    .child(site_tile(&tab.uri, &tab.label(), 16.))
+                    .child(tab_icon(tab, 16.))
                     .child(div().flex_1().min_w_0().truncate().child(tab.label()))
                     .child(
                         div()
@@ -867,8 +987,12 @@ impl Browser {
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                     .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+                    .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
+                    .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), false, cx)))
             }),
-        );
+        )
+        .on_drop(cx.listener(|b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, None, false, cx)));
 
         div()
             .w(px(SIDEBAR_WIDTH))
@@ -887,7 +1011,7 @@ impl Browser {
             .child(div().flex_1().min_h_0().flex().flex_col().gap(px(4.)).child(open_header).child(open))
     }
 
-    fn render_collapsed_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_collapsed_sidebar(&self, can_expand: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let cell = |id: gpui::ElementId, active: bool| {
             div()
                 .id(id)
@@ -906,7 +1030,10 @@ impl Browser {
         let pinned = self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
             let id = tab.id;
             cell(("pinned", id).into(), id == self.active)
-                .child(site_tile(tab.pinned.as_deref().unwrap_or_default(), &tab.label(), 22.))
+                .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
+                .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)))
+                .child(tab_icon(tab, 22.))
                 .when(tab.drifted(), |c| c.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f))))
                 .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
@@ -914,7 +1041,10 @@ impl Browser {
         let open = self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
             let id = tab.id;
             cell(("tab", id).into(), id == self.active)
-                .child(site_tile(&tab.uri, &tab.label(), 18.))
+                .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
+                .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), false, cx)))
+                .child(tab_icon(tab, 18.))
                 .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)))
                 .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
@@ -931,7 +1061,14 @@ impl Browser {
             .bg(rgb(PANEL))
             .border_r_1()
             .border_color(rgb(LINE))
-            .child(div().h(px(36.)).flex().items_center().child(seal(26.)))
+            // The toggle sits where the expanded list has it, so a second
+            // click needs no aim. A window too narrow for the list has none.
+            .child(div().h(px(36.)).flex().items_center().when(can_expand, |row| {
+                row.child(
+                    icon_button("sidebar-toggle", "icons/panel-left-open.svg", "Show tabs (Ctrl+Alt+Z)")
+                        .on_click(cx.listener(|b, _, w, cx| b.toggle_sidebar(&ToggleSidebar, w, cx))),
+                )
+            }))
             .when(self.pinned_count() > 0, |s| {
                 s.child(div().flex().flex_col().gap(px(4.)).py(px(6.)).border_t_1().border_b_1().border_color(rgb(LINE)).children(pinned))
             })
@@ -1001,17 +1138,17 @@ impl Browser {
     }
 }
 
-fn seal(size: f32) -> impl IntoElement {
-    div()
-        .size(px(size))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(size / 6.))
-        .bg(rgb(SEAL))
-        .text_color(rgb(0xfff6ee))
-        .text_size(px(size * 0.58))
-        .child("道")
+/// The padlock at the start of the address: how safely the page arrived.
+fn security_badge(security: Security) -> impl IntoElement {
+    let badge = div().flex().flex_shrink_0().items_center().gap(px(5.)).pl(px(6.)).text_size(px(12.));
+    match security {
+        Security::Secure => badge.child(svg().path("icons/lock.svg").size(px(13.)).text_color(rgb(MUTED))),
+        Security::NotSecure => badge
+            .text_color(rgb(0xe0a24a))
+            .child(svg().path("icons/lock-open.svg").size(px(13.)).text_color(rgb(0xe0a24a)))
+            .child("Not secure"),
+        Security::Local => badge,
+    }
 }
 
 fn window_controls() -> impl IntoElement {

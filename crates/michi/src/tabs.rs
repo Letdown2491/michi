@@ -3,9 +3,10 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use gpui::SharedString;
-use michi_engine::{Frame, FrameSink, Page};
+use gpui::{RenderImage, SharedString};
+use michi_engine::{Frame, FrameSink, Page, Security};
 
 use crate::presenter::Presenter;
 
@@ -22,6 +23,12 @@ pub struct Tab {
     pub pinned: Option<String>,
     pub loading: bool,
     pub progress: f64,
+    pub security: Security,
+    pub icon: Option<Arc<RenderImage>>,
+    /// The site the icon belongs to.
+    icon_site: String,
+    /// The page's icons version the icon was read from.
+    icons_version: usize,
 }
 
 impl Tab {
@@ -35,6 +42,10 @@ impl Tab {
             pinned: None,
             loading: false,
             progress: 0.,
+            security: Security::Local,
+            icon: None,
+            icon_site: String::new(),
+            icons_version: 0,
         }
     }
 
@@ -59,12 +70,14 @@ impl Tab {
 
     /// Re-reads the page's state. Returns whether anything changed.
     pub fn refresh(&mut self) -> bool {
-        let Some(page) = &self.page else { return false };
+        let Some(page) = self.page.clone() else { return false };
         let title: SharedString = page.title().unwrap_or_default().into();
         let uri = page.uri().unwrap_or_default();
         let loading = page.is_loading();
         let progress = page.progress();
-        let changed = title != self.title
+        let security = page.security();
+        let changed = security != self.security
+            || title != self.title
             || uri != self.uri
             || loading != self.loading
             || (loading && (progress - self.progress).abs() > 0.02);
@@ -72,7 +85,28 @@ impl Tab {
         self.uri = uri;
         self.loading = loading;
         self.progress = progress;
-        changed
+        self.security = security;
+        changed | self.refresh_icon(&page)
+    }
+
+    /// Picks up a new icon from the page. The old one stays while the tab is
+    /// on the same site, so it doesn't flicker between pages.
+    fn refresh_icon(&mut self, page: &Page) -> bool {
+        let site = host(&self.uri).unwrap_or_default();
+        let version = page.icons_version();
+        if version != self.icons_version {
+            self.icons_version = version;
+            if let Some(icon) = page.icon().and_then(render_image) {
+                self.icon = Some(icon);
+                self.icon_site = site.to_string();
+                return true;
+            }
+        }
+        if self.icon.is_some() && site != self.icon_site {
+            self.icon = None;
+            return true;
+        }
+        false
     }
 }
 
@@ -199,5 +233,33 @@ mod tests {
         assert_eq!(host("https://www.example.org/a?b"), Some("example.org"));
         assert_eq!(host("https://user@host.net:8080/"), Some("host.net:8080"));
         assert_eq!(host("about:blank"), None);
+    }
+}
+
+/// Turns an engine icon into an image GPUI can draw.
+pub fn render_image(icon: michi_engine::Icon) -> Option<Arc<RenderImage>> {
+    let buffer = image::RgbaImage::from_raw(icon.width, icon.height, icon.bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+/// Small settings for the window, kept in the profile.
+pub struct UiState {
+    path: PathBuf,
+    pub sidebar_collapsed: bool,
+}
+
+impl UiState {
+    pub fn load(profile_dir: &Path) -> Self {
+        let path = profile_dir.join("window.json");
+        let value: serde_json::Value =
+            std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        Self { path, sidebar_collapsed: value["sidebar_collapsed"].as_bool().unwrap_or(false) }
+    }
+
+    pub fn save(&self) {
+        let text = serde_json::json!({ "sidebar_collapsed": self.sidebar_collapsed }).to_string();
+        if let Err(error) = std::fs::write(&self.path, text) {
+            log::warn!("couldn't save window settings: {error}");
+        }
     }
 }

@@ -4,6 +4,7 @@ mod assets;
 mod blocklists;
 mod browser;
 mod keys;
+mod niri;
 mod presenter;
 mod pump;
 mod tabs;
@@ -27,9 +28,10 @@ fn main() -> Result<()> {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("org.michi.Michi".into()),
-            // The compositor's own title bar if it offers one; otherwise
-            // Michi draws its controls, and hides them when tiled.
-            window_decorations: Some(WindowDecorations::Server),
+            // Michi draws its own controls and hides them while tiled. Asking
+            // for server-side decorations doesn't work: niri, for one, agrees
+            // and then draws no title bar at all.
+            window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {
