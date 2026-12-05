@@ -72,7 +72,9 @@ Not in the MVP: extensions, history and bookmarks, settings, session restore, IM
 Progress:
 
 - **Done:** the persistent profile (cookies in SQLite, site data and cache under `~/.local/share/michi/default` and `~/.cache/michi/default`, with tracking prevention on and third-party cookies refused) and downloads (saved to the XDG downloads folder, never overwriting an existing file; responses WebKit can't display are downloaded instead of ignored).
-- **Next:** ad blocking, then the UX research, then the address bar, tabs and window controls to the agreed design.
+- **Done:** ad blocking. Michi downloads the three lists uBlock Origin Lite enables by default (uBlock filters, EasyList and EasyPrivacy) from uBOL's latest release, converts them from declarativeNetRequest JSON to WebKit's content blocker format (`crates/michi-engine/src/rules.rs`), and compiles them into WebKit's filter store under `~/.cache/michi/blocklists`. About 116,000 rules compile in 7 to 8 seconds, once per release; startup loads them from disk. Michi checks for a new release at most once a day.
+- **Ad blocking gaps:** about 300 regex rules and 400 others are skipped (WebKit's filter syntax has no `|` or `{n,m}`, and it can't serve uBlock's script stand-ins), and cosmetic filtering (hiding page elements) isn't done yet. The lists are GPL and CC BY-SA licensed data, downloaded at runtime and never shipped with Michi.
+- **Next:** the UX research, then the address bar, tabs and window controls to the agreed design.
 
 ## After that
 

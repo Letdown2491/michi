@@ -10,8 +10,12 @@ use glib_sys::{GError, gboolean, gpointer, GFALSE, GTRUE};
 use gobject_sys::{g_object_unref, g_signal_connect_data, GClosure, GObject};
 use wpe_webkit_sys as wk;
 
+use crate::filters::ContentFilter;
+
 pub struct Profile {
     pub(crate) session: *mut wk::WebKitNetworkSession,
+    /// Shared by every page in the profile, so content filters apply to all.
+    pub(crate) content_manager: *mut wk::WebKitUserContentManager,
 }
 
 impl Profile {
@@ -35,7 +39,7 @@ impl Profile {
                 cookies.as_ptr(),
                 wk::WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE,
             );
-            let profile = Self { session };
+            let profile = Self::with_session(session);
             profile.protect();
             profile.handle_downloads(downloads_dir.to_path_buf());
             Ok(profile)
@@ -47,10 +51,25 @@ impl Profile {
         std::fs::create_dir_all(downloads_dir)?;
         let session = unsafe { wk::webkit_network_session_new_ephemeral() };
         anyhow::ensure!(!session.is_null(), "WebKit couldn't create a network session");
-        let profile = Self { session };
+        let profile = Self::with_session(session);
         profile.protect();
         profile.handle_downloads(downloads_dir.to_path_buf());
         Ok(profile)
+    }
+
+    fn with_session(session: *mut wk::WebKitNetworkSession) -> Self {
+        let content_manager = unsafe { wk::webkit_user_content_manager_new() };
+        Self { session, content_manager }
+    }
+
+    /// Makes `filter` the profile's content blocker, replacing any other.
+    /// Pages already open pick it up on their next load.
+    pub fn set_content_filter(&self, filter: &ContentFilter) {
+        unsafe {
+            wk::webkit_user_content_manager_remove_all_filters(self.content_manager);
+            wk::webkit_user_content_manager_add_filter(self.content_manager, filter.0);
+        }
+        crate::wake();
     }
 
     /// Tracking prevention on; third-party cookies refused.
@@ -75,7 +94,10 @@ impl Profile {
 
 impl Drop for Profile {
     fn drop(&mut self) {
-        unsafe { g_object_unref(self.session.cast()) }
+        unsafe {
+            g_object_unref(self.content_manager.cast());
+            g_object_unref(self.session.cast());
+        }
     }
 }
 

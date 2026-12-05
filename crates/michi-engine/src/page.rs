@@ -35,6 +35,8 @@ impl Page {
                 engine.display,
                 c"network-session".as_ptr(),
                 profile.session,
+                c"user-content-manager".as_ptr(),
+                profile.content_manager,
                 ptr::null::<c_char>(),
             ) as *mut wk::WebKitWebView;
             connect(web_view.cast(), c"decide-policy", decide_policy as *const (), ptr::null_mut(), None);

@@ -1,6 +1,7 @@
 //! Michi, milestone 0: one WPE page drawn inside a GPUI window on Wayland,
 //! with a GPUI popup that draws over it.
 
+mod blocklists;
 mod keys;
 mod presenter;
 mod pump;
@@ -25,7 +26,7 @@ const STRIP_HEIGHT: f32 = 44.;
 
 struct Browser {
     _engine: Engine,
-    _profile: Profile,
+    _profile: Rc<Profile>,
     page: Rc<Page>,
     surface: Rc<WindowCompositionSurface>,
     /// Where the page sits in the window, in logical pixels.
@@ -39,7 +40,7 @@ struct Browser {
 impl Browser {
     fn new(uri: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
         let engine = Engine::new()?;
-        let profile = open_profile()?;
+        let profile = Rc::new(open_profile()?);
 
         let display = match window
             .display_handle()
@@ -78,6 +79,13 @@ impl Browser {
             })?;
         }
         drop(composition);
+
+        let blocklists_dir = glib::user_cache_dir().join("michi").join("blocklists");
+        cx.spawn({
+            let profile = profile.clone();
+            async move |_, _| blocklists::run(profile, blocklists_dir).await
+        })
+        .detach();
 
         let focus = cx.focus_handle();
         focus.focus(window, cx);
