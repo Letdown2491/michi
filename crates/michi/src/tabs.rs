@@ -24,6 +24,8 @@ pub struct Tab {
     pub loading: bool,
     pub progress: f64,
     pub security: Security,
+    /// The site whose zoom the page has.
+    pub zoom_site: String,
     pub icon: Option<Arc<RenderImage>>,
     /// The site the icon belongs to.
     icon_site: String,
@@ -43,6 +45,7 @@ impl Tab {
             loading: false,
             progress: 0.,
             security: Security::Local,
+            zoom_site: String::new(),
             icon: None,
             icon_site: String::new(),
             icons_version: 0,

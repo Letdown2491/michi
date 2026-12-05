@@ -15,7 +15,7 @@ macro_rules! icons {
 
 icons!(
     "arrow-left", "arrow-right", "refresh-cw", "close", "plus",
-    "window-close", "window-maximize", "window-minimize", "panel-left-close", "panel-left-open", "lock", "lock-open",
+    "window-close", "window-maximize", "window-minimize", "panel-left-close", "panel-left-open", "lock", "lock-open", "chevron-up", "chevron-down", "search",
 );
 
 pub struct Assets;

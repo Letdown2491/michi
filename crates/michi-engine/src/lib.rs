@@ -13,6 +13,7 @@
 mod frame;
 mod platform;
 mod favicon;
+mod find;
 mod filters;
 mod page;
 mod profile;

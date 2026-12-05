@@ -116,6 +116,22 @@ impl Page {
         }
     }
 
+    /// Called when a link is clicked with the middle button, or with Ctrl
+    /// held, instead of following it here. The handler gets the address and
+    /// whether Shift was held, which asks to switch to the new tab.
+    pub fn on_open_link(&self, handler: impl Fn(&str, bool) + 'static) {
+        let handler: Box<OpenLinkHandler> = Box::new(Box::new(handler));
+        unsafe {
+            connect(
+                self.web_view.cast(),
+                c"decide-policy",
+                link_policy as *const (),
+                Box::into_raw(handler).cast(),
+                Some(free_open_link_handler),
+            );
+        }
+    }
+
     /// Called when the page asks to close itself with `window.close()`.
     pub fn on_close(&self, handler: impl Fn() + 'static) {
         let handler: Box<CloseHandler> = Box::new(Box::new(handler));
@@ -422,6 +438,7 @@ pub enum Security {
 
 type NewPageHandler = Box<dyn Fn(&NewPage)>;
 type CloseHandler = Box<dyn Fn()>;
+type OpenLinkHandler = Box<dyn Fn(&str, bool)>;
 
 /// A page's request for a new window.
 pub struct NewPage {
@@ -476,6 +493,62 @@ unsafe extern "C" fn close_requested(_: *mut wk::WebKitWebView, handler: gpointe
     handler();
 }
 
+/// Mouse buttons as WebKit numbers them in navigation actions.
+const MIDDLE_BUTTON: u32 = 2;
+const LEFT_BUTTON: u32 = 1;
+
+/// Whether a click asks for a new tab rather than this one.
+fn opens_new_tab(button: u32, modifiers: u32) -> bool {
+    button == MIDDLE_BUTTON || (button == LEFT_BUTTON && modifiers & ffi::WPE_MODIFIER_KEYBOARD_CONTROL != 0)
+}
+
+unsafe extern "C" fn link_policy(
+    _: *mut wk::WebKitWebView,
+    decision: *mut wk::WebKitPolicyDecision,
+    kind: wk::WebKitPolicyDecisionType,
+    handler: gpointer,
+) -> glib_sys::gboolean {
+    if kind != wk::WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION {
+        return glib_sys::GFALSE;
+    }
+    unsafe {
+        let action = wk::webkit_navigation_policy_decision_get_navigation_action(decision.cast());
+        if action.is_null() || wk::webkit_navigation_action_get_navigation_type(action) != wk::WEBKIT_NAVIGATION_TYPE_LINK_CLICKED {
+            return glib_sys::GFALSE;
+        }
+        let modifiers = wk::webkit_navigation_action_get_modifiers(action);
+        if !opens_new_tab(wk::webkit_navigation_action_get_mouse_button(action), modifiers) {
+            return glib_sys::GFALSE;
+        }
+        let uri = wk::webkit_uri_request_get_uri(wk::webkit_navigation_action_get_request(action));
+        if uri.is_null() {
+            return glib_sys::GFALSE;
+        }
+        wk::webkit_policy_decision_ignore(decision);
+        let handler = &*(handler as *const OpenLinkHandler);
+        handler(&std::ffi::CStr::from_ptr(uri).to_string_lossy(), modifiers & ffi::WPE_MODIFIER_KEYBOARD_SHIFT != 0);
+    }
+    glib_sys::GTRUE
+}
+
+unsafe extern "C" fn free_open_link_handler(data: gpointer, _: *mut gobject_sys::GClosure) {
+    drop(unsafe { Box::from_raw(data as *mut OpenLinkHandler) });
+}
+
 unsafe extern "C" fn free_close_handler(data: gpointer, _: *mut gobject_sys::GClosure) {
     drop(unsafe { Box::from_raw(data as *mut CloseHandler) });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn middle_and_ctrl_clicks_open_new_tabs() {
+        let ctrl = ffi::WPE_MODIFIER_KEYBOARD_CONTROL;
+        assert!(opens_new_tab(MIDDLE_BUTTON, 0));
+        assert!(opens_new_tab(LEFT_BUTTON, ctrl));
+        assert!(!opens_new_tab(LEFT_BUTTON, 0));
+        assert!(!opens_new_tab(3, ctrl));
+    }
 }

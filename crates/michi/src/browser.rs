@@ -20,9 +20,18 @@ use crate::presenter::Presenter;
 use crate::tabs::{PinnedStore, Tab, TabSink, UiState, address_for, host};
 use crate::{blocklists, keys, niri, pump};
 
+mod find_bar;
+mod zoom;
+
+use find_bar::FindState;
+use zoom::ZoomStore;
+
 actions!(
     michi,
-    [NewTab, CloseTab, NextTab, PreviousTab, FocusAddress, Reload, Back, Forward, ToggleSidebar]
+    [
+        NewTab, CloseTab, NextTab, PreviousTab, FocusAddress, Reload, Back, Forward, ToggleSidebar, Find, FindNext,
+        FindPrevious, CloseFind, ZoomIn, ZoomOut, ZoomReset
+    ]
 );
 
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
@@ -41,6 +50,17 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("alt-left", Back, None),
         KeyBinding::new("alt-right", Forward, None),
         KeyBinding::new("ctrl-alt-z", ToggleSidebar, None),
+        KeyBinding::new("ctrl-f", Find, None),
+        KeyBinding::new("ctrl-g", FindNext, None),
+        KeyBinding::new("f3", FindNext, None),
+        KeyBinding::new("ctrl-shift-g", FindPrevious, None),
+        KeyBinding::new("shift-f3", FindPrevious, None),
+        KeyBinding::new("escape", CloseFind, Some("FindBar")),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
     ]
 }
 
@@ -65,6 +85,9 @@ const SEAL: u32 = 0xc8431f;
 enum PageEvent {
     Opened { page: Page, shown: Rc<Cell<bool>>, opener: u64 },
     CloseRequested(u64),
+    /// A link to open in a new tab, next to the tab it came from.
+    OpenLink { uri: String, opener: u64, switch: bool },
+    FindResult { tab: u64, count: u32 },
 }
 
 /// A tab being dragged to a new place in the list.
@@ -113,6 +136,9 @@ pub struct Browser {
     page_focus: FocusHandle,
     menu: Option<(u64, Point<Pixels>)>,
     ui: UiState,
+    find_input: Entity<InputState>,
+    find: FindState,
+    zoom: ZoomStore,
     /// niri's answer to whether the window floats; `None` outside niri.
     niri_floating: Option<bool>,
 }
@@ -203,6 +229,9 @@ impl Browser {
             page_focus: cx.focus_handle(),
             menu: None,
             ui: UiState::load(&profile_dir),
+            find_input: Self::find_input(window, cx),
+            find: FindState::default(),
+            zoom: ZoomStore::load(&profile_dir),
             niri_floating: niri::present().then_some(false),
         };
 
@@ -303,6 +332,11 @@ impl Browser {
                 Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
             }
         });
+        self.connect_find(id, page);
+        let events = self.events.clone();
+        page.on_open_link(move |uri, switch| {
+            events.borrow_mut().push(PageEvent::OpenLink { uri: uri.to_string(), opener: id, switch });
+        });
         let events = self.events.clone();
         page.on_close(move || events.borrow_mut().push(PageEvent::CloseRequested(id)));
     }
@@ -323,8 +357,21 @@ impl Browser {
         Ok(id)
     }
 
+    /// Moves a new tab next to the tab that opened it, if that tab is open
+    /// rather than pinned.
+    fn place_next_to(&mut self, id: u64, opener: u64) {
+        let Some(at) = self.index_of(opener).filter(|&at| self.tabs[at].pinned.is_none()) else { return };
+        let Some(from) = self.index_of(id) else { return };
+        let tab = self.tabs.remove(from);
+        let at = if from < at { at - 1 } else { at };
+        self.tabs.insert(at, tab);
+    }
+
     fn activate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        if id != self.active {
+            self.close_find(&CloseFind, window, cx);
+        }
         if let Some(old) = self.tab(self.active).filter(|_| self.active != id) {
             old.shown.set(false);
             if let Some(page) = &old.page {
@@ -476,12 +523,29 @@ impl Browser {
                     self.activate(id, window, cx);
                 }
                 PageEvent::CloseRequested(id) => self.close(id, window, cx),
+                PageEvent::OpenLink { uri, opener, switch } => match self.open_tab(Some(&uri)) {
+                    Ok(id) => {
+                        self.place_next_to(id, opener);
+                        if switch {
+                            self.activate(id, window, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
+                },
+                PageEvent::FindResult { tab, count } => {
+                    if tab == self.active && self.find.open {
+                        self.find.matches = Some(count);
+                        cx.notify();
+                    }
+                }
             }
         }
         let mut changed = false;
         for tab in &mut self.tabs {
             changed |= tab.refresh();
         }
+        self.apply_zoom();
         if self.page_clicked.take() {
             self.page_focus.focus(window, cx);
             self.menu = None;
@@ -535,6 +599,7 @@ impl Browser {
     }
 
     fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_find(&CloseFind, window, cx);
         self.address.update(cx, |input, cx| {
             input.focus(window, cx);
             input.select_all(window, cx);
@@ -655,6 +720,7 @@ fn icon_button(id: impl Into<SharedString>, path: &'static str, _label: &'static
 
 impl Render for Browser {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let find_field = self.find.open.then(|| self.render_find_field(cx));
         let width = f32::from(window.viewport_size().width);
         let narrow = width - SIDEBAR_WIDTH < READING_WIDTH;
         let collapsed = narrow || self.ui.sidebar_collapsed;
@@ -744,10 +810,30 @@ impl Render for Browser {
                     .rounded(px(6.))
                     .bg(rgb(0x201f1d))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(security_badge(security))
-                    .child(Input::new(&self.address).appearance(false)),
+                    .when_some(find_field, |field, find| field.child(find))
+                    .when(!self.find.open, |field| {
+                        field.child(security_badge(security)).child(Input::new(&self.address).appearance(false))
+                    }),
             )
+            .when_some(self.active_zoom(), |strip, level| {
+                strip.child(
+                    div()
+                        .id("zoom")
+                        .h(px(26.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(6.))
+                        .text_size(px(12.))
+                        .text_color(rgb(MUTED))
+                        .hover(|s| s.bg(rgb(SELECTED)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(|b, _, w, cx| b.zoom_reset(&ZoomReset, w, cx)))
+                        .child(format!("{:.0}%", level * 100.)),
+                )
+            })
             .when(show_controls, |strip| strip.child(window_controls()));
+
 
         let progress_bar = div().h(px(2.)).w_full().flex_shrink_0().bg(rgb(PANEL)).when(loading, |bar| {
             bar.child(div().h_full().w(gpui::relative(progress.max(0.08) as f32)).bg(rgb(SEAL)))
@@ -821,6 +907,12 @@ impl Render for Browser {
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::open_find))
+            .on_action(cx.listener(Self::find_next))
+            .on_action(cx.listener(Self::find_previous))
+            .on_action(cx.listener(Self::zoom_in))
+            .on_action(cx.listener(Self::zoom_out))
+            .on_action(cx.listener(Self::zoom_reset))
             .child(sidebar)
             .child(
                 div()
