@@ -6,11 +6,11 @@
 //! when it starts and then keeps one call waiting, which Michi answers with
 //! the events meant for it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::RenderImage;
@@ -23,6 +23,8 @@ pub const NO_RECEIVER: &str = "Could not establish connection. Receiving end doe
 
 /// A context that stops collecting its events, such as one whose page
 /// crashed, is dropped once this many wait for it.
+/// The page a sleeping background's context is in: none.
+const DORMANT_PAGE: u64 = u64::MAX;
 const MAX_QUEUED_EVENTS: usize = 1000;
 const MAX_QUEUED_BYTES: usize = 16 << 20;
 /// Alarms go off at most this often, in minutes, as in other browsers.
@@ -39,6 +41,12 @@ pub struct Context {
     /// Content scripts, rather than one of the extension's own pages.
     pub content: bool,
     pub top: bool,
+    /// A sleeping background page's: it keeps its listeners and collects
+    /// events, and the first one wakes the page.
+    dormant: bool,
+    /// A background page waking up, which takes over the sleeping one's
+    /// context once it has loaded. Until then events go to that one.
+    starting: bool,
     /// The events it has listeners for.
     listening: HashSet<String>,
     poll: Option<Reply>,
@@ -101,6 +109,11 @@ pub struct Running {
     pub channel: String,
     pub background: Option<Rc<Page>>,
     pub background_loaded: bool,
+    /// Whether the background is asleep: its page closed, its context
+    /// dormant.
+    pub asleep: bool,
+    /// When the extension's own pages last did or got something.
+    pub last_active: Instant,
     /// How often the background has been restarted after its process died.
     pub restarts: u32,
     pub action: Action,
@@ -121,6 +134,8 @@ impl Running {
             channel,
             background: None,
             background_loaded: false,
+            asleep: false,
+            last_active: Instant::now(),
             restarts: 0,
             action: Action::default(),
             alarms: BTreeMap::new(),
@@ -171,6 +186,8 @@ pub struct Host {
     pending: HashMap<u64, Pending>,
     ports: HashMap<String, Port>,
     next_message: u64,
+    /// Extensions whose sleeping background has an event to wake for.
+    wake_requests: BTreeSet<String>,
     /// Tells the browser something is due sooner than it thought.
     pub waker: Option<async_channel::Sender<()>>,
 }
@@ -226,7 +243,20 @@ impl Host {
         };
         self.contexts.insert(
             id.to_string(),
-            Context { host: host.to_string(), page, frame, url, content, top, listening, poll, queue, queued_bytes },
+            Context {
+                host: host.to_string(),
+                page,
+                frame,
+                url,
+                content,
+                top,
+                dormant: false,
+                starting: false,
+                listening,
+                poll,
+                queue,
+                queued_bytes,
+            },
         );
         frame
     }
@@ -258,6 +288,14 @@ impl Host {
     /// Delivers an event already made JSON, which many contexts can share.
     pub fn deliver_json(&mut self, id: &str, event: Rc<str>) {
         let Some(context) = self.contexts.get_mut(id) else { return };
+        if !context.content
+            && let Some(running) = self.running.get_mut(&context.host)
+        {
+            running.last_active = Instant::now();
+        }
+        if context.dormant {
+            self.wake_requests.insert(context.host.clone());
+        }
         context.queued_bytes += event.len();
         context.queue.push(event);
         if let Some(reply) = context.poll.take() {
@@ -269,9 +307,116 @@ impl Host {
         }
     }
 
-    /// The contexts of `host` that `filter` picks.
+    /// The contexts of `host` that `filter` picks. A background page
+    /// that's waking isn't one yet: its sleeping context takes its events.
     pub fn contexts_where(&self, host: &str, filter: impl Fn(&Context) -> bool) -> Vec<String> {
-        self.contexts.iter().filter(|(_, c)| c.host == host && filter(c)).map(|(id, _)| id.clone()).collect()
+        self.contexts
+            .iter()
+            .filter(|(_, c)| c.host == host && !c.starting && filter(c))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
+
+    /// The extension's own pages did something.
+    pub fn touch(&mut self, host: &str) {
+        if let Some(running) = self.running.get_mut(host) {
+            running.last_active = Instant::now();
+        }
+    }
+
+    /// Puts a background page's context to sleep, if nothing is waiting on
+    /// it: no events to collect and no messages to answer. Its ports close,
+    /// as they do when Chrome stops an idle service worker, and the other
+    /// ends hear so and connect again when they need to. The caller then
+    /// closes the page.
+    pub fn sleep(&mut self, host: &str, page: u64) -> bool {
+        let Some(id) = self
+            .contexts
+            .iter()
+            .find(|(_, c)| c.host == host && c.page == page && c.top && !c.content)
+            .map(|(id, _)| id.clone())
+        else {
+            return false;
+        };
+        let busy = !self.contexts[&id].queue.is_empty() || self.pending.values().any(|p| p.waiting.contains(&id));
+        if busy {
+            return false;
+        }
+        let ports: Vec<String> = self
+            .ports
+            .iter()
+            .filter(|(_, p)| p.opener == id || p.peers.contains(&id))
+            .map(|(port, _)| port.clone())
+            .collect();
+        for port in ports {
+            self.close_port(&port, Some(&id));
+        }
+        let Some(mut context) = self.contexts.remove(&id) else { return false };
+        // Its frames go with the page.
+        self.drop_page(page);
+        context.dormant = true;
+        context.page = DORMANT_PAGE;
+        context.poll = None;
+        self.contexts.insert(id, context);
+        true
+    }
+
+    /// The extensions whose sleeping background has events waiting.
+    pub fn take_wake_requests(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.wake_requests).into_iter().collect()
+    }
+
+    /// Whether the extension's background is asleep, so a new background
+    /// page saying hello is it waking.
+    pub fn has_dormant(&self, host: &str) -> bool {
+        self.contexts.values().any(|c| c.host == host && c.dormant)
+    }
+
+    /// A background page waking up has said hello.
+    pub fn mark_starting(&mut self, id: &str) {
+        if let Some(context) = self.contexts.get_mut(id) {
+            context.starting = true;
+        }
+    }
+
+    /// A woken background page has loaded, and has its listeners: it takes
+    /// over the sleeping context, with the events that wait there and the
+    /// ports and messages that wait on it. Returns whether there was one.
+    pub fn adopt_dormant(&mut self, host: &str, id: &str) -> bool {
+        let Some(old) = self.contexts.iter().find(|(_, c)| c.host == host && c.dormant).map(|(id, _)| id.clone())
+        else {
+            return false;
+        };
+        let Some(dormant) = self.contexts.remove(&old) else { return false };
+        for pending in self.pending.values_mut() {
+            if pending.waiting.remove(&old) {
+                pending.waiting.insert(id.to_string());
+            }
+        }
+        for port in self.ports.values_mut() {
+            if port.opener == old {
+                port.opener = id.to_string();
+            }
+            for peer in &mut port.peers {
+                if *peer == old {
+                    *peer = id.to_string();
+                }
+            }
+        }
+        let Some(context) = self.contexts.get_mut(id) else { return true };
+        context.starting = false;
+        context.listening.extend(dormant.listening);
+        let mut queue = dormant.queue;
+        queue.append(&mut context.queue);
+        context.queued_bytes = queue.iter().map(|e| e.len()).sum();
+        context.queue = queue;
+        if !context.queue.is_empty()
+            && let Some(reply) = context.poll.take()
+        {
+            context.queued_bytes = 0;
+            hand_over(reply, std::mem::take(&mut context.queue));
+        }
+        true
     }
 
     /// Fires an API event, such as `tabs.onUpdated`, in the extension's own
@@ -646,4 +791,46 @@ impl Host {
 /// Reads a `{tabId, <key>}` setter's tab.
 pub fn detail_tab(details: &Value) -> Option<i64> {
     details["tabId"].as_i64()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn events(host: &Host, id: &str) -> Vec<String> {
+        host.contexts[id].queue.iter().map(|e| serde_json::from_str::<Value>(e).unwrap()["e"].to_string()).collect()
+    }
+
+    #[test]
+    fn a_sleeping_background_keeps_its_events_for_when_it_wakes() {
+        let mut host = Host::default();
+        host.hello("bg1", "x", 1, false, "michi-extension://x/bg".into(), true);
+        host.listen("bg1", "tabs.onUpdated");
+        host.hello("cs", "x", 2, true, "https://site.example/".into(), true);
+        host.connect("cs", "cs:1", "", vec!["bg1".into()], Value::Null);
+        // Events it hasn't collected keep it awake.
+        assert!(!host.sleep("x", 1));
+        host.contexts.get_mut("bg1").unwrap().queue.clear();
+
+        // Asleep, its ports close and the other end hears so.
+        assert!(host.sleep("x", 1));
+        assert!(host.has_dormant("x"));
+        assert_eq!(events(&host, "cs"), ["\"disconnect\""]);
+        assert!(host.take_wake_requests().is_empty());
+
+        // An event it listens for asks to wake it, and waits.
+        host.fire("x", "tabs.onUpdated", json!([]));
+        assert_eq!(host.take_wake_requests(), ["x"]);
+
+        // The new page gets nothing until it has loaded and takes over.
+        host.hello("bg2", "x", 3, false, "michi-extension://x/bg".into(), true);
+        host.mark_starting("bg2");
+        host.fire("x", "tabs.onUpdated", json!([]));
+        assert!(events(&host, "bg2").is_empty());
+        assert!(host.adopt_dormant("x", "bg2"));
+        assert!(!host.has_dormant("x"));
+        assert_eq!(events(&host, "bg2"), ["\"event\"", "\"event\""]);
+        assert!(host.contexts_where("x", |c| !c.content).contains(&"bg2".to_string()));
+        assert!(host.listened("x", "tabs.onUpdated"));
+    }
 }

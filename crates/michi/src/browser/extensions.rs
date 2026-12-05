@@ -31,6 +31,8 @@ use crate::theme::*;
 
 /// The window Michi tells extensions about; it has only one.
 const WINDOW_ID: i64 = 1;
+/// How long a background that may sleep waits with nothing to do first.
+const BACKGROUND_IDLE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// How many extension frames can show over the page at once.
 pub(super) const OVERLAY_SLOTS: usize = 3;
@@ -246,6 +248,7 @@ impl Browser {
                 }
                 let done = this.update(cx, |browser, _| {
                     browser.ext.host.ring_alarms();
+                    browser.wake_backgrounds();
                     browser.ext.host.save_storage();
                 });
                 if done.is_err() {
@@ -309,23 +312,85 @@ impl Browser {
         };
         let data_dir = extensions::get(cx).data_dir(&host);
         let mut running = Running::new(extension.clone(), channel, data_dir);
-        if let Some(url) = extension.background_url() {
-            match Page::new(&self.engine, &self.profile, 800, 600, Box::new(Discard)) {
-                Ok(page) => {
-                    let page = Rc::new(page);
-                    // Never on screen, so it shouldn't draw; no one goes
-                    // back in it.
-                    page.set_visible(false);
-                    page.without_page_cache();
-                    self.connect_extension_page(&page, &extension);
-                    page.load_uri(&url);
-                    running.background = Some(page);
-                }
-                Err(error) => log::warn!("couldn't start {}'s background: {error:#}", extension.name),
-            }
-        }
+        running.background = self.open_background(&extension);
         log::info!("started {} {}", extension.name, extension.installed.version);
         self.ext.host.running.insert(host, running);
+    }
+
+    /// Opens an extension's background page, if it has one.
+    fn open_background(&self, extension: &Extension) -> Option<Rc<Page>> {
+        let url = extension.background_url()?;
+        match Page::new(&self.engine, &self.profile, 800, 600, Box::new(Discard)) {
+            Ok(page) => {
+                let page = Rc::new(page);
+                // Never on screen, so it shouldn't draw; no one goes back in it.
+                page.set_visible(false);
+                page.without_page_cache();
+                self.connect_extension_page(&page, extension);
+                page.load_uri(&url);
+                Some(page)
+            }
+            Err(error) => {
+                log::warn!("couldn't start {}'s background: {error:#}", extension.name);
+                None
+            }
+        }
+    }
+
+    /// Lets the backgrounds that may sleep do so after 30 seconds with
+    /// nothing to do, as Firefox does, and while none of the extension's
+    /// pages are open: its popup, its frames in pages, or its pages in tabs.
+    /// The first event for one wakes it.
+    pub(super) fn sleep_idle_backgrounds(&mut self) {
+        let mut slept = false;
+        let hosts: Vec<String> = self.ext.host.running.keys().cloned().collect();
+        for host in hosts {
+            let running = &self.ext.host.running[&host];
+            let Some(page) = running.background.as_ref().map(|p| p.content_id()) else { continue };
+            let own = format!("{}/", running.extension.origin());
+            let open = self.ext.popup.as_ref().is_some_and(|p| p.host == host)
+                || self.ext.overlays.values().any(|o| o.host == host)
+                || self.tabs.iter().any(|t| t.uri.starts_with(&own));
+            let idle = running.background_loaded
+                && running.extension.background_may_sleep()
+                && running.last_active.elapsed() >= BACKGROUND_IDLE;
+            if open || !idle || !self.ext.host.sleep(&host, page) {
+                continue;
+            }
+            let running = self.ext.host.running.get_mut(&host).expect("still running");
+            running.background = None;
+            running.background_loaded = false;
+            running.asleep = true;
+            log::info!("{}'s background is asleep", running.extension.name);
+            slept = true;
+        }
+        if slept {
+            // End the process now, rather than keep it cached.
+            self.profile.end_idle_processes();
+        }
+    }
+
+    /// Wakes the sleeping backgrounds that have events waiting.
+    pub(super) fn wake_backgrounds(&mut self) {
+        for host in self.ext.host.take_wake_requests() {
+            self.wake_background(&host);
+        }
+    }
+
+    /// Wakes an extension's background if it's asleep, so its pages can
+    /// open in its process and its events reach it.
+    fn wake_background(&mut self, host: &str) {
+        let Some(running) = self.ext.host.running.get(host) else { return };
+        if !running.asleep {
+            return;
+        }
+        let extension = running.extension.clone();
+        let page = self.open_background(&extension);
+        let running = self.ext.host.running.get_mut(host).expect("still running");
+        running.asleep = false;
+        running.last_active = std::time::Instant::now();
+        running.background = page;
+        log::info!("waking {}'s background", extension.name);
     }
 
     /// Starts again the backgrounds whose process died, a few times, so an
@@ -576,6 +641,11 @@ impl Browser {
             let url = info["url"].as_str().unwrap_or("").to_string();
             let top = info["top"].as_bool().unwrap_or(true);
             let frame = self.ext.host.hello(&context, &host, page, content, url, top);
+            let background = self.ext.host.running.get(&host).and_then(|r| r.background.as_ref());
+            if !content && top && background.is_some_and(|b| b.content_id() == page) && self.ext.host.has_dormant(&host)
+            {
+                self.ext.host.mark_starting(&context);
+            }
             let overlay = !content && top && self.attach_overlay(page, &context);
             return ok(reply, json!({ "frameId": frame, "overlay": overlay }));
         }
@@ -592,6 +662,9 @@ impl Browser {
             content,
         };
         let top = found.top;
+        if !content {
+            self.ext.host.touch(&host);
+        }
         if call != "poll" {
             log::trace!("{host} {} {call}", if content { "content" } else { "page" });
         }
@@ -725,6 +798,7 @@ impl Browser {
                     overlay.page.load_uri(url);
                     return Ok(());
                 }
+                self.wake_background(&caller.host);
                 let running = self.ext.host.running.get(&caller.host).ok_or("not running")?;
                 let background = running.background.clone().ok_or("no background page")?;
                 let extension = running.extension.clone();
@@ -922,6 +996,11 @@ impl Browser {
             return;
         }
         running.background_loaded = true;
+        // Woken from sleep: it carries on where the sleeping one left off.
+        if self.ext.host.adopt_dormant(&caller.host, &caller.id) {
+            return;
+        }
+        let Some(running) = self.ext.host.running.get(&caller.host) else { return };
         let welcomed = running.extension.installed.welcomed;
         if welcomed {
             self.ext.host.fire(&caller.host, "runtime.onStartup", json!([]));
@@ -1662,6 +1741,8 @@ impl Browser {
     pub(super) fn open_popup(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
         self.grant_active_tab(host);
+        // The popup opens in the background's process, so wake it first.
+        self.wake_background(host);
         let Some(running) = self.ext.host.running.get(host) else { return };
         let extension = running.extension.clone();
         let tab = Self::ext_tab_id(self.active);

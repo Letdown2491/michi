@@ -541,6 +541,13 @@ impl Extension {
         format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"></head><body>\n{tags}</body></html>\n")
     }
 
+    /// Whether its background may sleep while idle: Manifest V3 backgrounds
+    /// are event pages, as are V2 ones that say `"persistent": false`.
+    pub fn background_may_sleep(&self) -> bool {
+        self.manifest["manifest_version"].as_u64() == Some(3)
+            || self.manifest["background"]["persistent"].as_bool() == Some(false)
+    }
+
     /// The page the background runs in.
     pub fn background_url(&self) -> Option<String> {
         let background = self.manifest.get("background")?;

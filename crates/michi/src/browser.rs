@@ -478,6 +478,7 @@ impl Browser {
                 let checked = this.update(cx, |browser, _| {
                     browser.put_away_idle_tabs();
                     browser.restart_crashed_backgrounds();
+                    browser.sleep_idle_backgrounds();
                 });
                 if checked.is_err() {
                     break;
@@ -874,6 +875,7 @@ impl Browser {
         }
         self.drop_stale_prompts();
         self.extension_tab_events();
+        self.wake_backgrounds();
         self.prune_overlays();
         self.apply_zoom(cx);
         if self.ext.popup_clicked.take() {
