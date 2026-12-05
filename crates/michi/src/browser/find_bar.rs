@@ -42,6 +42,10 @@ impl Browser {
     }
 
     pub(super) fn open_find(&mut self, _: &Find, window: &mut Window, cx: &mut Context<Self>) {
+        // On the settings tab, Ctrl+F searches the settings.
+        if self.tab(self.active).is_some_and(crate::tabs::Tab::is_settings) {
+            return self.settings_page.update(cx, |page, cx| page.focus_search(window, cx));
+        }
         self.find.open = true;
         self.find_input.update(cx, |input, cx| {
             input.focus(window, cx);

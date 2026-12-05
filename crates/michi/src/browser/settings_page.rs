@@ -75,6 +75,8 @@ pub(super) struct SettingsPage {
     /// Whether "Forget this site" is waiting for a second click.
     forgetting: bool,
     loading_sites: bool,
+    /// What's typed in the settings search.
+    query: Entity<InputState>,
 }
 
 /// The choices in the Clear browsing data form.
@@ -122,6 +124,13 @@ impl SettingsPage {
         cx.observe_global::<SettingsStore>(|_, cx| cx.notify()).detach();
         cx.observe_global::<SiteStore>(|_, cx| cx.notify()).detach();
         let site_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search sites"));
+        let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        cx.subscribe(&query, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.subscribe(&site_filter, |_, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 cx.notify();
@@ -140,7 +149,95 @@ impl SettingsPage {
             site: None,
             forgetting: false,
             loading_sites: false,
+            query,
         }
+    }
+
+    /// Puts the cursor in the settings search.
+    pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+    }
+
+    fn go_to(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.section = section;
+        self.open = None;
+        self.site = None;
+        self.forgetting = false;
+        self.query.update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// Matching settings from every section, each still working.
+    fn render_search(&self, query: &str, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut results = Vec::new();
+        for (section, label, icon) in Section::ALL {
+            let blocks = match section {
+                Section::General => self.render_general(cx),
+                Section::Privacy => self.render_privacy(cx),
+                Section::Appearance => self.render_appearance(cx),
+                Section::About => self.render_about(),
+                Section::Sites => {
+                    let link = div()
+                        .id("search-sites")
+                        .hover(|s| s.bg(rgb(0x1d1c1a)))
+                        .child(
+                            row(
+                                "Zoom, permissions and stored data for each site",
+                                None,
+                                svg().path("icons/chevron-right.svg").size(px(16.)).text_color(rgb(MUTED)).into_any_element(),
+                            )
+                            .element,
+                        )
+                        .on_click(cx.listener(|page, _, window, cx| page.go_to(Section::Sites, window, cx)))
+                        .into_any_element();
+                    vec![group(
+                        "",
+                        vec![item("permissions camera microphone location notifications zoom forget site data cookies", link)],
+                    )]
+                }
+            };
+            let section_words = label.to_lowercase();
+            let mut cards = Vec::new();
+            for block in blocks {
+                let Block::Group { heading, items } = block else { continue };
+                let context = format!("{section_words} {}", heading.to_lowercase());
+                let kept: Vec<AnyElement> = items
+                    .into_iter()
+                    .filter(|i| matches(&format!("{context} {}", i.words), query))
+                    .map(|i| i.element)
+                    .collect();
+                if !kept.is_empty() {
+                    cards.push(card(heading, kept));
+                }
+            }
+            if cards.is_empty() {
+                continue;
+            }
+            results.push(
+                div()
+                    .id(SharedString::from(format!("result-{label}")))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .mb(px(-12.))
+                    .text_size(px(15.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(TEXT_STRONG))
+                    .hover(|s| s.text_color(rgb(TEXT)))
+                    .child(svg().path(icon).size(px(16.)).text_color(rgb(MUTED)))
+                    .child(label)
+                    .on_click(cx.listener(move |page, _, window, cx| page.go_to(section, window, cx)))
+                    .into_any_element(),
+            );
+            results.extend(cards);
+        }
+        if results.is_empty() {
+            results.push(div().pl(px(2.)).child(description("No settings match.")).into_any_element());
+        }
+        results
     }
 
     /// Asks WebKit what sites have stored.
@@ -167,6 +264,7 @@ impl SettingsPage {
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let searching = !self.query.read(cx).value().trim().is_empty();
         div()
             .w(px(200.))
             .flex_shrink_0()
@@ -178,8 +276,24 @@ impl SettingsPage {
             .border_r_1()
             .border_color(rgb(LINE))
             .bg(rgb(PANEL))
+            .child(
+                div()
+                    .mb(px(10.))
+                    .h(px(34.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(7.))
+                    .bg(rgb(FIELD))
+                    .border_1()
+                    .border_color(rgb(FIELD_LINE))
+                    .text_size(px(14.))
+                    .child(svg().path("icons/search.svg").size(px(14.)).text_color(rgb(MUTED)))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false))),
+            )
             .children(Section::ALL.into_iter().map(|(section, label, icon)| {
-                let selected = section == self.section;
+                let selected = section == self.section && !searching;
                 div()
                     .id(label)
                     .h(px(36.))
@@ -194,13 +308,7 @@ impl SettingsPage {
                     .when(!selected, |item| item.hover(|s| s.bg(rgb(0x201f1d)).text_color(rgb(TEXT))))
                     .child(svg().path(icon).size(px(16.)).text_color(rgb(if selected { TEXT_STRONG } else { MUTED })))
                     .child(label)
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        page.section = section;
-                        page.open = None;
-                        page.site = None;
-                        page.forgetting = false;
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(move |page, _, window, cx| page.go_to(section, window, cx)))
             }))
     }
 
@@ -340,13 +448,13 @@ impl SettingsPage {
         )
     }
 
-    fn render_general(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_general(&self, cx: &mut Context<Self>) -> Vec<Block> {
         let s = settings::get(cx).clone();
         let mut search = vec![row(
             "Search engine",
             Some("Used for anything typed in the address bar that isn't an address."),
             self.choice("search", |s| s.search, |s, v| s.search = v, cx),
-        )];
+        ).keywords("duckduckgo startpage brave kagi ecosia google default")];
         if s.search == Search::Custom {
             let valid = settings::valid_search(&s.custom_search);
             let note = if s.custom_search.is_empty() || valid {
@@ -354,7 +462,8 @@ impl SettingsPage {
             } else {
                 "This needs to start with https:// and contain %s. DuckDuckGo is used until it does."
             };
-            search.push(
+            search.push(item(
+                "search address another search engine custom",
                 div()
                     .px(px(16.))
                     .py(px(14.))
@@ -377,7 +486,7 @@ impl SettingsPage {
                     )
                     .child(description(note))
                     .into_any_element(),
-            );
+            ));
         }
         let downloads_dir = s.downloads_dir.clone();
         let shown = downloads_dir.clone().unwrap_or_else(default_downloads_dir);
@@ -386,7 +495,7 @@ impl SettingsPage {
                 "When Michi starts",
                 Some("Pinned tabs always come back."),
                 self.choice("startup", |s| s.startup, |s, v| s.startup = v, cx),
-            )]),
+            ).keywords("restore tabs session start fresh")]),
             group("Search", search),
             group("Downloads", vec![row(
                 "Save downloads to",
@@ -403,7 +512,7 @@ impl SettingsPage {
                     })
                     .child(button("downloads-change", "Change…").on_click(|_, _, cx| choose_folder(cx)))
                     .into_any_element(),
-            )]),
+            ).keywords("folder location")]),
             group("Zoom", vec![row(
                 "Default zoom",
                 Some("Sites you've zoomed keep their own zoom."),
@@ -422,7 +531,7 @@ impl SettingsPage {
         ]
     }
 
-    fn render_privacy(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_privacy(&self, cx: &mut Context<Self>) -> Vec<Block> {
         let s = settings::get(cx).clone();
         let switch = |id: &'static str, on: bool, flip: fn(&mut settings::Settings)| {
             toggle(id, on, move |cx| settings::update(cx, flip))
@@ -431,7 +540,7 @@ impl SettingsPage {
             "Block ads and trackers",
             Some("Uses uBlock Origin Lite's lists, which are updated daily."),
             switch("ad-blocking", s.ad_blocking, |s| s.ad_blocking = !s.ad_blocking),
-        )];
+        ).keywords("adblock ublock filters")];
         if s.ad_blocking {
             blocking.extend([
                 row(
@@ -458,33 +567,33 @@ impl SettingsPage {
                     "Cookies",
                     Some("Cross-site cookies let companies follow you from site to site. Blocking them rarely breaks anything."),
                     self.choice("cookies", |s| s.cookies, |s, v| s.cookies = v, cx),
-                ),
+                ).keywords("third-party third party"),
                 row(
                     "Tracking prevention",
                     Some("Limits what sites recognised as trackers can store and see."),
                     switch("tracking-prevention", s.tracking_prevention, |s| s.tracking_prevention = !s.tracking_prevention),
-                ),
+                ).keywords("itp trackers"),
                 row(
                     "Ask sites not to sell or share your data",
                     Some("Tells sites through Global Privacy Control. In some places, sites are required to honour it."),
                     switch("gpc", s.global_privacy_control, |s| s.global_privacy_control = !s.global_privacy_control),
-                ),
+                ).keywords("gpc global privacy control do not track dnt"),
             ]),
             group("Connections", vec![row(
                 "Always use secure connections",
                 Some("Loads sites over HTTPS. If a site doesn't support it, Michi asks before continuing."),
                 switch("https-only", s.https_only, |s| s.https_only = !s.https_only),
-            )]),
+            ).keywords("https only http encrypted")]),
             group("Browsing data", self.render_browsing_data(&s, cx)),
         ]
     }
 
-    fn render_browsing_data(&self, s: &settings::Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_browsing_data(&self, s: &settings::Settings, cx: &mut Context<Self>) -> Vec<Item> {
         let mut rows = vec![row(
             "Delete cookies and site data when Michi closes",
             Some("You'll be signed out of sites each time. Tabs still come back."),
             toggle("forget-on-close", s.forget_on_close, |cx| settings::update(cx, |s| s.forget_on_close = !s.forget_on_close)),
-        )];
+        ).keywords("forget clear on exit quit")];
         let Some(clearing) = &self.clearing else {
             rows.push(row(
                 "Clear browsing data",
@@ -537,7 +646,8 @@ impl SettingsPage {
             ClearState::Done => Some("Cleared."),
             ClearState::Failed => Some("Something went wrong. Some data may not have been cleared."),
         };
-        rows.push(
+        rows.push(item(
+            "clear browsing data cookies site data cached files",
             div()
                 .px(px(16.))
                 .py(px(14.))
@@ -587,7 +697,7 @@ impl SettingsPage {
                         }),
                 )
                 .into_any_element(),
-        );
+        ));
         rows
     }
 
@@ -614,9 +724,9 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn render_sites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_sites(&self, cx: &mut Context<Self>) -> Vec<Block> {
         let Some(data) = &self.site_data else {
-            return vec![div().pl(px(2.)).child(description("Loading…")).into_any_element()];
+            return vec![Block::Note(div().pl(px(2.)).child(description("Loading…")).into_any_element())];
         };
         let all = sites::get(cx).sites(data);
         if let Some(name) = &self.site
@@ -630,7 +740,7 @@ impl SettingsPage {
             .filter(|s| filter.is_empty() || s.name.contains(&filter) || s.hosts.iter().any(|h| h.contains(&filter)))
             .collect();
         let summaries: Vec<String> = shown.iter().map(|site| summary(sites::get(cx), site)).collect();
-        let rows: Vec<AnyElement> = shown
+        let rows: Vec<Item> = shown
             .iter()
             .zip(summaries)
             .map(|(site, summary)| {
@@ -663,6 +773,7 @@ impl SettingsPage {
                     }))
                     .into_any_element()
             })
+            .map(|element| item("", element))
             .collect();
         let search = div()
             .h(px(36.))
@@ -689,13 +800,15 @@ impl SettingsPage {
             group_without_heading(rows)
         };
         vec![
-            div().text_size(px(14.)).text_color(rgb(SOFT)).child("Zoom, permissions and stored data for each site.").into_any_element(),
-            search,
-            list,
+            Block::Note(
+                div().text_size(px(14.)).text_color(rgb(SOFT)).child("Zoom, permissions and stored data for each site.").into_any_element(),
+            ),
+            Block::Note(search),
+            Block::Note(list),
         ]
     }
 
-    fn render_site(&self, site: &Site, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_site(&self, site: &Site, cx: &mut Context<Self>) -> Vec<Block> {
         let decisions: Vec<_> = Permission::ALL.iter().map(|p| sites::get(cx).site_decision(site, *p)).collect();
         let site_zoom = sites::get(cx).site_zoom(site);
         let permissions = Permission::ALL
@@ -758,7 +871,7 @@ impl SettingsPage {
             None => "Nothing stored".into(),
         };
         let forget = if self.forgetting {
-            div()
+            let forget = div()
                 .px(px(16.))
                 .py(px(14.))
                 .flex()
@@ -782,7 +895,8 @@ impl SettingsPage {
                             cx.listener(move |page, _, _, cx| page.forget(&site, cx))
                         })),
                 )
-                .into_any_element()
+                .into_any_element();
+            item("", forget)
         } else {
             row(
                 "Stored data",
@@ -797,12 +911,12 @@ impl SettingsPage {
         };
         let mut groups = vec![group("Permissions", permissions), group("Zoom", vec![zoom]), group("Stored data", vec![forget])];
         if !site.hosts.is_empty() {
-            groups.push(
+            groups.push(Block::Note(
                 div()
                     .pl(px(2.))
                     .child(description(&format!("Also covers {}.", site.hosts.join(", "))))
                     .into_any_element(),
-            );
+            ));
         }
         groups
     }
@@ -829,7 +943,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn render_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_appearance(&self, cx: &mut Context<Self>) -> Vec<Block> {
         let collapse = settings::get(cx).collapse_when_narrow;
         vec![
             group("Pages", vec![
@@ -837,7 +951,7 @@ impl SettingsPage {
                     "Colours",
                     Some("Sites with light and dark versions show the one chosen here."),
                     self.choice("colours", |s| s.page_colors, |s, v| s.page_colors = v, cx),
-                ),
+                ).keywords("colors dark mode light theme"),
                 row(
                     "Font size",
                     None,
@@ -860,13 +974,13 @@ impl SettingsPage {
                 "Shrink the tab list on narrow windows",
                 Some("Shows tabs as icons when the page would otherwise get narrower than 600 pixels."),
                 toggle("collapse", collapse, |cx| settings::update(cx, |s| s.collapse_when_narrow = !s.collapse_when_narrow)),
-            )]),
+            ).keywords("sidebar collapse")]),
         ]
     }
 
-    fn render_about(&self) -> Vec<AnyElement> {
+    fn render_about(&self) -> Vec<Block> {
         let fact = |label: &'static str, value: String| {
-            div()
+            let element = div()
                 .px(px(16.))
                 .py(px(12.))
                 .flex()
@@ -874,13 +988,14 @@ impl SettingsPage {
                 .gap(px(16.))
                 .text_size(px(14.))
                 .child(div().text_color(rgb(SOFT)).child(label))
-                .child(div().text_color(rgb(TEXT_STRONG)).child(value))
-                .into_any_element()
+                .child(div().text_color(rgb(TEXT_STRONG)).child(value.clone()))
+                .into_any_element();
+            item(&format!("{label} {value}"), element)
         };
         let blocklists =
             self.about.blocklists.clone().map(|r| format!("uBlock Origin Lite {r}")).unwrap_or_else(|| "Not downloaded yet".into());
         let note = |text: &'static str| {
-            div().px(px(16.)).py(px(12.)).text_size(px(14.)).text_color(rgb(SOFT)).child(text).into_any_element()
+            item(text, div().px(px(16.)).py(px(12.)).text_size(px(14.)).text_color(rgb(SOFT)).child(text).into_any_element())
         };
         vec![
             group("Michi", vec![
@@ -903,7 +1018,12 @@ impl Render for SettingsPage {
         if self.section == Section::Sites && self.site_data.is_none() {
             self.load_sites(cx);
         }
-        let (heading, groups) = match self.section {
+        let query = self.query.read(cx).value().trim().to_lowercase();
+        let searching = !query.is_empty();
+        let (heading, groups) = if searching {
+            ("Search results".to_string(), self.render_search(&query, cx))
+        } else {
+            let (heading, blocks) = match self.section {
             Section::General => ("General".to_string(), self.render_general(cx)),
             Section::Privacy => ("Privacy and security".into(), self.render_privacy(cx)),
             Section::Sites => match &self.site {
@@ -912,6 +1032,8 @@ impl Render for SettingsPage {
             },
             Section::Appearance => ("Appearance".into(), self.render_appearance(cx)),
             Section::About => ("About".into(), self.render_about()),
+            };
+            (heading, blocks.into_iter().map(Block::into_element).collect())
         };
         div()
             .size_full()
@@ -936,7 +1058,7 @@ impl Render for SettingsPage {
                                 .flex()
                                 .flex_col()
                                 .gap(px(6.))
-                                .when(self.section == Section::Sites && self.site.is_some(), |head| {
+                                .when(!searching && self.section == Section::Sites && self.site.is_some(), |head| {
                                     head.child(
                                         div()
                                             .id("sites-back")
@@ -979,14 +1101,59 @@ fn description(text: &str) -> impl IntoElement {
     div().text_size(px(13.)).text_color(rgb(SOFT)).child(SharedString::from(text.to_string()))
 }
 
+/// One setting, with the words search looks through.
+struct Item {
+    words: String,
+    element: AnyElement,
+}
+
+fn item(words: &str, element: AnyElement) -> Item {
+    Item { words: words.to_lowercase(), element }
+}
+
+impl Item {
+    /// More words search should find this setting by.
+    fn keywords(mut self, words: &str) -> Self {
+        self.words.push(' ');
+        self.words.push_str(&words.to_lowercase());
+        self
+    }
+}
+
+/// Part of a section: a card of settings, or anything else.
+enum Block {
+    Group { heading: &'static str, items: Vec<Item> },
+    Note(AnyElement),
+}
+
+impl Block {
+    fn into_element(self) -> AnyElement {
+        match self {
+            Block::Group { heading, items } => card(heading, items.into_iter().map(|i| i.element).collect()),
+            Block::Note(element) => element,
+        }
+    }
+}
+
+/// Whether every word of `query` appears in `text`.
+fn matches(text: &str, query: &str) -> bool {
+    query.split_whitespace().all(|word| text.contains(word))
+}
+
+fn group(heading: &'static str, items: Vec<Item>) -> Block {
+    Block::Group { heading, items }
+}
+
 /// A titled card of rows, with a line between each.
-fn group(heading: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+fn card(heading: &'static str, rows: Vec<AnyElement>) -> AnyElement {
     let count = rows.len();
     div()
         .flex()
         .flex_col()
         .gap(px(10.))
-        .child(div().pl(px(2.)).text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(MUTED)).child(heading))
+        .when(!heading.is_empty(), |card| {
+            card.child(div().pl(px(2.)).text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(MUTED)).child(heading))
+        })
         .child(
             div()
                 .flex()
@@ -1003,7 +1170,8 @@ fn group(heading: &'static str, rows: Vec<AnyElement>) -> AnyElement {
 }
 
 /// A card of rows with no heading above it.
-fn group_without_heading(rows: Vec<AnyElement>) -> AnyElement {
+fn group_without_heading(rows: Vec<Item>) -> AnyElement {
+    let rows: Vec<AnyElement> = rows.into_iter().map(|i| i.element).collect();
     let count = rows.len();
     div()
         .flex()
@@ -1069,8 +1237,9 @@ fn stored_kinds(data: &SiteData) -> String {
 }
 
 /// A setting: its title and description on the left, its control on the right.
-fn row(name: &str, about: Option<&str>, control: AnyElement) -> AnyElement {
-    div()
+fn row(name: &str, about: Option<&str>, control: AnyElement) -> Item {
+    let words = format!("{name} {}", about.unwrap_or_default());
+    let element = div()
         .px(px(16.))
         .py(px(14.))
         .flex()
@@ -1088,7 +1257,8 @@ fn row(name: &str, about: Option<&str>, control: AnyElement) -> AnyElement {
                 .when_some(about, |text, about| text.child(description(about))),
         )
         .child(control)
-        .into_any_element()
+        .into_any_element();
+    item(&words, element)
 }
 
 fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
