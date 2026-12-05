@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Michi">
+  <title>Michi</title>
+  <defs>
+    <clipPath id="ball"><circle cx="256" cy="256" r="224"/></clipPath>
+    <radialGradient id="sky" cx="0.38" cy="0.3" r="0.8">
+      <stop offset="0" stop-color="#e05a33"/>
+      <stop offset="0.75" stop-color="#c8431f"/>
+      <stop offset="1" stop-color="#9a3216"/>
+    </radialGradient>
+  </defs>
+  <ellipse cx="256" cy="488" rx="150" ry="14" fill="#121211" opacity="0.25"/>
+  <g clip-path="url(#ball)">
+    <rect width="512" height="512" fill="url(#sky)"/>
+    <g fill="none" stroke="#e0a24a" stroke-opacity="0.4" stroke-width="9">
+      <ellipse cx="256" cy="256" rx="104" ry="224"/>
+      <path d="M32 160 Q 256 196 480 160"/>
+    </g>
+    <circle cx="256" cy="244" r="78" fill="#e0a24a"/>
+    <path d="M0 256 C 100 214, 180 232, 256 266 C 330 300, 420 242, 512 252 V512 H0 Z" fill="#121211"/>
+    <g fill="none" stroke="#f3efe6" stroke-linecap="round">
+      <path d="M204 520 C 214 452, 346 440, 330 388" stroke-width="84"/>
+      <path d="M330 388 C 318 342, 206 340, 224 300" stroke-width="50"/>
+      <path d="M224 300 C 232 282, 262 278, 258 266" stroke-width="22"/>
+    </g>
+  </g>
+  <circle cx="256" cy="256" r="224" fill="none" stroke="#121211" stroke-width="12"/>
+</svg>

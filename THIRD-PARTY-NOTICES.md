@@ -1,6 +1,6 @@
 # Third-party notices
 
-Michi is MIT licensed. It's built with the crates below, each under the licence named, followed by the licence texts and notices they ship. Where a crate offers a choice, Michi takes the licence named here. This file is made by `dev/notices.py`. WPE WebKit and the system libraries Michi links to at run time come with the system and carry their own notices.
+Michi is MIT licensed. It's built with the crates below, each under the licence named, followed by the licence texts and notices they ship. Where a crate offers a choice, Michi takes the licence named here. This file is made by `dev/notices.py`. The Flatpak also ships WPE WebKit (LGPL 2.1 and BSD) and WOFF2 (MIT), with their licences in `share/licenses/io.github.Letdown2491.michi/`; the other libraries Michi loads come with the Flatpak runtime or the system and carry their own notices.
 
 | Crate | Version | Licence | Texts |
 |---|---|---|---|

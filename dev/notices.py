@@ -188,8 +188,9 @@ def main():
     out.write("# Third-party notices\n\n")
     out.write("Michi is MIT licensed. It's built with the crates below, each under the licence named, ")
     out.write("followed by the licence texts and notices they ship. Where a crate offers a choice, Michi takes ")
-    out.write("the licence named here. This file is made by `dev/notices.py`. WPE WebKit and the system libraries ")
-    out.write("Michi links to at run time come with the system and carry their own notices.\n\n")
+    out.write("the licence named here. This file is made by `dev/notices.py`. The Flatpak also ships WPE WebKit (LGPL 2.1 ")
+    out.write("and BSD) and WOFF2 (MIT), with their licences in `share/licenses/io.github.Letdown2491.michi/`; the other ")
+    out.write("libraries Michi loads come with the Flatpak runtime or the system and carry their own notices.\n\n")
     out.write("| Crate | Version | Licence | Texts |\n|---|---|---|---|\n")
     for package, chosen, refs in rows:
         links = ", ".join(f"[{r}](#text-{r})" for r in refs) or "none shipped"

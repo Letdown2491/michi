@@ -1,0 +1,184 @@
+id: io.github.Letdown2491.michi
+runtime: org.freedesktop.Platform
+runtime-version: "26.08"
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  # libclang, for xkbcommon-sys's bindings
+  - org.freedesktop.Sdk.Extension.llvm23
+default-branch: stable
+command: michi
+
+finish-args:
+  # Michi draws with Vulkan on Wayland only.
+  - --socket=wayland
+  - --device=dri
+  - --share=ipc
+  - --share=network
+  - --socket=pulseaudio
+  # The usual Downloads folder. A downloads folder set elsewhere in Michi's
+  # settings isn't reachable from the sandbox.
+  - --filesystem=xdg-download
+  - --talk-name=org.freedesktop.Notifications
+  # WebKit's own sandbox for web processes works inside Flatpak through the
+  # Flatpak portal, which every app may talk to; nothing to add for it.
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /lib/cmake
+  - /share/doc
+  - /share/man
+  - "*.a"
+  - "*.la"
+
+modules:
+  # Ruby runs WebKit's code generators while it builds; none of it ships.
+  # They read YAML, which Ruby's psych needs libyaml for.
+  - name: libyaml
+    cleanup:
+      - "*"
+    sources:
+      - type: archive
+        url: https://github.com/yaml/libyaml/releases/download/0.2.7/yaml-0.2.7.tar.gz
+        sha256: 0c39256b8be0fc689f5c7bfdea1bc9f3fb1fd648468fd3cc6fd375e09ffb6f13
+
+  - name: ruby
+    config-opts:
+      - --disable-install-doc
+      - --disable-install-rdoc
+      - --disable-install-capi
+    cleanup:
+      - "*"
+    sources:
+      - type: archive
+        url: https://cache.ruby-lang.org/pub/ruby/4.0/ruby-4.0.10.tar.xz
+        sha256: 1537f7a6003c436546ecab6b48b6e7725a9af2328f45a8af7f42f41c5df90ab8
+
+  # Only for WebKit's configure step, which runs `bwrap --version`. Inside
+  # Flatpak, WebKit sandboxes its processes through the Flatpak portal
+  # instead, so none of it ships.
+  - name: bubblewrap
+    buildsystem: meson
+    config-opts:
+      - -Dman=disabled
+      - -Dtests=false
+    cleanup:
+      - "*"
+    sources:
+      - type: archive
+        url: https://github.com/containers/bubblewrap/releases/download/v0.13.1/bubblewrap-0.13.1.tar.xz
+        sha256: 0e85c8702248b8dd64144f594147553650cdd0e4c951690345faace79c217c4d
+
+  # WOFF2 web fonts. MIT licensed.
+  - name: woff2
+    buildsystem: cmake-ninja
+    config-opts:
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+    cleanup:
+      - /bin
+    sources:
+      - type: archive
+        url: https://github.com/google/woff2/archive/refs/tags/v1.0.3.tar.gz
+        sha256: d57762026a77a83f85f6fac7b73fbf431e3258305cdfd8497447bad5b36f36c3
+
+  # WPE WebKit, LGPL 2.1 and BSD. Only WPEPlatform's API: Michi doesn't use
+  # libwpe. Features whose libraries the runtime lacks are off: spell
+  # checking, speech, hyphenation, gamepads and the DRM platform (Michi has
+  # its own display). Rebuild with each WebKit security release.
+  - name: wpewebkit
+    buildsystem: cmake-ninja
+    build-options:
+      # Debug information would make the build several times larger and
+      # slower; Michi's own release builds leave symbols out too.
+      no-debuginfo: true
+      cflags: -O2 -pipe
+      cflags-override: true
+      cxxflags: -O2 -pipe
+      cxxflags-override: true
+    config-opts:
+      - -DPORT=WPE
+      - -DCMAKE_BUILD_TYPE=Release
+      - -DCMAKE_INSTALL_LIBDIR=lib
+      - -DENABLE_WPE_LEGACY_API=OFF
+      - -DENABLE_WPE_PLATFORM_DRM=OFF
+      - -DENABLE_DOCUMENTATION=OFF
+      - -DENABLE_INTROSPECTION=OFF
+      - -DENABLE_WEBDRIVER=OFF
+      - -DENABLE_MINIBROWSER=OFF
+      - -DENABLE_SPELLCHECK=OFF
+      - -DENABLE_SPEECH_SYNTHESIS=OFF
+      - -DUSE_FLITE=OFF
+      - -DUSE_LIBHYPHEN=OFF
+      - -DENABLE_GAMEPAD=OFF
+      - -DUSE_LIBBACKTRACE=OFF
+      - -DUSE_SYSPROF_CAPTURE=OFF
+      - -DUSE_SYSTEM_UNIFDEF=OFF
+      # Paths WebKit would use outside Flatpak; inside, it uses the portal.
+      - -DBWRAP_EXECUTABLE=/app/bin/bwrap
+      - -DDBUS_PROXY_EXECUTABLE=/usr/bin/xdg-dbus-proxy
+    sources:
+      - type: archive
+        url: https://wpewebkit.org/releases/wpewebkit-2.54.4.tar.xz
+        sha256: 1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+
+  - name: michi
+    buildsystem: simple
+    build-options:
+      env:
+        CARGO_HOME: /run/build/michi/cargo-home
+        LIBCLANG_PATH: /usr/lib/sdk/llvm23/lib
+        # libclang doesn't find its own headers, such as stdbool.h, by itself.
+        BINDGEN_EXTRA_CLANG_ARGS: -isystem /usr/lib/sdk/llvm23/lib/clang/23/include
+    build-commands:
+      # Crates come from vendor/ (packaging/vendor.sh): the build has no network.
+      - mkdir -p cargo-home && printf '[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "vendor"\n' > cargo-home/config.toml
+      # The Rust that rust-toolchain.toml pins: the SDK's rust-stable extension
+      # lags behind what GPUI needs.
+      - rust-dist/install.sh --prefix="$PWD/rust" --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu --disable-ldconfig
+      - PATH="$PWD/rust/bin:$PATH" cargo build --profile dist --offline --locked
+      - install -Dm755 target/dist/michi "${FLATPAK_DEST}/bin/michi"
+      - install -Dm644 packaging/io.github.Letdown2491.michi.desktop "${FLATPAK_DEST}/share/applications/io.github.Letdown2491.michi.desktop"
+      - install -Dm644 packaging/io.github.Letdown2491.michi.metainfo.xml "${FLATPAK_DEST}/share/metainfo/io.github.Letdown2491.michi.metainfo.xml"
+      - install -Dm644 packaging/io.github.Letdown2491.michi.svg "${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.Letdown2491.michi.svg"
+      - install -Dm644 packaging/io.github.Letdown2491.michi-symbolic.svg "${FLATPAK_DEST}/share/icons/hicolor/symbolic/apps/io.github.Letdown2491.michi-symbolic.svg"
+      - install -Dm644 packaging/io.github.Letdown2491.michi.png "${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/io.github.Letdown2491.michi.png"
+      - install -Dm644 LICENSE "${FLATPAK_DEST}/share/licenses/io.github.Letdown2491.michi/LICENSE"
+      - install -Dm644 THIRD-PARTY-NOTICES.md "${FLATPAK_DEST}/share/licenses/io.github.Letdown2491.michi/THIRD-PARTY-NOTICES.md"
+      # WebKit is built without debug information, which also stops
+      # flatpak-builder from stripping it, so its symbol tables (about 43 MB)
+      # are dropped here. Move this to the wpewebkit module (strip: true) the
+      # next time WebKit has to be rebuilt anyway.
+      # Earlier modules' files can be replaced but not changed in place.
+      - for f in "${FLATPAK_DEST}"/lib/libWPEWebKit-2.0.so.*.*.* "${FLATPAK_DEST}"/lib/libwoff2*.so.*.*.* "${FLATPAK_DEST}"/libexec/wpe-webkit-2.0/*;
+        do strip --strip-unneeded -o "$f.stripped" "$f" && chmod --reference="$f" "$f.stripped" && mv -f "$f.stripped" "$f"; done
+      # The licences of the libraries built above that ship with Michi.
+      # They're copied here, not in those modules, so changing this doesn't
+      # rebuild WebKit.
+      - cd webkit-source && find Source -type f \( -name 'COPYING*' -o -name 'LICENSE*' -o -name 'NOTICE*' \)
+        -not -path '*/test*' -not -path 'Source/WebInspectorUI/*'
+        -exec install -Dm644 {} "${FLATPAK_DEST}/share/licenses/io.github.Letdown2491.michi/wpewebkit/{}" \;
+      - install -Dm644 woff2-source/LICENSE "${FLATPAK_DEST}/share/licenses/io.github.Letdown2491.michi/woff2/LICENSE"
+    sources:
+      - type: dir
+        path: ..
+        skip:
+          - .git
+          - .claude
+          - target
+          - research
+          - packaging/build
+          - .flatpak-builder
+      - type: archive
+        url: https://static.rust-lang.org/dist/rust-1.100.1-x86_64-unknown-linux-gnu.tar.xz
+        sha256: cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
+        dest: rust-dist
+      - type: archive
+        url: https://wpewebkit.org/releases/wpewebkit-2.54.4.tar.xz
+        sha256: 1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+        dest: webkit-source
+      - type: archive
+        url: https://github.com/google/woff2/archive/refs/tags/v1.0.3.tar.gz
+        sha256: d57762026a77a83f85f6fac7b73fbf431e3258305cdfd8497447bad5b36f36c3
+        dest: woff2-source

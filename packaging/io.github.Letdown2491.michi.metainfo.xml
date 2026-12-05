@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.Letdown2491.michi</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Michi</name>
+  <summary>A light web browser</summary>
+  <description>
+    <p>Michi is a web browser for Linux built on WPE WebKit, with a native interface drawn on the GPU. It aims to use as little memory, power and disk as it can: hidden tabs slow down, idle tabs are put away, and extension backgrounds sleep until they are needed.</p>
+    <p>It blocks ads and trackers out of the box and runs browser extensions.</p>
+  </description>
+  <categories>
+    <category>Network</category>
+    <category>WebBrowser</category>
+  </categories>
+  <url type="homepage">https://github.com/Letdown2491/michi</url>
+  <url type="bugtracker">https://github.com/Letdown2491/michi/issues</url>
+  <launchable type="desktop-id">io.github.Letdown2491.michi.desktop</launchable>
+  <provides>
+    <binary>michi</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-05">
+      <description>
+        <p>The first test build.</p>
+      </description>
+    </release>
+  </releases>
+</component>
