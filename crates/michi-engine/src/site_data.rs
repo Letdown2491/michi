@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, CString};
 
-use glib_sys::{gpointer, GFALSE};
+use glib_sys::{GFALSE, gpointer};
 use gobject_sys::GObject;
 use wpe_webkit_sys as wk;
 

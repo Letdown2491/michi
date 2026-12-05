@@ -10,10 +10,10 @@ use gobject_sys::{g_object_new, g_object_unref};
 use wpe_platform_sys as ffi;
 use wpe_webkit_sys as wk;
 
-use crate::platform::{view_state, Engine};
-use crate::content::{Content, SharedContent};
-use crate::profile::{connect, decide_policy, Profile};
 use crate::FrameSink;
+use crate::content::{Content, SharedContent};
+use crate::platform::{Engine, view_state};
+use crate::profile::{Profile, connect, decide_policy};
 
 const CONTENT_KEY: &std::ffi::CStr = c"michi-content";
 
@@ -28,13 +28,7 @@ pub struct Page {
 impl Page {
     /// Creates a page of `width` × `height` logical pixels in `profile`, whose
     /// frames go to `sink`.
-    pub fn new(
-        engine: &Engine,
-        profile: &Profile,
-        width: i32,
-        height: i32,
-        sink: Box<dyn FrameSink>,
-    ) -> Result<Self> {
+    pub fn new(engine: &Engine, profile: &Profile, width: i32, height: i32, sink: Box<dyn FrameSink>) -> Result<Self> {
         let manager = Content::new_manager(&profile.content);
         unsafe {
             let web_view = g_object_new(
@@ -84,7 +78,12 @@ impl Page {
                 anyhow::bail!("WebKit created no web view");
             }
             let shared = Box::into_raw(Box::new(content.clone()));
-            gobject_sys::g_object_set_data_full(web_view.cast(), CONTENT_KEY.as_ptr(), shared.cast(), Some(free_content));
+            gobject_sys::g_object_set_data_full(
+                web_view.cast(),
+                CONTENT_KEY.as_ptr(),
+                shared.cast(),
+                Some(free_content),
+            );
             if std::env::var_os("MICHI_CONSOLE").is_some() {
                 // For debugging pages and extensions: console messages go to stdout.
                 let settings = wk::webkit_web_view_get_settings(web_view);
@@ -231,14 +230,22 @@ unsafe fn script_result(value: *mut wpe_jsc_sys::JSCValue, error: *mut glib_sys:
     let done = unsafe { Box::from_raw(data as *mut Box<dyn FnOnce(Result<String>)>) };
     let result = unsafe {
         if value.is_null() {
-            let message = if error.is_null() { "the script failed".to_string() } else { std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned() };
+            let message = if error.is_null() {
+                "the script failed".to_string()
+            } else {
+                std::ffi::CStr::from_ptr((*error).message).to_string_lossy().into_owned()
+            };
             if !error.is_null() {
                 glib_sys::g_error_free(error);
             }
             Err(anyhow::anyhow!(message))
         } else {
             let json = wpe_jsc_sys::jsc_value_to_json(value, 0);
-            let text = if json.is_null() { "null".to_string() } else { std::ffi::CStr::from_ptr(json).to_string_lossy().into_owned() };
+            let text = if json.is_null() {
+                "null".to_string()
+            } else {
+                std::ffi::CStr::from_ptr(json).to_string_lossy().into_owned()
+            };
             glib_sys::g_free(json.cast());
             g_object_unref(value.cast());
             Ok(text)
@@ -247,13 +254,21 @@ unsafe fn script_result(value: *mut wpe_jsc_sys::JSCValue, error: *mut glib_sys:
     done(result);
 }
 
-unsafe extern "C" fn script_done(object: *mut gobject_sys::GObject, result: *mut gio_sys::GAsyncResult, data: gpointer) {
+unsafe extern "C" fn script_done(
+    object: *mut gobject_sys::GObject,
+    result: *mut gio_sys::GAsyncResult,
+    data: gpointer,
+) {
     let mut error = ptr::null_mut();
     let value = unsafe { wk::webkit_web_view_evaluate_javascript_finish(object.cast(), result, &mut error) };
     unsafe { script_result(value, error, data) };
 }
 
-unsafe extern "C" fn function_done(object: *mut gobject_sys::GObject, result: *mut gio_sys::GAsyncResult, data: gpointer) {
+unsafe extern "C" fn function_done(
+    object: *mut gobject_sys::GObject,
+    result: *mut gio_sys::GAsyncResult,
+    data: gpointer,
+) {
     let mut error = ptr::null_mut();
     let value = unsafe { wk::webkit_web_view_call_async_javascript_function_finish(object.cast(), result, &mut error) };
     unsafe { script_result(value, error, data) };
@@ -390,18 +405,7 @@ impl Page {
             ScrollDelta::Lines(dx, dy) => (dx, dy, false, ffi::WPE_INPUT_SOURCE_MOUSE),
         };
         self.send(unsafe {
-            ffi::wpe_event_scroll_new(
-                self.view,
-                source,
-                now_ms(),
-                modifiers.to_wpe(),
-                dx,
-                dy,
-                precise as i32,
-                0,
-                x,
-                y,
-            )
+            ffi::wpe_event_scroll_new(self.view, source, now_ms(), modifiers.to_wpe(), dx, dy, precise as i32, 0, x, y)
         });
     }
 
@@ -472,7 +476,13 @@ impl Page {
     /// Runs a script in the top frame, in `world` or the page's own, and
     /// calls `done` with its result as JSON. With `function`, the script is
     /// a function body, and a promise it returns is awaited.
-    pub fn evaluate(&self, script: &str, world: Option<&str>, function: bool, done: impl FnOnce(Result<String>) + 'static) {
+    pub fn evaluate(
+        &self,
+        script: &str,
+        world: Option<&str>,
+        function: bool,
+        done: impl FnOnce(Result<String>) + 'static,
+    ) {
         let script = CString::new(script.replace('\0', "")).unwrap_or_default();
         let world = world.map(|w| CString::new(w).unwrap_or_default());
         let world = world.as_ref().map_or(ptr::null(), |w| w.as_ptr());
@@ -481,11 +491,26 @@ impl Page {
         unsafe {
             if function {
                 wk::webkit_web_view_call_async_javascript_function(
-                    self.web_view, script.as_ptr(), -1, ptr::null_mut(), world, ptr::null(), ptr::null_mut(), Some(function_done), data,
+                    self.web_view,
+                    script.as_ptr(),
+                    -1,
+                    ptr::null_mut(),
+                    world,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    Some(function_done),
+                    data,
                 );
             } else {
                 wk::webkit_web_view_evaluate_javascript(
-                    self.web_view, script.as_ptr(), -1, world, ptr::null(), ptr::null_mut(), Some(script_done), data,
+                    self.web_view,
+                    script.as_ptr(),
+                    -1,
+                    world,
+                    ptr::null(),
+                    ptr::null_mut(),
+                    Some(script_done),
+                    data,
                 );
             }
         }
@@ -578,7 +603,8 @@ impl NewPage {
     pub fn create(&self, engine: &Engine, width: i32, height: i32, sink: Box<dyn FrameSink>) -> Result<Page> {
         anyhow::ensure!(self.created.get().is_null(), "this request already has its page");
         unsafe {
-            let shared = gobject_sys::g_object_get_data(self.parent.cast(), CONTENT_KEY.as_ptr()) as *const SharedContent;
+            let shared =
+                gobject_sys::g_object_get_data(self.parent.cast(), CONTENT_KEY.as_ptr()) as *const SharedContent;
             anyhow::ensure!(!shared.is_null(), "the opening page has no profile content");
             let content = (*shared).clone();
             let manager = Content::new_manager(&content);
@@ -643,7 +669,9 @@ unsafe extern "C" fn link_policy(
     }
     unsafe {
         let action = wk::webkit_navigation_policy_decision_get_navigation_action(decision.cast());
-        if action.is_null() || wk::webkit_navigation_action_get_navigation_type(action) != wk::WEBKIT_NAVIGATION_TYPE_LINK_CLICKED {
+        if action.is_null()
+            || wk::webkit_navigation_action_get_navigation_type(action) != wk::WEBKIT_NAVIGATION_TYPE_LINK_CLICKED
+        {
             return glib_sys::GFALSE;
         }
         let modifiers = wk::webkit_navigation_action_get_modifiers(action);

@@ -13,39 +13,38 @@
 mod appearance;
 mod clipboard;
 mod content;
+mod context_menu;
 mod crash;
 mod desktop;
-mod context_menu;
 mod downloads;
-mod frame;
-mod platform;
 mod favicon;
-mod find;
-mod https;
-mod privacy;
 mod filters;
+mod find;
+mod frame;
+mod https;
 mod page;
 mod permissions;
+mod platform;
+mod privacy;
 mod profile;
-mod site_data;
 pub mod rules;
+mod site_data;
 
-pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
-pub use page::{Button, Modifiers, NewPage, Page, ScrollDelta, Security};
-pub use platform::Engine;
 pub use appearance::webkit_version;
 pub use content::{PageScript, Reply, Served};
 pub use context_menu::{Edit, MenuTarget};
 pub use downloads::DownloadEvent;
 pub use favicon::Icon;
 pub use filters::{ContentFilter, FilterStore};
-pub use privacy::{ClearData, CookiePolicy, forget_site_data};
+pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
+pub use page::{Button, Modifiers, NewPage, Page, ScrollDelta, Security};
 pub use permissions::{Permission, PermissionRequest};
+pub use platform::Engine;
+pub use privacy::{ClearData, CookiePolicy, forget_site_data};
 pub use profile::Profile;
 pub use site_data::SiteData;
 
 pub(crate) use https::host as host_of;
-
 
 /// Wakes GLib's main context.
 ///

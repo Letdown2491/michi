@@ -31,11 +31,7 @@ impl FrameSink for LogSink {
                     dmabuf.planes.len(),
                     dmabuf.planes[0].stride,
                 ),
-                None => log::info!(
-                    "frame {n}: shared memory {}x{} (no GPU rendering)",
-                    frame.width(),
-                    frame.height()
-                ),
+                None => log::info!("frame {n}: shared memory {}x{} (no GPU rendering)", frame.width(), frame.height()),
             }
         }
         // A real sink acknowledges after the compositor shows the frame and

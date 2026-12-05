@@ -517,7 +517,9 @@ impl Browser {
             "frameReply" => {
                 ok(reply, Value::Null);
                 let data = arg(&args, 0);
-                if let Some(overlay) = self.ext.overlays.values().find(|o| o.page.content_id() == page && o.host == host) {
+                if let Some(overlay) =
+                    self.ext.overlays.values().find(|o| o.page.content_id() == page && o.host == host)
+                {
                     let event = json!({ "e": "frameMessage", "data": data, "origin": format!("{SCHEME}://{host}") });
                     let owner = overlay.owner.clone();
                     self.ext.host.deliver(&owner, event);
@@ -547,7 +549,13 @@ impl Browser {
     }
 
     /// A content script's call about a frame it put in its page.
-    fn overlay_call(&mut self, caller: &Caller, call: &str, details: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+    fn overlay_call(
+        &mut self,
+        caller: &Caller,
+        call: &str,
+        details: &Value,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
         let id = details["id"].as_str().ok_or("no frame")?.to_string();
         if let Some(overlay) = self.ext.overlays.get(&id)
             && overlay.owner != caller.id
@@ -708,7 +716,8 @@ impl Browser {
                 }
             };
             let overlay = &self.ext.overlays[&id];
-            let (x, y, w, h) = (overlay.rect.0 * zoom, overlay.rect.1 * zoom, overlay.rect.2 * zoom, overlay.rect.3 * zoom);
+            let (x, y, w, h) =
+                (overlay.rect.0 * zoom, overlay.rect.1 * zoom, overlay.rect.2 * zoom, overlay.rect.3 * zoom);
             let surface = self.ext.slots[slot].surface.clone();
             let bounds_cell = self.ext.slots[slot].bounds.clone();
             let area_canvas = canvas(
@@ -762,7 +771,11 @@ impl Browser {
         if welcomed {
             self.ext.host.fire(&caller.host, "runtime.onStartup", json!([]));
         } else {
-            self.ext.host.fire(&caller.host, "runtime.onInstalled", json!([{ "reason": "install", "temporary": false }]));
+            self.ext.host.fire(
+                &caller.host,
+                "runtime.onInstalled",
+                json!([{ "reason": "install", "temporary": false }]),
+            );
             let host = caller.host.clone();
             extensions::update(cx, |store| store.change(&host, |e| e.welcomed = true));
         }
@@ -779,7 +792,13 @@ impl Browser {
                 let frame = target["frameId"].as_i64();
                 self.ext.host.contexts_where(&caller.host, |c| c.page == page && frame.is_none_or(|f| c.frame == f))
             }
-            None => self.ext.host.contexts_where(&caller.host, |c| !c.content).into_iter().filter(|id| *id != caller.id).collect(),
+            None => self
+                .ext
+                .host
+                .contexts_where(&caller.host, |c| !c.content)
+                .into_iter()
+                .filter(|id| *id != caller.id)
+                .collect(),
         }
     }
 
@@ -811,7 +830,9 @@ impl Browser {
                 self.ext.host.send_message(targets, arg(args, 0), sender, reply);
             }
             "tabs.sendMessage" => {
-                let Some(tab) = args.first().and_then(Value::as_i64) else { return err(reply, "tabs.sendMessage needs a tab") };
+                let Some(tab) = args.first().and_then(Value::as_i64) else {
+                    return err(reply, "tabs.sendMessage needs a tab");
+                };
                 let mut target = json!({ "tabId": tab });
                 if let Some(frame) = args.get(2).and_then(|o| o["frameId"].as_i64()) {
                     target["frameId"] = json!(frame);
@@ -864,7 +885,8 @@ impl Browser {
                 }
             }
             "tabs.duplicate" => {
-                let url = args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)).map(|t| t.uri.clone());
+                let url =
+                    args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)).map(|t| t.uri.clone());
                 match url.and_then(|url| self.extension_open_tab(&url, true, &extension, window, cx)) {
                     Some(id) => {
                         let tab = self.tab(id).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
@@ -954,8 +976,13 @@ impl Browser {
             }
             "permissions.request" => {
                 let details = arg(args, 0);
-                let asked: Vec<String> =
-                    details["permissions"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                let asked: Vec<String> = details["permissions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
                 if asked.iter().any(|p| p == "nativeMessaging") {
                     return ok(reply, json!(false));
                 }
@@ -1017,7 +1044,10 @@ impl Browser {
                 }
                 if call == "webNavigation.getFrame" {
                     let wanted = details["frameId"].as_i64().unwrap_or(0);
-                    ok(reply, frames.into_iter().find(|f| f["frameId"].as_i64() == Some(wanted)).unwrap_or(Value::Null));
+                    ok(
+                        reply,
+                        frames.into_iter().find(|f| f["frameId"].as_i64() == Some(wanted)).unwrap_or(Value::Null),
+                    );
                 } else {
                     frames.sort_by_key(|f| f["frameId"].as_i64());
                     ok(reply, Value::Array(frames));
@@ -1134,7 +1164,9 @@ impl Browser {
 
     fn tab_matches(&self, tab: &Tab, query: &Value) -> bool {
         let active = tab.id == self.active;
-        if query["active"].as_bool().is_some_and(|a| a != active) || query["highlighted"].as_bool().is_some_and(|a| a != active) {
+        if query["active"].as_bool().is_some_and(|a| a != active)
+            || query["highlighted"].as_bool().is_some_and(|a| a != active)
+        {
             return false;
         }
         if query["pinned"].as_bool().is_some_and(|p| p != tab.pinned.is_some()) {
@@ -1180,17 +1212,23 @@ impl Browser {
     fn execute_script(&mut self, extension: &Extension, details: &Value, reply: Reply) {
         let Some(page) = self.script_target(details) else { return err(reply, "No tab with that id") };
         let target = &details["target"];
-        let frames: Option<Vec<i64>> = target["frameIds"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect());
+        let frames: Option<Vec<i64>> =
+            target["frameIds"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect());
         let all_frames = target["allFrames"].as_bool() == Some(true);
         let top = frames.as_ref().is_none_or(|ids| ids.contains(&0));
         // Frames below the top are reached through their content scripts.
         let below: Vec<String> = self.ext.host.contexts_where(extension.host(), |c| {
-            c.content && c.page == page.content_id() && c.frame != 0
+            c.content
+                && c.page == page.content_id()
+                && c.frame != 0
                 && (all_frames || frames.as_ref().is_some_and(|ids| ids.contains(&c.frame)))
         });
         if !below.is_empty() {
             let code = match details["func"].as_str() {
-                Some(func) => format!("({func}).apply(null, {});", Value::Array(details["args"].as_array().cloned().unwrap_or_default())),
+                Some(func) => format!(
+                    "({func}).apply(null, {});",
+                    Value::Array(details["args"].as_array().cloned().unwrap_or_default())
+                ),
                 None => details["files"]
                     .as_array()
                     .into_iter()
@@ -1208,7 +1246,8 @@ impl Browser {
             }
         }
         if !top {
-            let results: Vec<Value> = frames.unwrap_or_default().iter().map(|f| json!({ "frameId": f, "result": null })).collect();
+            let results: Vec<Value> =
+                frames.unwrap_or_default().iter().map(|f| json!({ "frameId": f, "result": null })).collect();
             return ok(reply, Value::Array(results));
         }
         let world = (details["world"].as_str() != Some("MAIN")).then(|| extensions::host_world(extension.host()));
@@ -1231,7 +1270,8 @@ impl Browser {
                 (source, false)
             }
         };
-        let script = if world.is_none() && !function { format!("{}{script}", extensions::MAIN_WORLD_SUPPORT) } else { script };
+        let script =
+            if world.is_none() && !function { format!("{}{script}", extensions::MAIN_WORLD_SUPPORT) } else { script };
         page.evaluate(&script, world.as_deref(), function, move |result| match result {
             Ok(json) => {
                 let result: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
@@ -1428,7 +1468,12 @@ impl Browser {
     }
 
     /// Runs an extension's keyboard shortcut. Returns whether one matched.
-    pub(super) fn extension_shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn extension_shortcut(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let keystroke = &event.keystroke;
         let mut matched: Option<(String, String)> = None;
         'outer: for (host, running) in &self.ext.host.running {
@@ -1473,7 +1518,8 @@ impl Browser {
                 let badge = running.action.value("badge", tab).and_then(Value::as_str).unwrap_or("").to_string();
                 let color = running.action.value("badgeColor", tab).and_then(color_of).unwrap_or(0xc8431f);
                 let open = self.ext.popup.as_ref().is_some_and(|p| &p.host == host);
-                let waiting = site.as_ref().is_some_and(|s| wants_sites(extension) && !extension.installed.allowed_on(s));
+                let waiting =
+                    site.as_ref().is_some_and(|s| wants_sites(extension) && !extension.installed.allowed_on(s));
                 let buttons = self.ext.buttons.clone();
                 let bounds_host = host.clone();
                 let click_host = host.clone();
@@ -1489,17 +1535,24 @@ impl Browser {
                     .when(open, |b| b.bg(rgb(SELECTED)))
                     .hover(|s| s.bg(rgb(RAISED)))
                     .child(
-                        canvas(move |bounds, _, _| {
-                            buttons.borrow_mut().insert(bounds_host.clone(), bounds);
-                        }, |_, _, _, _| {})
+                        canvas(
+                            move |bounds, _, _| {
+                                buttons.borrow_mut().insert(bounds_host.clone(), bounds);
+                            },
+                            |_, _, _, _| {},
+                        )
                         .absolute()
                         .top_0()
                         .left_0()
                         .size_full(),
                     )
                     .child(match icon {
-                        Some(icon) => gpui::img(icon).size(px(18.)).when(waiting, |i| i.opacity(0.55)).into_any_element(),
-                        None => svg().path("icons/puzzle.svg").size(px(16.)).text_color(rgb(0xc9c4b8)).into_any_element(),
+                        Some(icon) => {
+                            gpui::img(icon).size(px(18.)).when(waiting, |i| i.opacity(0.55)).into_any_element()
+                        }
+                        None => {
+                            svg().path("icons/puzzle.svg").size(px(16.)).text_color(rgb(0xc9c4b8)).into_any_element()
+                        }
                     })
                     .when(!badge.is_empty(), |b| {
                         b.child(
@@ -1679,7 +1732,9 @@ fn popup_button(id: &'static str, label: &str, primary: bool) -> gpui::Stateful<
         .rounded(px(6.))
         .text_size(px(13.))
         .when(primary, |b| b.bg(rgb(TEXT)).text_color(rgb(0x121211)).hover(|s| s.bg(rgb(TEXT_STRONG))))
-        .when(!primary, |b| b.border_1().border_color(rgb(0x3a3936)).text_color(rgb(TEXT_STRONG)).hover(|s| s.bg(rgb(RAISED))))
+        .when(!primary, |b| {
+            b.border_1().border_color(rgb(0x3a3936)).text_color(rgb(TEXT_STRONG)).hover(|s| s.bg(rgb(RAISED)))
+        })
         .child(label.to_string())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
@@ -1727,7 +1782,8 @@ fn icon_from(extension: &Extension, details: &Value) -> Option<std::sync::Arc<gp
     let pick = |value: &Value| -> Option<Value> {
         match value {
             Value::Object(sizes) if !sizes.contains_key("rgba") => {
-                let mut sizes: Vec<(u32, &Value)> = sizes.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
+                let mut sizes: Vec<(u32, &Value)> =
+                    sizes.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
                 sizes.sort_by_key(|(s, _)| *s);
                 sizes.iter().find(|(s, _)| *s >= 32).or(sizes.last()).map(|(_, v)| (*v).clone())
             }

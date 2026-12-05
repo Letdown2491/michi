@@ -12,12 +12,10 @@ use std::time::Instant;
 use anyhow::{Context, Result};
 use michi_engine::Frame;
 use wayland_backend::client::{Backend, ObjectId};
-use wayland_client::globals::{registry_queue_init, GlobalListContents};
+use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_registry, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
-use wayland_protocols::wp::linux_dmabuf::zv1::client::{
-    zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1,
-};
+use wayland_protocols::wp::linux_dmabuf::zv1::client::{zwp_linux_buffer_params_v1, zwp_linux_dmabuf_v1};
 
 pub struct Presenter {
     queue: EventQueue<State>,
@@ -53,8 +51,7 @@ impl Presenter {
     pub unsafe fn new(display: *mut std::ffi::c_void) -> Result<Self> {
         let backend = unsafe { Backend::from_foreign_display(display.cast()) };
         let conn = Connection::from_backend(backend);
-        let (globals, queue) =
-            registry_queue_init::<State>(&conn).context("couldn't read Wayland globals")?;
+        let (globals, queue) = registry_queue_init::<State>(&conn).context("couldn't read Wayland globals")?;
         let qh = queue.handle();
         let dmabuf = globals
             .bind::<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(&qh, 3..=4, ())

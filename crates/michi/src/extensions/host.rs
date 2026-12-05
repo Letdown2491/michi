@@ -14,7 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui::RenderImage;
 use michi_engine::{Page, Reply};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
 use super::Extension;
 
@@ -76,10 +76,8 @@ pub struct Running {
 impl Running {
     pub fn new(extension: Rc<Extension>, channel: String, data_dir: PathBuf) -> Self {
         let storage_path = data_dir.join("storage.json");
-        let storage: BTreeMap<String, Map<String, Value>> = std::fs::read(&storage_path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
+        let storage: BTreeMap<String, Map<String, Value>> =
+            std::fs::read(&storage_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
         Self {
             extension,
             token: super::random_token(),
@@ -98,7 +96,8 @@ impl Running {
     }
 
     fn save_storage(&self) {
-        let lasting: BTreeMap<&String, &Map<String, Value>> = self.storage.iter().filter(|(k, _)| *k != "session").collect();
+        let lasting: BTreeMap<&String, &Map<String, Value>> =
+            self.storage.iter().filter(|(k, _)| *k != "session").collect();
         let Some(dir) = self.storage_path.parent() else { return };
         let temporary = self.storage_path.with_extension("json.new");
         let written = std::fs::create_dir_all(dir)
@@ -181,7 +180,8 @@ impl Host {
             Some(old) => (old.poll, old.queue),
             None => (None, Vec::new()),
         };
-        self.contexts.insert(id.to_string(), Context { host: host.to_string(), page, frame, url, content, top, poll, queue });
+        self.contexts
+            .insert(id.to_string(), Context { host: host.to_string(), page, frame, url, content, top, poll, queue });
         frame
     }
 
@@ -269,7 +269,8 @@ impl Host {
         }
         self.next_message += 1;
         let id = self.next_message;
-        self.pending.insert(id, Pending { reply: Some(reply), waiting: targets.iter().cloned().collect(), listeners: 0 });
+        self.pending
+            .insert(id, Pending { reply: Some(reply), waiting: targets.iter().cloned().collect(), listeners: 0 });
         let event = json!({ "e": "message", "id": id, "msg": message, "sender": sender });
         for target in targets {
             self.deliver(&target, event.clone());
@@ -332,8 +333,7 @@ impl Host {
 
     pub fn port_post(&mut self, from: &str, port: &str, message: Value) {
         let Some(open) = self.ports.get(port) else { return };
-        let targets: Vec<String> =
-            if open.opener == from { open.peers.clone() } else { vec![open.opener.clone()] };
+        let targets: Vec<String> = if open.opener == from { open.peers.clone() } else { vec![open.opener.clone()] };
         let event = json!({ "e": "port", "port": port, "msg": message });
         for target in targets {
             self.deliver(&target, event.clone());

@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use glib_sys::{gpointer, GFALSE, GTRUE};
+use glib_sys::{GFALSE, GTRUE, gpointer};
 use gobject_sys::GObject;
 use wpe_webkit_sys as wk;
 
@@ -142,7 +142,16 @@ unsafe extern "C" fn cleared(source: *mut GObject, result: *mut gio_sys::GAsyncR
 /// `data_dir` and `cache_dir`. Call before the profile opens. Michi's own
 /// files, such as settings and tabs, stay.
 pub fn forget_site_data(data_dir: &Path, cache_dir: &Path) {
-    for name in ["cookies.sqlite", "cookies.sqlite-wal", "cookies.sqlite-shm", "itp", "mediakeys", "serviceworkers", "storage", "deviceidhashsalts"] {
+    for name in [
+        "cookies.sqlite",
+        "cookies.sqlite-wal",
+        "cookies.sqlite-shm",
+        "itp",
+        "mediakeys",
+        "serviceworkers",
+        "storage",
+        "deviceidhashsalts",
+    ] {
         remove(&data_dir.join(name));
     }
     if let Ok(entries) = std::fs::read_dir(cache_dir) {

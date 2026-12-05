@@ -10,13 +10,13 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 use std::rc::Rc;
 
-use glib_sys::{gboolean, gpointer, GTRUE};
+use glib_sys::{GTRUE, gboolean, gpointer};
 use gobject_sys::g_object_unref;
 use wpe_jsc_sys as jsc;
 use wpe_webkit_sys as wk;
 
 use crate::platform::Engine;
-use crate::profile::{connect, Profile};
+use crate::profile::{Profile, connect};
 
 /// A script for every page, from an extension or from Michi.
 #[derive(Clone, Debug)]
@@ -144,9 +144,16 @@ impl Content {
                 name.as_ptr(),
                 world.as_ref().map_or(ptr::null(), |w| w.as_ptr()),
             );
-            let signal = CString::new(format!("script-message-with-reply-received::{}", name.to_string_lossy())).unwrap();
+            let signal =
+                CString::new(format!("script-message-with-reply-received::{}", name.to_string_lossy())).unwrap();
             let data = Box::new(ChannelData { content: Rc::downgrade(content), index });
-            connect(manager.cast(), &signal, message_received as *const (), Box::into_raw(data).cast(), Some(free_channel));
+            connect(
+                manager.cast(),
+                &signal,
+                message_received as *const (),
+                Box::into_raw(data).cast(),
+                Some(free_channel),
+            );
         }
     }
 
@@ -224,10 +231,20 @@ impl Drop for Content {
 /// Makes a WebKit user script.
 pub(crate) fn user_script(script: &PageScript) -> *mut wk::WebKitUserScript {
     let source = CString::new(script.source.replace('\0', "")).unwrap_or_default();
-    let frames = if script.all_frames { wk::WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES } else { wk::WEBKIT_USER_CONTENT_INJECT_TOP_FRAME };
-    let time = if script.at_start { wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START } else { wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END };
+    let frames = if script.all_frames {
+        wk::WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES
+    } else {
+        wk::WEBKIT_USER_CONTENT_INJECT_TOP_FRAME
+    };
+    let time = if script.at_start {
+        wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START
+    } else {
+        wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END
+    };
     let world = script.world.as_ref().map(|w| CString::new(w.as_str()).unwrap_or_default());
-    let list = |patterns: &[String]| -> Vec<CString> { patterns.iter().filter_map(|p| CString::new(p.as_str()).ok()).collect() };
+    let list = |patterns: &[String]| -> Vec<CString> {
+        patterns.iter().filter_map(|p| CString::new(p.as_str()).ok()).collect()
+    };
     let (allow, block) = (list(&script.allow), list(&script.block));
     let pointers = |list: &[CString]| -> Vec<*const std::ffi::c_char> {
         if list.is_empty() {
@@ -240,8 +257,17 @@ pub(crate) fn user_script(script: &PageScript) -> *mut wk::WebKitUserScript {
     let or_null = |v: &Vec<*const std::ffi::c_char>| if v.is_empty() { ptr::null() } else { v.as_ptr() };
     unsafe {
         match &world {
-            Some(world) => wk::webkit_user_script_new_for_world(source.as_ptr(), frames, time, world.as_ptr(), or_null(&allow_ptrs), or_null(&block_ptrs)),
-            None => wk::webkit_user_script_new(source.as_ptr(), frames, time, or_null(&allow_ptrs), or_null(&block_ptrs)),
+            Some(world) => wk::webkit_user_script_new_for_world(
+                source.as_ptr(),
+                frames,
+                time,
+                world.as_ptr(),
+                or_null(&allow_ptrs),
+                or_null(&block_ptrs),
+            ),
+            None => {
+                wk::webkit_user_script_new(source.as_ptr(), frames, time, or_null(&allow_ptrs), or_null(&block_ptrs))
+            }
         }
     }
 }
@@ -267,7 +293,10 @@ impl Profile {
     pub fn set_channels(&self, channels: &[(String, Option<String>)]) {
         let start = self.content.borrow().channels.len();
         for (name, world) in channels.iter().skip(start) {
-            let channel = (CString::new(name.as_str()).unwrap_or_default(), world.as_ref().map(|w| CString::new(w.as_str()).unwrap_or_default()));
+            let channel = (
+                CString::new(name.as_str()).unwrap_or_default(),
+                world.as_ref().map(|w| CString::new(w.as_str()).unwrap_or_default()),
+            );
             self.content.borrow_mut().channels.push(channel);
         }
         let end = self.content.borrow().channels.len();
@@ -296,7 +325,13 @@ impl Engine {
         let handler: Box<SchemeHandler> = Box::new(Box::new(handler));
         unsafe {
             let context = wk::webkit_web_context_get_default();
-            wk::webkit_web_context_register_uri_scheme(context, name.as_ptr(), Some(scheme_request), Box::into_raw(handler).cast(), Some(free_scheme));
+            wk::webkit_web_context_register_uri_scheme(
+                context,
+                name.as_ptr(),
+                Some(scheme_request),
+                Box::into_raw(handler).cast(),
+                Some(free_scheme),
+            );
             let security = wk::webkit_web_context_get_security_manager(context);
             wk::webkit_security_manager_register_uri_scheme_as_secure(security, name.as_ptr());
             wk::webkit_security_manager_register_uri_scheme_as_cors_enabled(security, name.as_ptr());
@@ -311,7 +346,9 @@ unsafe extern "C" fn free_scheme(data: gpointer) {
 unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, data: gpointer) {
     let handler = unsafe { &*(data as *const SchemeHandler) };
     unsafe {
-        let text = |s: *const std::ffi::c_char| if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() };
+        let text = |s: *const std::ffi::c_char| {
+            if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() }
+        };
         let uri = text(wk::webkit_uri_scheme_request_get_uri(request));
         let view = wk::webkit_uri_scheme_request_get_web_view(request);
         let from = if view.is_null() { String::new() } else { text(wk::webkit_web_view_get_uri(view)) };
@@ -327,7 +364,11 @@ unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, da
                 let headers = soup3_sys::soup_message_headers_new(soup3_sys::SOUP_MESSAGE_HEADERS_RESPONSE);
                 soup3_sys::soup_message_headers_append(headers, c"Content-Type".as_ptr(), mime.as_ptr());
                 if served.shared {
-                    soup3_sys::soup_message_headers_append(headers, c"Access-Control-Allow-Origin".as_ptr(), c"*".as_ptr());
+                    soup3_sys::soup_message_headers_append(
+                        headers,
+                        c"Access-Control-Allow-Origin".as_ptr(),
+                        c"*".as_ptr(),
+                    );
                 }
                 wk::webkit_uri_scheme_response_set_http_headers(response, headers);
                 wk::webkit_uri_scheme_request_finish_with_response(request, response);
@@ -346,4 +387,3 @@ unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, da
         }
     }
 }
-

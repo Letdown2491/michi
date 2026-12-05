@@ -6,12 +6,12 @@ use std::path::Path;
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
-use glib_sys::{gboolean, gpointer, GFALSE, GTRUE};
-use gobject_sys::{g_object_unref, g_signal_connect_data, GClosure, GObject};
+use glib_sys::{GFALSE, GTRUE, gboolean, gpointer};
+use gobject_sys::{GClosure, GObject, g_object_unref, g_signal_connect_data};
 use wpe_webkit_sys as wk;
 
-use crate::downloads::Downloads;
 use crate::content::SharedContent;
+use crate::downloads::Downloads;
 use crate::filters::ContentFilter;
 use crate::https::HttpsOnly;
 
@@ -69,7 +69,8 @@ impl Profile {
             wk::webkit_website_data_manager_set_favicons_enabled(manager, GTRUE);
         }
         let downloads = Downloads::new(session, downloads_dir.to_path_buf());
-        let profile = Self { session, content: Rc::default(), downloads, https: Rc::default(), gpc: Default::default() };
+        let profile =
+            Self { session, content: Rc::default(), downloads, https: Rc::default(), gpc: Default::default() };
         profile.share_https();
         profile
     }
@@ -86,10 +87,7 @@ impl Profile {
         unsafe {
             wk::webkit_network_session_set_itp_enabled(self.session, GTRUE);
             let cookie_manager = wk::webkit_network_session_get_cookie_manager(self.session);
-            wk::webkit_cookie_manager_set_accept_policy(
-                cookie_manager,
-                wk::WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY,
-            );
+            wk::webkit_cookie_manager_set_accept_policy(cookie_manager, wk::WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY);
         }
     }
 }

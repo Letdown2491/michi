@@ -45,6 +45,11 @@ impl Engine {
 /// The version of WebKit Michi is running on.
 pub fn webkit_version() -> String {
     unsafe {
-        format!("{}.{}.{}", wk::webkit_get_major_version(), wk::webkit_get_minor_version(), wk::webkit_get_micro_version())
+        format!(
+            "{}.{}.{}",
+            wk::webkit_get_major_version(),
+            wk::webkit_get_minor_version(),
+            wk::webkit_get_micro_version()
+        )
     }
 }

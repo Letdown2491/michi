@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use futures::future::{Either, select};
 use glib_sys::{
-    GPollFD, g_main_context_acquire, g_main_context_check, g_main_context_default,
-    g_main_context_dispatch, g_main_context_prepare, g_main_context_query,
+    GPollFD, g_main_context_acquire, g_main_context_check, g_main_context_default, g_main_context_dispatch,
+    g_main_context_prepare, g_main_context_query,
 };
 use gpui::AsyncApp;
 
@@ -49,11 +49,8 @@ pub async fn run(
         .name("glib-poll".into())
         .spawn(move || {
             for request in request_rx {
-                let mut fds: Vec<libc::pollfd> = request
-                    .fds
-                    .iter()
-                    .map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 })
-                    .collect();
+                let mut fds: Vec<libc::pollfd> =
+                    request.fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
                 unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, request.timeout_ms) };
                 if result_tx.send_blocking(fds.iter().map(|fd| fd.revents).collect()).is_err() {
                     break;
@@ -69,9 +66,8 @@ pub async fn run(
         let mut timeout_ms: c_int = -1;
         loop {
             let capacity = fds.len() as c_int;
-            let needed = unsafe {
-                g_main_context_query(context, priority, &mut timeout_ms, fds.as_mut_ptr(), capacity)
-            };
+            let needed =
+                unsafe { g_main_context_query(context, priority, &mut timeout_ms, fds.as_mut_ptr(), capacity) };
             if needed <= capacity {
                 fds.truncate(needed as usize);
                 break;
@@ -79,10 +75,7 @@ pub async fn run(
             fds.resize(needed as usize, GPollFD { fd: -1, events: 0, revents: 0 });
         }
 
-        let request = PollRequest {
-            fds: fds.iter().map(|fd| (fd.fd, fd.events as i16)).collect(),
-            timeout_ms,
-        };
+        let request = PollRequest { fds: fds.iter().map(|fd| (fd.fd, fd.events as i16)).collect(), timeout_ms };
         if request_tx.send(request).is_err() {
             return;
         }

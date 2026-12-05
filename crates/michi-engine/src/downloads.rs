@@ -16,11 +16,24 @@ use crate::profile::{Profile, connect, path_cstring};
 #[derive(Clone, Debug, PartialEq)]
 pub enum DownloadEvent {
     /// A download began, saving to `path`.
-    Started { id: u64, path: PathBuf },
+    Started {
+        id: u64,
+        path: PathBuf,
+    },
     /// How far it has got: `fraction` from 0 to 1, and `received` bytes.
-    Progress { id: u64, fraction: f64, received: u64 },
-    Finished { id: u64 },
-    Failed { id: u64, cancelled: bool, message: String },
+    Progress {
+        id: u64,
+        fraction: f64,
+        received: u64,
+    },
+    Finished {
+        id: u64,
+    },
+    Failed {
+        id: u64,
+        cancelled: bool,
+        message: String,
+    },
 }
 
 pub(crate) struct Downloads {
@@ -42,8 +55,12 @@ struct Tracked {
 
 impl Downloads {
     pub(crate) fn new(session: *mut wk::WebKitNetworkSession, dir: PathBuf) -> Rc<Self> {
-        let downloads =
-            Rc::new(Self { dir: RefCell::new(dir), next_id: Cell::new(1), listener: RefCell::default(), running: RefCell::default() });
+        let downloads = Rc::new(Self {
+            dir: RefCell::new(dir),
+            next_id: Cell::new(1),
+            listener: RefCell::default(),
+            running: RefCell::default(),
+        });
         unsafe {
             connect(
                 session.cast(),
@@ -95,7 +112,11 @@ unsafe extern "C" fn free_tracked(data: gpointer, _: *mut GClosure) {
     drop(unsafe { Rc::from_raw(data as *const Tracked) });
 }
 
-unsafe extern "C" fn download_started(_: *mut wk::WebKitNetworkSession, download: *mut wk::WebKitDownload, data: gpointer) {
+unsafe extern "C" fn download_started(
+    _: *mut wk::WebKitNetworkSession,
+    download: *mut wk::WebKitDownload,
+    data: gpointer,
+) {
     let downloads = unsafe { &*(data as *const Downloads) };
     // Rebuild the Rc without taking the signal's own reference.
     let downloads = unsafe {
@@ -126,8 +147,11 @@ unsafe extern "C" fn decide_destination(
     data: gpointer,
 ) -> gboolean {
     let tracked = unsafe { &*(data as *const Tracked) };
-    let suggested =
-        if suggested.is_null() { String::new() } else { unsafe { CStr::from_ptr(suggested) }.to_string_lossy().into_owned() };
+    let suggested = if suggested.is_null() {
+        String::new()
+    } else {
+        unsafe { CStr::from_ptr(suggested) }.to_string_lossy().into_owned()
+    };
     let path = free_destination(&tracked.downloads.dir.borrow(), &suggested);
     log::info!("downloading to {}", path.display());
     if let Ok(c_path) = path_cstring(&path) {
@@ -154,7 +178,10 @@ unsafe extern "C" fn failed(_: *mut wk::WebKitDownload, error: *mut GError, data
         (false, "unknown error".to_string())
     } else {
         unsafe {
-            ((*error).code == wk::WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER as i32, CStr::from_ptr((*error).message).to_string_lossy().into_owned())
+            (
+                (*error).code == wk::WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER as i32,
+                CStr::from_ptr((*error).message).to_string_lossy().into_owned(),
+            )
         }
     };
     if !cancelled {

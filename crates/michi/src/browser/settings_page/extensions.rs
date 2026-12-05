@@ -16,9 +16,8 @@ pub(in crate::browser) struct ExtensionsState {
 impl ExtensionsState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<SettingsPage>) -> Self {
         cx.observe_global::<ExtensionStore>(|_, cx| cx.notify()).detach();
-        let address = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("https://addons.mozilla.org/firefox/addon/proton-pass/")
-        });
+        let address = cx
+            .new(|cx| InputState::new(window, cx).placeholder("https://addons.mozilla.org/firefox/addon/proton-pass/"));
         cx.subscribe(&address, |page: &mut SettingsPage, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => page.install_extension(cx),
             InputEvent::Change => {
@@ -100,9 +99,7 @@ impl SettingsPage {
                     .child(install),
             )
             .when_some(state.outcome.clone(), |field, (failed, text)| {
-                field.child(
-                    div().text_size(px(13.)).text_color(rgb(if failed { 0xe5a59a } else { SOFT })).child(text),
-                )
+                field.child(div().text_size(px(13.)).text_color(rgb(if failed { 0xe5a59a } else { SOFT })).child(text))
             })
             .into_any_element();
         let mut blocks = vec![group("", vec![item("add install extensions add-ons firefox", field)])];
@@ -116,20 +113,23 @@ impl SettingsPage {
         for installed in list {
             let host = installed.host.clone();
             let removing = state.removing.as_deref() == Some(host.as_str());
-            let remove = button(SharedString::from(format!("remove-{host}")), if removing { "Click again to remove" } else { "Remove" })
-                .on_click(cx.listener({
-                    let host = host.clone();
-                    move |page, _, _, cx| {
-                        if page.extensions.removing.as_deref() == Some(host.as_str()) {
-                            page.extensions.removing = None;
-                            extensions::update(cx, |store| store.remove(&host));
-                        } else {
-                            page.extensions.removing = Some(host.clone());
-                        }
-                        cx.notify();
+            let remove = button(
+                SharedString::from(format!("remove-{host}")),
+                if removing { "Click again to remove" } else { "Remove" },
+            )
+            .on_click(cx.listener({
+                let host = host.clone();
+                move |page, _, _, cx| {
+                    if page.extensions.removing.as_deref() == Some(host.as_str()) {
+                        page.extensions.removing = None;
+                        extensions::update(cx, |store| store.remove(&host));
+                    } else {
+                        page.extensions.removing = Some(host.clone());
                     }
-                }))
-                .into_any_element();
+                    cx.notify();
+                }
+            }))
+            .into_any_element();
             let about = format!("Version {}", installed.version);
             let mut items = vec![row(&installed.name, Some(&about), remove).keywords("extension remove version")];
             let all = installed.all_sites;

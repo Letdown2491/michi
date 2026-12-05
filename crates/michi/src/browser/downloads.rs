@@ -86,8 +86,11 @@ impl Downloads {
 
     /// How far the running downloads have got together, if any are running.
     fn progress(&self) -> Option<f64> {
-        let running: Vec<f64> =
-            self.items.iter().filter_map(|item| if let State::Running(f) = item.state { Some(f) } else { None }).collect();
+        let running: Vec<f64> = self
+            .items
+            .iter()
+            .filter_map(|item| if let State::Running(f) = item.state { Some(f) } else { None })
+            .collect();
         (!running.is_empty()).then(|| running.iter().sum::<f64>() / running.len() as f64)
     }
 }
@@ -144,9 +147,7 @@ impl Browser {
                         ),
                 )
                 // The list hangs from the button's bottom right corner.
-                .when_some(list, |wrap, list| {
-                    wrap.child(div().absolute().top(px(36.)).right_0().child(list))
-                })
+                .when_some(list, |wrap, list| wrap.child(div().absolute().top(px(36.)).right_0().child(list)))
                 .into_any_element(),
         )
     }
@@ -208,7 +209,10 @@ impl Browser {
             rows = rows.child(self.render_download(item, cx));
         }
         list = list.child(rows);
-        Some(deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(list)).into_any_element())
+        Some(
+            deferred(anchored().anchor(Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(list))
+                .into_any_element(),
+        )
     }
 
     fn render_download(&self, item: &Item, cx: &mut Context<Self>) -> impl IntoElement {
@@ -277,19 +281,12 @@ impl Browser {
             .when(!done, |row| row.opacity(if item.state == State::Cancelled { 0.6 } else { 1. }))
             .child(preview)
             .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(div().truncate().child(name))
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(if item.state == State::Failed { 0xe0a24a } else { STATUS }))
-                            .child(status),
-                    ),
+                div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(div().truncate().child(name)).child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(if item.state == State::Failed { 0xe0a24a } else { STATUS }))
+                        .child(status),
+                ),
             )
             .children(end)
     }

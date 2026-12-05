@@ -112,7 +112,12 @@ impl Browser {
             .flex()
             .items_center()
             .gap(px(2.))
-            .child(div().pl(px(6.)).flex_shrink_0().child(svg().path("icons/search.svg").size(px(13.)).text_color(rgb(MUTED))))
+            .child(
+                div()
+                    .pl(px(6.))
+                    .flex_shrink_0()
+                    .child(svg().path("icons/search.svg").size(px(13.)).text_color(rgb(MUTED))),
+            )
             .child(div().flex_1().min_w_0().child(Input::new(&self.find_input).appearance(false)))
             .child(
                 div()
@@ -122,7 +127,9 @@ impl Browser {
                     .text_color(rgb(if self.find.matches == Some(0) && has_text { 0xe0a24a } else { MUTED }))
                     .child(status),
             )
-            .child(small("find-previous", "icons/chevron-up.svg").on_click(cx.listener(|b, _, _, _| b.step_match(false))))
+            .child(
+                small("find-previous", "icons/chevron-up.svg").on_click(cx.listener(|b, _, _, _| b.step_match(false))),
+            )
             .child(small("find-next", "icons/chevron-down.svg").on_click(cx.listener(|b, _, _, _| b.step_match(true))))
             .child(
                 small("find-close", "icons/close.svg")

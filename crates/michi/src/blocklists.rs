@@ -95,7 +95,11 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
                     if let Err(error) = std::fs::write(&stamp_path, format!("{}\n", update.stamp)) {
                         log::warn!("couldn't record the ad blocking release: {error}");
                     }
-                    log::info!("blocking ads with uBlock Origin Lite {} (compiled in {:.1?})", update.stamp, started.elapsed());
+                    log::info!(
+                        "blocking ads with uBlock Origin Lite {} (compiled in {:.1?})",
+                        update.stamp,
+                        started.elapsed()
+                    );
                 }
                 Err(error) => log::warn!("couldn't compile the ad blocking lists: {error:#}"),
             });
@@ -141,11 +145,8 @@ fn touch(path: &Path) {
 /// Finds uBOL's latest release and, unless it's `current`, downloads and
 /// converts its lists. Runs on a background thread.
 fn fetch(current: Option<&str>, lists: &[&str]) -> Result<Option<Update>> {
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(120)))
-        .user_agent("Michi")
-        .build()
-        .into();
+    let agent: ureq::Agent =
+        ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).user_agent("Michi").build().into();
     let get = |url: &str| -> Result<String> {
         agent
             .get(url)

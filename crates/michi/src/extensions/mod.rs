@@ -19,8 +19,8 @@ use michi_engine::Served;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub use install::{download, Downloaded};
-pub use scripts::{page_scripts, world as host_world, MAIN_WORLD_SUPPORT};
+pub use install::{Downloaded, download};
+pub use scripts::{MAIN_WORLD_SUPPORT, page_scripts, world as host_world};
 
 pub const SCHEME: &str = "michi-extension";
 
@@ -214,7 +214,10 @@ impl Extension {
             sizes.sort();
             sizes.iter().find(|(s, _)| *s >= size).or(sizes.last()).map(|(_, p)| p.to_string())
         };
-        self.action().and_then(|a| a.get("default_icon")).and_then(pick).or_else(|| self.manifest.get("icons").and_then(pick))
+        self.action()
+            .and_then(|a| a.get("default_icon"))
+            .and_then(pick)
+            .or_else(|| self.manifest.get("icons").and_then(pick))
     }
 
     /// Reads one of the extension's images.
@@ -302,14 +305,25 @@ impl Extension {
     fn background_page(&self) -> String {
         let background = &self.manifest["background"];
         let module = background["type"].as_str() == Some("module");
-        let mut scripts: Vec<String> =
-            background["scripts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        let mut scripts: Vec<String> = background["scripts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_string)
+            .collect();
         if let Some(worker) = background["service_worker"].as_str() {
             scripts.push(worker.to_string());
         }
         let tags: String = scripts
             .iter()
-            .map(|s| format!("<script src=\"/{}\"{}></script>\n", s.trim_start_matches('/'), if module { " type=\"module\"" } else { "" }))
+            .map(|s| {
+                format!(
+                    "<script src=\"/{}\"{}></script>\n",
+                    s.trim_start_matches('/'),
+                    if module { " type=\"module\"" } else { "" }
+                )
+            })
             .collect();
         format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"></head><body>\n{tags}</body></html>\n")
     }

@@ -237,7 +237,10 @@ mod tests {
         assert_eq!(address_for("wikipedia.org", DDG).unwrap(), "https://wikipedia.org");
         assert_eq!(address_for("localhost:8080/x", DDG).unwrap(), "https://localhost:8080/x");
         assert_eq!(address_for("about:blank", DDG).unwrap(), "about:blank");
-        assert_eq!(address_for("rust borrow checker", DDG).unwrap(), "https://duckduckgo.com/?q=rust%20borrow%20checker");
+        assert_eq!(
+            address_for("rust borrow checker", DDG).unwrap(),
+            "https://duckduckgo.com/?q=rust%20borrow%20checker"
+        );
         assert_eq!(address_for("a.b c", DDG).unwrap(), "https://duckduckgo.com/?q=a.b%20c");
         assert_eq!(address_for("  ", DDG), None);
         assert_eq!(address_for("tea", "https://kagi.com/search?q=%s").unwrap(), "https://kagi.com/search?q=tea");
@@ -337,10 +340,7 @@ impl SessionStore {
 fn session_json(tabs: &[Tab], active: u64) -> String {
     let open: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_none() && !tab.uri.is_empty()).collect();
     let pinned: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_some()).collect();
-    let active = match (
-        pinned.iter().position(|tab| tab.id == active),
-        open.iter().position(|tab| tab.id == active),
-    ) {
+    let active = match (pinned.iter().position(|tab| tab.id == active), open.iter().position(|tab| tab.id == active)) {
         (Some(index), _) => serde_json::json!({ "pinned": index }),
         (_, Some(index)) => serde_json::json!({ "open": index }),
         _ => serde_json::Value::Null,
@@ -356,7 +356,9 @@ fn parse_session(text: &str) -> Option<Session> {
     let open = value["open"]
         .as_array()?
         .iter()
-        .filter_map(|tab| Some((tab["url"].as_str()?.to_string(), tab["title"].as_str().unwrap_or_default().to_string())))
+        .filter_map(|tab| {
+            Some((tab["url"].as_str()?.to_string(), tab["title"].as_str().unwrap_or_default().to_string()))
+        })
         .collect();
     let index = |key: &str| value["active"][key].as_u64().map(|i| i as usize);
     let active = match (index("pinned"), index("open")) {
@@ -381,9 +383,17 @@ mod session_tests {
 
     #[test]
     fn round_trips_open_tabs_and_the_active_one() {
-        let tabs = [tab(1, "https://p.org/", true), tab(2, "https://a.org/", false), tab(3, "", false), tab(4, "https://b.org/", false)];
+        let tabs = [
+            tab(1, "https://p.org/", true),
+            tab(2, "https://a.org/", false),
+            tab(3, "", false),
+            tab(4, "https://b.org/", false),
+        ];
         let session = parse_session(&session_json(&tabs, 4)).unwrap();
-        assert_eq!(session.open, [("https://a.org/".into(), "Title 2".into()), ("https://b.org/".into(), "Title 4".into())]);
+        assert_eq!(
+            session.open,
+            [("https://a.org/".into(), "Title 2".into()), ("https://b.org/".into(), "Title 4".into())]
+        );
         assert_eq!(session.active, Active::Open(1));
         assert_eq!(parse_session(&session_json(&tabs, 1)).unwrap().active, Active::Pinned(0));
         assert_eq!(parse_session(&session_json(&tabs, 3)).unwrap().active, Active::None);

@@ -4,8 +4,8 @@
 use std::ffi::{CStr, CString};
 use std::ptr;
 
-use glib_sys::{gboolean, gpointer, GFALSE, GTRUE};
-use gobject_sys::{g_object_ref, g_object_unref, g_type_check_instance_is_a, GTypeInstance};
+use glib_sys::{GFALSE, GTRUE, gboolean, gpointer};
+use gobject_sys::{GTypeInstance, g_object_ref, g_object_unref, g_type_check_instance_is_a};
 use wpe_webkit_sys as wk;
 
 use crate::page::Page;
@@ -198,7 +198,9 @@ unsafe extern "C" fn show_notification(
     _: gpointer,
 ) -> gboolean {
     unsafe {
-        let text = |s: *const std::ffi::c_char| if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() };
+        let text = |s: *const std::ffi::c_char| {
+            if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() }
+        };
         let title = text(wk::webkit_notification_get_title(notification));
         let mut body = text(wk::webkit_notification_get_body(notification));
         let uri = text(wk::webkit_web_view_get_uri(web_view));
@@ -218,7 +220,11 @@ impl Engine {
         unsafe {
             let allowed = origins(allowed);
             let blocked = origins(blocked);
-            wk::webkit_web_context_initialize_notification_permissions(wk::webkit_web_context_get_default(), allowed, blocked);
+            wk::webkit_web_context_initialize_notification_permissions(
+                wk::webkit_web_context_get_default(),
+                allowed,
+                blocked,
+            );
             free_origins(allowed);
             free_origins(blocked);
         }

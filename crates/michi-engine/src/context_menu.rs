@@ -86,9 +86,18 @@ unsafe extern "C" fn context_menu(
     }
     let target = unsafe {
         MenuTarget {
-            link: wk::webkit_hit_test_result_context_is_link(hit).ne(&0).then(|| text(wk::webkit_hit_test_result_get_link_uri(hit))).flatten(),
-            image: wk::webkit_hit_test_result_context_is_image(hit).ne(&0).then(|| text(wk::webkit_hit_test_result_get_image_uri(hit))).flatten(),
-            media: wk::webkit_hit_test_result_context_is_media(hit).ne(&0).then(|| text(wk::webkit_hit_test_result_get_media_uri(hit))).flatten(),
+            link: wk::webkit_hit_test_result_context_is_link(hit)
+                .ne(&0)
+                .then(|| text(wk::webkit_hit_test_result_get_link_uri(hit)))
+                .flatten(),
+            image: wk::webkit_hit_test_result_context_is_image(hit)
+                .ne(&0)
+                .then(|| text(wk::webkit_hit_test_result_get_image_uri(hit)))
+                .flatten(),
+            media: wk::webkit_hit_test_result_context_is_media(hit)
+                .ne(&0)
+                .then(|| text(wk::webkit_hit_test_result_get_media_uri(hit)))
+                .flatten(),
             editable: wk::webkit_hit_test_result_context_is_editable(hit) != 0,
             selection: wk::webkit_hit_test_result_context_is_selection(hit) != 0,
         }

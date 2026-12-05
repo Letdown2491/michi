@@ -12,10 +12,8 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 use anyhow::{Result, bail};
-use glib_sys::{GError, GType, gboolean, gpointer, GFALSE, GTRUE};
-use gobject_sys::{
-    g_object_new, g_type_class_peek_parent, g_type_register_static_simple, GObject, GObjectClass,
-};
+use glib_sys::{GError, GFALSE, GTRUE, GType, gboolean, gpointer};
+use gobject_sys::{GObject, GObjectClass, g_object_new, g_type_class_peek_parent, g_type_register_static_simple};
 use wpe_platform_sys as ffi;
 
 use crate::FrameSink;
@@ -147,28 +145,19 @@ unsafe extern "C" fn display_connect(_: *mut ffi::WPEDisplay, _: *mut *mut GErro
 }
 
 unsafe extern "C" fn display_create_view(display: *mut ffi::WPEDisplay) -> *mut ffi::WPEView {
-    unsafe {
-        g_object_new(view_type(), c"display".as_ptr(), display, ptr::null::<c_char>())
-            as *mut ffi::WPEView
-    }
+    unsafe { g_object_new(view_type(), c"display".as_ptr(), display, ptr::null::<c_char>()) as *mut ffi::WPEView }
 }
 
-unsafe extern "C" fn display_create_toplevel(
-    display: *mut ffi::WPEDisplay,
-    _max_views: u32,
-) -> *mut ffi::WPEToplevel {
+unsafe extern "C" fn display_create_toplevel(display: *mut ffi::WPEDisplay, _max_views: u32) -> *mut ffi::WPEToplevel {
     unsafe {
-        let toplevel = g_object_new(toplevel_type(), c"display".as_ptr(), display, ptr::null::<c_char>())
-            as *mut ffi::WPEToplevel;
+        let toplevel =
+            g_object_new(toplevel_type(), c"display".as_ptr(), display, ptr::null::<c_char>()) as *mut ffi::WPEToplevel;
         ffi::wpe_toplevel_state_changed(toplevel, ffi::WPE_TOPLEVEL_STATE_ACTIVE);
         toplevel
     }
 }
 
-unsafe extern "C" fn display_get_egl_display(
-    _: *mut ffi::WPEDisplay,
-    error: *mut *mut GError,
-) -> gpointer {
+unsafe extern "C" fn display_get_egl_display(_: *mut ffi::WPEDisplay, error: *mut *mut GError) -> gpointer {
     unsafe {
         match headless_display() {
             Ok(headless) => ffi::wpe_display_get_egl_display(headless, error),
@@ -209,11 +198,7 @@ unsafe extern "C" fn toplevel_class_init(class: gpointer, _: gpointer) {
     }
 }
 
-unsafe extern "C" fn toplevel_resize(
-    toplevel: *mut ffi::WPEToplevel,
-    width: c_int,
-    height: c_int,
-) -> gboolean {
+unsafe extern "C" fn toplevel_resize(toplevel: *mut ffi::WPEToplevel, width: c_int, height: c_int) -> gboolean {
     unsafe extern "C" fn resize_view(
         toplevel: *mut ffi::WPEToplevel,
         view: *mut ffi::WPEView,

@@ -3,13 +3,13 @@
 mod assets;
 mod blocklists;
 mod browser;
+mod extensions;
 mod keys;
 mod niri;
 mod presenter;
-mod extensions;
+mod pump;
 mod settings;
 mod sites;
-mod pump;
 mod tabs;
 
 use anyhow::Result;

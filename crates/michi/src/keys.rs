@@ -28,11 +28,9 @@ pub fn keyval(keystroke: &Keystroke) -> Option<(u32, bool)> {
         "control" => Some(0xffe3),
         "alt" => Some(0xffe9),
         "platform" => Some(0xffeb),
-        key if key.len() > 1 && key.starts_with('f') => key[1..]
-            .parse::<u32>()
-            .ok()
-            .filter(|n| (1..=24).contains(n))
-            .map(|n| 0xffbd + n),
+        key if key.len() > 1 && key.starts_with('f') => {
+            key[1..].parse::<u32>().ok().filter(|n| (1..=24).contains(n)).map(|n| 0xffbd + n)
+        }
         _ => None,
     };
     if let Some(keysym) = named {
@@ -49,11 +47,7 @@ pub fn keyval(keystroke: &Keystroke) -> Option<(u32, bool)> {
 fn char_keysym(c: char) -> u32 {
     let code = c as u32;
     // Latin-1 keysyms equal their code points; the rest use the Unicode range.
-    if (0x20..=0x7e).contains(&code) || (0xa0..=0xff).contains(&code) {
-        code
-    } else {
-        0x0100_0000 | code
-    }
+    if (0x20..=0x7e).contains(&code) || (0xa0..=0xff).contains(&code) { code } else { 0x0100_0000 | code }
 }
 
 /// Whether a key press pastes: Ctrl+V, Ctrl+Shift+V or Shift+Insert.

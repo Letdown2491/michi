@@ -265,7 +265,10 @@ mod tests {
 
     #[test]
     fn walks_up_to_the_site() {
-        assert_eq!(and_parents("a.b.example.org").collect::<Vec<_>>(), ["a.b.example.org", "b.example.org", "example.org"]);
+        assert_eq!(
+            and_parents("a.b.example.org").collect::<Vec<_>>(),
+            ["a.b.example.org", "b.example.org", "example.org"]
+        );
         assert_eq!(and_parents("localhost").collect::<Vec<_>>(), ["localhost"]);
     }
 

@@ -84,16 +84,40 @@ enum Kind {
 
 /// Empty stand-ins: blocking the request has the same effect.
 const EMPTY_STUBS: &[&str] = &[
-    "1x1.gif", "2x2.png", "3x2.png", "32x32.png", "empty", "noop.css", "noop.html", "noop.js",
-    "noop.json", "noop.txt", "noop-0.1s.mp3", "noop-1s.mp4", "noop-vast2.xml", "noop-vast3.xml",
-    "noop-vast4.xml", "noop-vmap1.xml",
+    "1x1.gif",
+    "2x2.png",
+    "3x2.png",
+    "32x32.png",
+    "empty",
+    "noop.css",
+    "noop.html",
+    "noop.js",
+    "noop.json",
+    "noop.txt",
+    "noop-0.1s.mp3",
+    "noop-1s.mp4",
+    "noop-vast2.xml",
+    "noop-vast3.xml",
+    "noop-vast4.xml",
+    "noop-vmap1.xml",
 ];
 
 /// WebKit resource types a DNR rule covers when it names none: everything but
 /// top-level pages, which DNR also leaves out.
 const DEFAULT_TYPES: &[&str] = &[
-    "child-document", "image", "style-sheet", "script", "font", "raw", "fetch", "websocket",
-    "other", "svg-document", "media", "ping", "csp-report",
+    "child-document",
+    "image",
+    "style-sheet",
+    "script",
+    "font",
+    "raw",
+    "fetch",
+    "websocket",
+    "other",
+    "svg-document",
+    "media",
+    "ping",
+    "csp-report",
 ];
 
 fn webkit_types(dnr: &str) -> &'static [&'static str] {
@@ -134,11 +158,7 @@ pub fn convert(lists: &[&str]) -> anyhow::Result<Converted> {
     }
     // Stable, so rules keep their list order within a priority.
     out.sort_by_key(|(priority, kind, _)| (*priority, *kind));
-    anyhow::ensure!(
-        out.len() <= MAX_RULES,
-        "{} rules is more than WebKit's limit of {MAX_RULES}",
-        out.len()
-    );
+    anyhow::ensure!(out.len() <= MAX_RULES, "{} rules is more than WebKit's limit of {MAX_RULES}", out.len());
     let rules = out.len();
     let json = serde_json::to_string(&out.into_iter().map(|(.., rule)| rule).collect::<Vec<_>>())?;
     Ok(Converted { json, rules, skipped })
@@ -260,15 +280,11 @@ fn dedup(mut types: Vec<&str>) -> Vec<&str> {
 
 /// `example.com` becomes `*example.com`: the domain and its subdomains.
 fn domain_list(domains: &[String]) -> Option<Vec<String>> {
-    domains
-        .iter()
-        .map(|d| valid_domain(d).then(|| format!("*{d}")))
-        .collect()
+    domains.iter().map(|d| valid_domain(d).then(|| format!("*{d}"))).collect()
 }
 
 fn valid_domain(domain: &str) -> bool {
-    !domain.is_empty()
-        && domain.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.:[]_".contains(&b))
+    !domain.is_empty() && domain.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.:[]_".contains(&b))
 }
 
 /// Start of a URL whose host is `domain` or one of its subdomains.
@@ -350,7 +366,10 @@ mod tests {
 
     #[test]
     fn translates_url_filters() {
-        assert_eq!(url_filter("||ads.example.com^").unwrap(), format!(r"{DOMAIN_ANCHOR}ads\.example\.com({SEPARATOR}.*)?$"));
+        assert_eq!(
+            url_filter("||ads.example.com^").unwrap(),
+            format!(r"{DOMAIN_ANCHOR}ads\.example\.com({SEPARATOR}.*)?$")
+        );
         assert_eq!(url_filter("/banner/*/img^x").unwrap(), format!(r"/banner/.*/img{SEPARATOR}x"));
         assert_eq!(url_filter("|https://x.org/a.js|").unwrap(), r"^https://x\.org/a\.js$");
         assert_eq!(url_filter("*ad?*").unwrap(), r"ad\?");
@@ -399,7 +418,9 @@ mod tests {
         );
         let summary: Vec<(String, String)> = out
             .iter()
-            .map(|r| (r["action"]["type"].as_str().unwrap().into(), r["trigger"]["url-filter"].as_str().unwrap().into()))
+            .map(|r| {
+                (r["action"]["type"].as_str().unwrap().into(), r["trigger"]["url-filter"].as_str().unwrap().into())
+            })
             .collect();
         assert_eq!(summary.len(), 4);
         assert!(summary[0].1.contains(r"a\.com") && summary[1].1.contains(r"b\.net"));

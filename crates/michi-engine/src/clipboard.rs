@@ -63,7 +63,8 @@ unsafe extern "C" fn class_init(class: gpointer, _: gpointer) {
 pub(crate) unsafe extern "C" fn display_get_clipboard(display: *mut ffi::WPEDisplay) -> *mut ffi::WPEClipboard {
     STATE.with_borrow_mut(|state| {
         *state.clipboard.get_or_insert_with(|| unsafe {
-            g_object_new(clipboard_type(), c"display".as_ptr(), display, ptr::null::<c_char>()) as *mut ffi::WPEClipboard
+            g_object_new(clipboard_type(), c"display".as_ptr(), display, ptr::null::<c_char>())
+                as *mut ffi::WPEClipboard
         })
     })
 }
@@ -94,7 +95,9 @@ unsafe extern "C" fn changed(
     });
     if let Some(handler) = handler {
         handler(text);
-        STATE.with_borrow_mut(|state| { state.on_copy.get_or_insert(handler); });
+        STATE.with_borrow_mut(|state| {
+            state.on_copy.get_or_insert(handler);
+        });
     }
 }
 

@@ -85,8 +85,10 @@ pub enum Startup {
 }
 
 impl Choice for Startup {
-    const ALL: &'static [(Self, &'static str, &'static str)] =
-        &[(Startup::Restore, "restore", "Open the tabs from last time"), (Startup::Fresh, "fresh", "Start with a new tab")];
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Startup::Restore, "restore", "Open the tabs from last time"),
+        (Startup::Fresh, "fresh", "Start with a new tab"),
+    ];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

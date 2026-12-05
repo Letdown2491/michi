@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use glib_sys::{GQuark, gpointer};
 use gobject_sys::{
-    g_object_get_qdata, g_object_ref, g_object_set_qdata_full, g_object_unref,
-    g_type_check_instance_is_a, GTypeInstance,
+    GTypeInstance, g_object_get_qdata, g_object_ref, g_object_set_qdata_full, g_object_unref,
+    g_type_check_instance_is_a,
 };
 use wpe_platform_sys as ffi;
 
@@ -72,10 +72,7 @@ impl Frame {
     /// memory instead (which happens when GPU rendering is unavailable).
     pub fn dmabuf(&self) -> Option<DmaBuf<'_>> {
         let is_dmabuf = unsafe {
-            g_type_check_instance_is_a(
-                self.buffer as *mut GTypeInstance,
-                ffi::wpe_buffer_dma_buf_get_type(),
-            ) != 0
+            g_type_check_instance_is_a(self.buffer as *mut GTypeInstance, ffi::wpe_buffer_dma_buf_get_type()) != 0
         };
         if !is_dmabuf {
             return None;

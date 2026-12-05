@@ -75,7 +75,11 @@ impl Browser {
                 store.set_decision(&site, permission, Some(decision));
             }
         });
-        if allow { prompt.request.allow() } else { prompt.request.deny() }
+        if allow {
+            prompt.request.allow()
+        } else {
+            prompt.request.deny()
+        }
         cx.notify();
     }
 
@@ -110,7 +114,12 @@ impl Browser {
                 .items_center()
                 .rounded(px(7.))
                 .text_size(px(13.))
-                .when(primary, |b| b.bg(rgb(TEXT)).text_color(rgb(0x121211)).font_weight(gpui::FontWeight::MEDIUM).hover(|s| s.bg(rgb(TEXT_STRONG))))
+                .when(primary, |b| {
+                    b.bg(rgb(TEXT))
+                        .text_color(rgb(0x121211))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .hover(|s| s.bg(rgb(TEXT_STRONG)))
+                })
                 .when(!primary, |b| {
                     b.border_1().border_color(rgb(0x3a3936)).text_color(rgb(TEXT_STRONG)).hover(|s| s.bg(rgb(0x262522)))
                 })
@@ -135,30 +144,21 @@ impl Browser {
                     .flex()
                     .items_start()
                     .gap(px(10.))
+                    .child(div().flex().gap(px(4.)).pt(px(2.)).children(
+                        request.permissions.iter().map(|p| svg().path(icon(*p)).size(px(16.)).text_color(rgb(TEXT))),
+                    ))
                     .child(
-                        div()
-                            .flex()
-                            .gap(px(4.))
-                            .pt(px(2.))
-                            .children(request.permissions.iter().map(|p| svg().path(icon(*p)).size(px(16.)).text_color(rgb(TEXT)))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(14.))
-                            .text_color(rgb(TEXT))
-                            .child(
-                                gpui::StyledText::new(format!("{} {}", request.site, wants(&request.permissions)))
-                                    .with_highlights([(
-                                        0..request.site.len(),
-                                        gpui::HighlightStyle {
-                                            color: Some(rgb(TEXT_STRONG).into()),
-                                            font_weight: Some(gpui::FontWeight::SEMIBOLD),
-                                            ..Default::default()
-                                        },
-                                    )]),
-                            ),
+                        div().flex_1().min_w_0().text_size(px(14.)).text_color(rgb(TEXT)).child(
+                            gpui::StyledText::new(format!("{} {}", request.site, wants(&request.permissions)))
+                                .with_highlights([(
+                                    0..request.site.len(),
+                                    gpui::HighlightStyle {
+                                        color: Some(rgb(TEXT_STRONG).into()),
+                                        font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                                        ..Default::default()
+                                    },
+                                )]),
+                        ),
                     ),
             )
             .child(div().h(px(1.)).bg(rgb(LINE)))
@@ -167,8 +167,14 @@ impl Browser {
                     .flex()
                     .justify_end()
                     .gap(px(8.))
-                    .child(button("permission-block", "Block", false).on_click(cx.listener(move |b, _, _, cx| b.answer(tab, false, cx))))
-                    .child(button("permission-allow", "Allow", true).on_click(cx.listener(move |b, _, _, cx| b.answer(tab, true, cx)))),
+                    .child(
+                        button("permission-block", "Block", false)
+                            .on_click(cx.listener(move |b, _, _, cx| b.answer(tab, false, cx))),
+                    )
+                    .child(
+                        button("permission-allow", "Allow", true)
+                            .on_click(cx.listener(move |b, _, _, cx| b.answer(tab, true, cx))),
+                    ),
             );
         Some(
             div()

@@ -6,20 +6,19 @@ use std::rc::Rc;
 
 use anyhow::{Context as _, Result, bail};
 use gpui::{
-    AnyWindowHandle, AppContext, Bounds, ClickEvent, Context, Decorations, DispatchEventResult,
-    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformInput, Point, Render, ScrollDelta,
-    SharedString, StatefulInteractiveElement, Styled, Window, WindowCompositionSurface, actions,
-    anchored, canvas, deferred, div, prelude::*, px, rgb, svg,
+    AnyWindowHandle, AppContext, Bounds, ClickEvent, Context, Decorations, DispatchEventResult, Entity, FocusHandle,
+    Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, ParentElement,
+    Pixels, PlatformInput, Point, Render, ScrollDelta, SharedString, StatefulInteractiveElement, Styled, Window,
+    WindowCompositionSurface, actions, anchored, canvas, deferred, div, prelude::*, px, rgb, svg,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use michi_engine::{CookiePolicy, Button, Engine, Modifiers, NewPage, Page, Profile, Security};
+use michi_engine::{Button, CookiePolicy, Engine, Modifiers, NewPage, Page, Profile, Security};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::presenter::Presenter;
-use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for, host};
 use crate::settings::{self, PageColors, SettingsStore, Startup};
 use crate::sites::SiteStore;
+use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for, host};
 use crate::{blocklists, keys, niri, pump};
 
 mod downloads;
@@ -38,8 +37,23 @@ use settings_page::{About, SETTINGS_URI, SettingsPage};
 actions!(
     michi,
     [
-        NewTab, CloseTab, NextTab, PreviousTab, FocusAddress, Reload, Back, Forward, ToggleSidebar, Find, FindNext,
-        FindPrevious, CloseFind, ZoomIn, ZoomOut, ZoomReset, OpenSettings
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab,
+        FocusAddress,
+        Reload,
+        Back,
+        Forward,
+        ToggleSidebar,
+        Find,
+        FindNext,
+        FindPrevious,
+        CloseFind,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
+        OpenSettings
     ]
 );
 
@@ -93,18 +107,40 @@ const SEAL: u32 = 0xc8431f;
 
 /// Something a page asked for while WebKit was running.
 enum PageEvent {
-    Opened { page: Page, shown: Rc<Cell<bool>>, opener: u64 },
+    Opened {
+        page: Page,
+        shown: Rc<Cell<bool>>,
+        opener: u64,
+    },
     CloseRequested(u64),
     /// A link to open in a new tab, next to the tab it came from.
-    OpenLink { uri: String, opener: u64, switch: bool },
-    FindResult { tab: u64, count: u32 },
-    Menu { tab: u64, target: michi_engine::MenuTarget },
+    OpenLink {
+        uri: String,
+        opener: u64,
+        switch: bool,
+    },
+    FindResult {
+        tab: u64,
+        count: u32,
+    },
+    Menu {
+        tab: u64,
+        target: michi_engine::MenuTarget,
+    },
     Download(michi_engine::DownloadEvent),
     /// A page copied this text.
     Copied(String),
-    Permission { tab: u64, request: michi_engine::PermissionRequest },
+    Permission {
+        tab: u64,
+        request: michi_engine::PermissionRequest,
+    },
     /// A script message from an extension.
-    Extension { page: u64, channel: usize, message: String, reply: michi_engine::Reply },
+    Extension {
+        page: u64,
+        channel: usize,
+        message: String,
+        reply: michi_engine::Reply,
+    },
     /// The extension popup asked to close.
     PopupClosed,
 }
@@ -196,23 +232,18 @@ impl Browser {
         let profile = Rc::new(profile);
         let settings_profile = profile.clone();
 
-        let display = match window
-            .display_handle()
-            .map_err(|error| anyhow::anyhow!("no display handle: {error:?}"))?
-            .as_raw()
-        {
-            RawDisplayHandle::Wayland(handle) => handle.display.as_ptr(),
-            _ => bail!("Michi needs a Wayland session"),
-        };
+        let display =
+            match window.display_handle().map_err(|error| anyhow::anyhow!("no display handle: {error:?}"))?.as_raw() {
+                RawDisplayHandle::Wayland(handle) => handle.display.as_ptr(),
+                _ => bail!("Michi needs a Wayland session"),
+            };
         let presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
 
         let composition = window.enable_window_composition()?;
         let surface = Rc::new(composition.create_native_surface()?);
         let handle = surface.platform_surface()?.platform_handle()?;
-        let RawWindowHandle::Wayland(handle) = *handle
-            .downcast::<RawWindowHandle>()
-            .ok()
-            .context("the page surface has no window handle")?
+        let RawWindowHandle::Wayland(handle) =
+            *handle.downcast::<RawWindowHandle>().ok().context("the page surface has no window handle")?
         else {
             bail!("the page surface isn't a Wayland surface");
         };
@@ -251,10 +282,8 @@ impl Browser {
             composition.place_above(slot_surface.id(), below).ok();
             below = slot_surface.id();
             let slot_handle = slot_surface.platform_surface()?.platform_handle()?;
-            let RawWindowHandle::Wayland(slot_handle) = *slot_handle
-                .downcast::<RawWindowHandle>()
-                .ok()
-                .context("an overlay surface has no window handle")?
+            let RawWindowHandle::Wayland(slot_handle) =
+                *slot_handle.downcast::<RawWindowHandle>().ok().context("an overlay surface has no window handle")?
             else {
                 bail!("an overlay surface isn't a Wayland surface");
             };
@@ -277,10 +306,8 @@ impl Browser {
         let popup_surface = Rc::new(composition.create_native_surface()?);
         composition.place_above(popup_surface.id(), below).ok();
         let popup_handle = popup_surface.platform_surface()?.platform_handle()?;
-        let RawWindowHandle::Wayland(popup_handle) = *popup_handle
-            .downcast::<RawWindowHandle>()
-            .ok()
-            .context("the popup surface has no window handle")?
+        let RawWindowHandle::Wayland(popup_handle) =
+            *popup_handle.downcast::<RawWindowHandle>().ok().context("the popup surface has no window handle")?
         else {
             bail!("the popup surface isn't a Wayland surface");
         };
@@ -327,7 +354,6 @@ impl Browser {
         })
         .detach();
 
-
         let mut browser = Self {
             engine,
             profile,
@@ -354,12 +380,19 @@ impl Browser {
             right_click_at,
             find_input: Self::find_input(window, cx),
             find: FindState::default(),
-            settings_page: cx.new(|cx| SettingsPage::new(About {
-                webkit: michi_engine::webkit_version(),
-                blocklists: std::fs::read_to_string(glib::user_cache_dir().join("michi/blocklists/release"))
-                    .ok()
-                    .and_then(|stamp| blocklists::release(&stamp).map(str::to_string)),
-            }, settings_profile, window, cx)),
+            settings_page: cx.new(|cx| {
+                SettingsPage::new(
+                    About {
+                        webkit: michi_engine::webkit_version(),
+                        blocklists: std::fs::read_to_string(glib::user_cache_dir().join("michi/blocklists/release"))
+                            .ok()
+                            .and_then(|stamp| blocklists::release(&stamp).map(str::to_string)),
+                    },
+                    settings_profile,
+                    window,
+                    cx,
+                )
+            }),
             niri_floating: niri::present().then_some(false),
             blocklists: None,
             blocklists_generation: Rc::default(),
@@ -650,7 +683,11 @@ impl Browser {
             *self.current.borrow_mut() = None;
             // The tab below, or failing that the one above.
             let open: Vec<u64> = self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| tab.id).collect();
-            let next = self.tabs.get(index).filter(|tab| tab.pinned.is_none()).map(|tab| tab.id)
+            let next = self
+                .tabs
+                .get(index)
+                .filter(|tab| tab.pinned.is_none())
+                .map(|tab| tab.id)
                 .or_else(|| open.last().copied())
                 .or_else(|| self.tabs.iter().find(|tab| tab.page.is_some()).map(|tab| tab.id));
             match next {
@@ -843,7 +880,8 @@ impl Browser {
         if lists != self.blocklists {
             self.apply_blocklists(lists, cx);
         }
-        self.profile.set_downloads_dir(settings.downloads_dir.clone().unwrap_or_else(settings_page::default_downloads_dir));
+        self.profile
+            .set_downloads_dir(settings.downloads_dir.clone().unwrap_or_else(settings_page::default_downloads_dir));
         self.reapply_zoom(cx);
         cx.notify();
     }
@@ -910,8 +948,8 @@ fn profile_dirs() -> (PathBuf, PathBuf) {
 
 fn open_profile() -> Result<(Profile, PathBuf)> {
     let (data, cache) = profile_dirs();
-    let downloads = glib::user_special_dir(glib::UserDirectory::Downloads)
-        .unwrap_or_else(|| glib::home_dir().join("Downloads"));
+    let downloads =
+        glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| glib::home_dir().join("Downloads"));
     log::info!("profile at {}, downloads to {}", data.display(), downloads.display());
     Ok((Profile::persistent(&data, &cache, &downloads)?, data))
 }
@@ -930,9 +968,8 @@ fn button(button: MouseButton) -> Option<Button> {
 }
 
 fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
-    let local = |p: gpui::Point<Pixels>| {
-        (f32::from(p.x - bounds.origin.x) as f64, f32::from(p.y - bounds.origin.y) as f64)
-    };
+    let local =
+        |p: gpui::Point<Pixels>| (f32::from(p.x - bounds.origin.x) as f64, f32::from(p.y - bounds.origin.y) as f64);
     match input {
         PlatformInput::MouseMove(e) => {
             let (x, y) = local(e.position);
@@ -968,7 +1005,12 @@ fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
 /// A tab's icon: the site's own, or a letter tile standing in for it.
 fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
     if tab.is_settings() {
-        return svg().path("icons/settings.svg").size(px(size * 0.85)).flex_shrink_0().text_color(rgb(0xc9c4b8)).into_any_element();
+        return svg()
+            .path("icons/settings.svg")
+            .size(px(size * 0.85))
+            .flex_shrink_0()
+            .text_color(rgb(0xc9c4b8))
+            .into_any_element();
     }
     match &tab.icon {
         Some(icon) => gpui::img(icon.clone()).size(px(size)).flex_shrink_0().into_any_element(),
@@ -985,7 +1027,8 @@ pub(super) fn site_tile(uri: &str, label: &str, size: f32) -> impl IntoElement {
     const COLORS: [u32; 8] = [0x5b6fa8, 0x4f8a6e, 0x8a5c9e, 0xb0803a, 0xa8503f, 0x3f7f8f, 0x5f6f3e, 0x3d5a80];
     let key = host(uri).unwrap_or(label);
     let hash = key.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
-    let letter: String = key.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    let letter: String =
+        key.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
     div()
         .size(px(size))
         .flex_shrink_0()
@@ -1055,19 +1098,22 @@ impl Render for Browser {
                 )
             })
             .child(if loading {
-                icon_button("reload", "icons/close.svg", "Stop")
-                    .on_click(cx.listener(|b, _, _, cx| {
-                        if let Some(page) = b.active_page() {
-                            page.stop_loading();
-                        }
-                        cx.notify();
-                    }))
+                icon_button("reload", "icons/close.svg", "Stop").on_click(cx.listener(|b, _, _, cx| {
+                    if let Some(page) = b.active_page() {
+                        page.stop_loading();
+                    }
+                    cx.notify();
+                }))
             } else {
                 icon_button("reload", "icons/refresh-cw.svg", "Reload")
                     .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx)))
             });
 
-        let sidebar = if collapsed { self.render_collapsed_sidebar(!narrow, cx).into_any_element() } else { self.render_sidebar(nav, cx).into_any_element() };
+        let sidebar = if collapsed {
+            self.render_collapsed_sidebar(!narrow, cx).into_any_element()
+        } else {
+            self.render_sidebar(nav, cx).into_any_element()
+        };
 
         let strip = div()
             .id("strip")
@@ -1089,15 +1135,16 @@ impl Render for Browser {
                 }
             })
             .when(collapsed, |strip| {
-                strip.child(
-                    icon_button("back-strip", "icons/arrow-left.svg", "Back")
-                        .when(!can_back, |b| b.opacity(0.45))
-                        .on_click(cx.listener(|b, _, w, cx| b.back(&Back, w, cx))),
-                )
-                .child(
-                    icon_button("reload-strip", "icons/refresh-cw.svg", "Reload")
-                        .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx))),
-                )
+                strip
+                    .child(
+                        icon_button("back-strip", "icons/arrow-left.svg", "Back")
+                            .when(!can_back, |b| b.opacity(0.45))
+                            .on_click(cx.listener(|b, _, w, cx| b.back(&Back, w, cx))),
+                    )
+                    .child(
+                        icon_button("reload-strip", "icons/refresh-cw.svg", "Reload")
+                            .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx))),
+                    )
             })
             .child(
                 div()
@@ -1139,10 +1186,10 @@ impl Render for Browser {
             .children(downloads_button)
             .when(show_controls, |strip| strip.child(window_controls()));
 
-
-        let progress_bar = div().h(px(2.)).w_full().flex_shrink_0().bg(rgb(PANEL)).when(loading, |bar| {
-            bar.child(div().h_full().w(gpui::relative(progress.max(0.08) as f32)).bg(rgb(SEAL)))
-        });
+        let progress_bar =
+            div().h(px(2.)).w_full().flex_shrink_0().bg(rgb(PANEL)).when(loading, |bar| {
+                bar.child(div().h_full().w(gpui::relative(progress.max(0.08) as f32)).bg(rgb(SEAL)))
+            });
 
         let surface = self.surface.clone();
         let page_bounds = self.page_bounds.clone();
@@ -1236,16 +1283,7 @@ impl Render for Browser {
                 }
             }))
             .child(sidebar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(strip)
-                    .child(progress_bar)
-                    .child(page_area),
-            );
+            .child(div().flex_1().min_w_0().flex().flex_col().child(strip).child(progress_bar).child(page_area));
 
         root = root.children(self.render_overlays(window));
         if let Some(popup) = self.render_popup(window, cx) {
@@ -1310,8 +1348,7 @@ impl Browser {
             .rounded(px(8.))
             .drag_over::<DraggedTab>(|s, _, _, _| s.bg(rgb(0x1d1c1a)))
             .on_drop(cx.listener(|b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, None, true, cx)))
-            .children(
-            self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
+            .children(self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
                 let id = tab.id;
                 let active = id == self.active;
                 div()
@@ -1331,12 +1368,16 @@ impl Browser {
                         cell.child(div().w(px(14.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f)))
                     })
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)),
+                    )
                     .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     .drag_over::<DraggedTab>(|s, _, _, _| s.border_l_2().border_color(rgb(SEAL)))
-                    .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)))
-            }),
-        );
+                    .on_drop(
+                        cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)),
+                    )
+            }));
 
         let open_header = div()
             .id("open-header")
@@ -1370,8 +1411,15 @@ impl Browser {
                     .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
             );
 
-        let open = div().id("open-tabs").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.)).children(
-            self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
+        let open = div()
+            .id("open-tabs")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .children(self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
                 let id = tab.id;
                 let active = id == self.active;
                 div()
@@ -1406,14 +1454,21 @@ impl Browser {
                             })),
                     )
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
-                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)))
-                    .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)),
+                    )
                     .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                     .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
-                    .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), false, cx)))
-            }),
-        )
-        .on_drop(cx.listener(|b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, None, false, cx)));
+                    .on_drop(
+                        cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), false, cx)),
+                    )
+            }))
+            .on_drop(cx.listener(|b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, None, false, cx)));
 
         div()
             .w(px(SIDEBAR_WIDTH))
@@ -1463,7 +1518,10 @@ impl Browser {
                 .child(tab_icon(tab, 22.))
                 .when(tab.drifted(), |c| c.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f))))
                 .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)),
+                )
         });
         let open = self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
             let id = tab.id;
@@ -1474,7 +1532,10 @@ impl Browser {
                 .child(tab_icon(tab, 18.))
                 .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)))
-                .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)),
+                )
         });
         div()
             .w(px(COLLAPSED_WIDTH))
@@ -1497,7 +1558,17 @@ impl Browser {
                 )
             }))
             .when(self.pinned_count() > 0, |s| {
-                s.child(div().flex().flex_col().gap(px(4.)).py(px(6.)).border_t_1().border_b_1().border_color(rgb(LINE)).children(pinned))
+                s.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .py(px(6.))
+                        .border_t_1()
+                        .border_b_1()
+                        .border_color(rgb(LINE))
+                        .children(pinned),
+                )
             })
             .child(
                 div()
@@ -1559,13 +1630,12 @@ impl Browser {
                         .on_click(cx.listener(move |b, _, _, cx| b.back_to_pinned(id, cx))),
                 )
             })
-            .child(
-                item("close", if tab.pinned.is_some() { "Close page" } else { "Close tab" })
-                    .on_click(cx.listener(move |b, _, w, cx| {
-                        b.menu = None;
-                        b.close(id, w, cx)
-                    })),
-            )
+            .child(item("close", if tab.pinned.is_some() { "Close page" } else { "Close tab" }).on_click(cx.listener(
+                move |b, _, w, cx| {
+                    b.menu = None;
+                    b.close(id, w, cx)
+                },
+            )))
     }
 }
 

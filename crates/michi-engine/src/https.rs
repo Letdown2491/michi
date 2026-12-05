@@ -8,11 +8,11 @@ use std::ffi::{CStr, CString};
 use std::ptr;
 use std::rc::Rc;
 
-use glib_sys::{gboolean, gpointer, GError, GFALSE, GTRUE};
-use gobject_sys::{g_object_get_data, g_object_set_data_full, GObject};
+use glib_sys::{GError, GFALSE, GTRUE, gboolean, gpointer};
+use gobject_sys::{GObject, g_object_get_data, g_object_set_data_full};
 use wpe_webkit_sys as wk;
 
-use crate::profile::{connect, Profile};
+use crate::profile::{Profile, connect};
 
 /// Links on the "no secure connection" page lead here to continue over HTTP.
 const ALLOW_SCHEME: &str = "michi-allow-http:";
@@ -295,7 +295,10 @@ unsafe extern "C" fn load_failed(
 ) -> gboolean {
     let state = unsafe { &*(data as *const PageHttps) };
     let code = unsafe { error.as_ref() }.map_or(0, |e| e.code);
-    if failing_uri.is_null() || code == wk::WEBKIT_NETWORK_ERROR_CANCELLED || code == wk::WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE {
+    if failing_uri.is_null()
+        || code == wk::WEBKIT_NETWORK_ERROR_CANCELLED
+        || code == wk::WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE
+    {
         return GFALSE;
     }
     let failing = unsafe { CStr::from_ptr(failing_uri) }.to_string_lossy().into_owned();

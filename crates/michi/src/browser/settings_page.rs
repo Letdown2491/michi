@@ -194,7 +194,11 @@ impl SettingsPage {
                             row(
                                 "Zoom, permissions and stored data for each site",
                                 None,
-                                svg().path("icons/chevron-right.svg").size(px(16.)).text_color(rgb(MUTED)).into_any_element(),
+                                svg()
+                                    .path("icons/chevron-right.svg")
+                                    .size(px(16.))
+                                    .text_color(rgb(MUTED))
+                                    .into_any_element(),
                             )
                             .element,
                         )
@@ -202,7 +206,10 @@ impl SettingsPage {
                         .into_any_element();
                     vec![group(
                         "",
-                        vec![item("permissions camera microphone location notifications zoom forget site data cookies", link)],
+                        vec![item(
+                            "permissions camera microphone location notifications zoom forget site data cookies",
+                            link,
+                        )],
                     )]
                 }
             };
@@ -354,9 +361,10 @@ impl SettingsPage {
             .on_click(cx.listener({
                 let id = id.clone();
                 move |page, _, _, cx| {
-                page.open = if page.open.as_ref() == Some(&id) { None } else { Some(id.clone()) };
-                cx.notify();
-            }}));
+                    page.open = if page.open.as_ref() == Some(&id) { None } else { Some(id.clone()) };
+                    cx.notify();
+                }
+            }));
         let list = open.then(|| {
             let items = options.into_iter().map(|(key, label)| {
                 let chosen = key == current;
@@ -371,11 +379,9 @@ impl SettingsPage {
                     .gap(px(8.))
                     .rounded(px(6.))
                     .hover(|s| s.bg(rgb(SELECTED)))
-                    .child(
-                        div().size(px(14.)).flex_shrink_0().when(chosen, |slot| {
-                            slot.child(svg().path("icons/check.svg").size(px(14.)).text_color(rgb(TEXT_STRONG)))
-                        }),
-                    )
+                    .child(div().size(px(14.)).flex_shrink_0().when(chosen, |slot| {
+                        slot.child(svg().path("icons/check.svg").size(px(14.)).text_color(rgb(TEXT_STRONG)))
+                    }))
                     .child(label)
                     .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
                         pick(page, &key, cx);
@@ -403,11 +409,9 @@ impl SettingsPage {
                     page.open = None;
                     cx.notify();
                 }));
-            div()
-                .absolute()
-                .top(px(38.))
-                .right_0()
-                .child(deferred(anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(menu)))
+            div().absolute().top(px(38.)).right_0().child(deferred(
+                anchored().anchor(gpui::Anchor::TopRight).snap_to_window_with_margin(px(8.)).child(menu),
+            ))
         });
         div().relative().flex_shrink_0().child(button).children(list).into_any_element()
     }
@@ -419,7 +423,8 @@ impl SettingsPage {
         set: fn(&mut settings::Settings, C),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let options = C::ALL.iter().map(|(_, key, label)| (SharedString::from(*key), SharedString::from(*label))).collect();
+        let options =
+            C::ALL.iter().map(|(_, key, label)| (SharedString::from(*key), SharedString::from(*label))).collect();
         let current = get(settings::get(cx)).key().into();
         self.select(
             id,
@@ -443,7 +448,8 @@ impl SettingsPage {
         set: fn(&mut settings::Settings, u32),
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let options = values.iter().map(|v| (SharedString::from(v.to_string()), SharedString::from(label(*v)))).collect();
+        let options =
+            values.iter().map(|v| (SharedString::from(v.to_string()), SharedString::from(label(*v)))).collect();
         let current = get(settings::get(cx)).to_string().into();
         self.select(
             id,
@@ -460,11 +466,14 @@ impl SettingsPage {
 
     fn render_general(&self, cx: &mut Context<Self>) -> Vec<Block> {
         let s = settings::get(cx).clone();
-        let mut search = vec![row(
-            "Search engine",
-            Some("Used for anything typed in the address bar that isn't an address."),
-            self.choice("search", |s| s.search, |s, v| s.search = v, cx),
-        ).keywords("duckduckgo startpage brave kagi ecosia google default")];
+        let mut search = vec![
+            row(
+                "Search engine",
+                Some("Used for anything typed in the address bar that isn't an address."),
+                self.choice("search", |s| s.search, |s, v| s.search = v, cx),
+            )
+            .keywords("duckduckgo startpage brave kagi ecosia google default"),
+        ];
         if s.search == Search::Custom {
             let valid = settings::valid_search(&s.custom_search);
             let note = if s.custom_search.is_empty() || valid {
@@ -501,43 +510,61 @@ impl SettingsPage {
         let downloads_dir = s.downloads_dir.clone();
         let shown = downloads_dir.clone().unwrap_or_else(default_downloads_dir);
         vec![
-            group("Startup", vec![row(
-                "When Michi starts",
-                Some("Pinned tabs always come back."),
-                self.choice("startup", |s| s.startup, |s, v| s.startup = v, cx),
-            ).keywords("restore tabs session start fresh")]),
+            group(
+                "Startup",
+                vec![
+                    row(
+                        "When Michi starts",
+                        Some("Pinned tabs always come back."),
+                        self.choice("startup", |s| s.startup, |s, v| s.startup = v, cx),
+                    )
+                    .keywords("restore tabs session start fresh"),
+                ],
+            ),
             group("Search", search),
-            group("Downloads", vec![row(
-                "Save downloads to",
-                Some(&shown.display().to_string()),
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .flex_shrink_0()
-                    .when(downloads_dir.is_some(), |buttons| {
-                        buttons.child(
-                            button("downloads-reset", "Use Downloads")
-                                .on_click(|_, _, cx| settings::update(cx, |s| s.downloads_dir = None)),
-                        )
-                    })
-                    .child(button("downloads-change", "Change…").on_click(|_, _, cx| choose_folder(cx)))
-                    .into_any_element(),
-            ).keywords("folder location")]),
-            group("Zoom", vec![row(
-                "Default zoom",
-                Some("Sites you've zoomed keep their own zoom."),
-                self.select(
-                    "zoom",
-                    ZOOMS.iter().map(|z| (SharedString::from(z.to_string()), SharedString::from(percent(*z)))).collect(),
-                    s.default_zoom.to_string().into(),
-                    |_, key, cx| {
-                        if let Ok(zoom) = key.parse() {
-                            settings::update(cx, |s| s.default_zoom = zoom);
-                        }
-                    },
-                    cx,
-                ),
-            )]),
+            group(
+                "Downloads",
+                vec![
+                    row(
+                        "Save downloads to",
+                        Some(&shown.display().to_string()),
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .flex_shrink_0()
+                            .when(downloads_dir.is_some(), |buttons| {
+                                buttons.child(
+                                    button("downloads-reset", "Use Downloads")
+                                        .on_click(|_, _, cx| settings::update(cx, |s| s.downloads_dir = None)),
+                                )
+                            })
+                            .child(button("downloads-change", "Change…").on_click(|_, _, cx| choose_folder(cx)))
+                            .into_any_element(),
+                    )
+                    .keywords("folder location"),
+                ],
+            ),
+            group(
+                "Zoom",
+                vec![row(
+                    "Default zoom",
+                    Some("Sites you've zoomed keep their own zoom."),
+                    self.select(
+                        "zoom",
+                        ZOOMS
+                            .iter()
+                            .map(|z| (SharedString::from(z.to_string()), SharedString::from(percent(*z))))
+                            .collect(),
+                        s.default_zoom.to_string().into(),
+                        |_, key, cx| {
+                            if let Ok(zoom) = key.parse() {
+                                settings::update(cx, |s| s.default_zoom = zoom);
+                            }
+                        },
+                        cx,
+                    ),
+                )],
+            ),
         ]
     }
 
@@ -546,11 +573,14 @@ impl SettingsPage {
         let switch = |id: &'static str, on: bool, flip: fn(&mut settings::Settings)| {
             toggle(id, on, move |cx| settings::update(cx, flip))
         };
-        let mut blocking = vec![row(
-            "Block ads and trackers",
-            Some("Uses uBlock Origin Lite's lists, which are updated daily."),
-            switch("ad-blocking", s.ad_blocking, |s| s.ad_blocking = !s.ad_blocking),
-        ).keywords("adblock ublock filters")];
+        let mut blocking = vec![
+            row(
+                "Block ads and trackers",
+                Some("Uses uBlock Origin Lite's lists, which are updated daily."),
+                switch("ad-blocking", s.ad_blocking, |s| s.ad_blocking = !s.ad_blocking),
+            )
+            .keywords("adblock ublock filters"),
+        ];
         if s.ad_blocking {
             blocking.extend([
                 row(
@@ -561,7 +591,9 @@ impl SettingsPage {
                 row(
                     "Hide cookie notices",
                     Some("Most sites then use their default, which often means fewer cookies."),
-                    switch("block-cookie-notices", s.block_cookie_notices, |s| s.block_cookie_notices = !s.block_cookie_notices),
+                    switch("block-cookie-notices", s.block_cookie_notices, |s| {
+                        s.block_cookie_notices = !s.block_cookie_notices
+                    }),
                 ),
                 row(
                     "Hide other annoyances",
@@ -599,11 +631,16 @@ impl SettingsPage {
     }
 
     fn render_browsing_data(&self, s: &settings::Settings, cx: &mut Context<Self>) -> Vec<Item> {
-        let mut rows = vec![row(
-            "Delete cookies and site data when Michi closes",
-            Some("You'll be signed out of sites each time. Tabs still come back."),
-            toggle("forget-on-close", s.forget_on_close, |cx| settings::update(cx, |s| s.forget_on_close = !s.forget_on_close)),
-        ).keywords("forget clear on exit quit")];
+        let mut rows = vec![
+            row(
+                "Delete cookies and site data when Michi closes",
+                Some("You'll be signed out of sites each time. Tabs still come back."),
+                toggle("forget-on-close", s.forget_on_close, |cx| {
+                    settings::update(cx, |s| s.forget_on_close = !s.forget_on_close)
+                }),
+            )
+            .keywords("forget clear on exit quit"),
+        ];
         let Some(clearing) = &self.clearing else {
             rows.push(row(
                 "Clear browsing data",
@@ -619,7 +656,8 @@ impl SettingsPage {
             return rows;
         };
         let state = clearing.state;
-        let ranges = RANGES.iter().map(|(key, label, _)| (SharedString::from(*key), SharedString::from(*label))).collect();
+        let ranges =
+            RANGES.iter().map(|(key, label, _)| (SharedString::from(*key), SharedString::from(*label))).collect();
         let range_select = self.select(
             "clear-range",
             ranges,
@@ -634,21 +672,22 @@ impl SettingsPage {
             },
             cx,
         );
-        let checkbox = |id: &'static str, label: &'static str, about: &'static str, on: bool, flip: fn(&mut Clearing)| {
-            div()
-                .id(id)
-                .flex()
-                .items_start()
-                .gap(px(10.))
-                .child(checkmark(on))
-                .child(div().flex().flex_col().gap(px(2.)).child(title(label)).child(description(about)))
-                .on_click(cx.listener(move |page, _, _, cx| {
-                    if let Some(clearing) = &mut page.clearing {
-                        flip(clearing);
-                        cx.notify();
-                    }
-                }))
-        };
+        let checkbox =
+            |id: &'static str, label: &'static str, about: &'static str, on: bool, flip: fn(&mut Clearing)| {
+                div()
+                    .id(id)
+                    .flex()
+                    .items_start()
+                    .gap(px(10.))
+                    .child(checkmark(on))
+                    .child(div().flex().flex_col().gap(px(2.)).child(title(label)).child(description(about)))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        if let Some(clearing) = &mut page.clearing {
+                            flip(clearing);
+                            cx.notify();
+                        }
+                    }))
+            };
         let nothing = !clearing.site_data && !clearing.cache;
         let status = match state {
             ClearState::Choosing => None,
@@ -680,9 +719,13 @@ impl SettingsPage {
                     clearing.site_data,
                     |c| c.site_data = !c.site_data,
                 ))
-                .child(checkbox("clear-cache", "Cached files and images", "Pages may load more slowly the first time.", clearing.cache, |c| {
-                    c.cache = !c.cache
-                }))
+                .child(checkbox(
+                    "clear-cache",
+                    "Cached files and images",
+                    "Pages may load more slowly the first time.",
+                    clearing.cache,
+                    |c| c.cache = !c.cache,
+                ))
                 .child(
                     div()
                         .flex()
@@ -690,12 +733,13 @@ impl SettingsPage {
                         .justify_end()
                         .gap(px(8.))
                         .children(status.map(|text| div().mr_auto().child(description(text))))
-                        .child(button("clear-cancel", if state == ClearState::Done { "Close" } else { "Cancel" }).on_click(
-                            cx.listener(|page, _, _, cx| {
-                                page.clearing = None;
-                                cx.notify();
-                            }),
-                        ))
+                        .child(
+                            button("clear-cancel", if state == ClearState::Done { "Close" } else { "Cancel" })
+                                .on_click(cx.listener(|page, _, _, cx| {
+                                    page.clearing = None;
+                                    cx.notify();
+                                })),
+                        )
                         .when(state != ClearState::Done, |buttons| {
                             buttons.child(
                                 primary_button("clear-confirm", "Clear data")
@@ -714,11 +758,19 @@ impl SettingsPage {
     fn clear(&mut self, cx: &mut Context<Self>) {
         let Some(clearing) = &mut self.clearing else { return };
         clearing.state = ClearState::Working;
-        let within = RANGES.iter().find(|(key, ..)| *key == clearing.range).and_then(|(_, _, secs)| *secs).map(Duration::from_secs);
+        let within = RANGES
+            .iter()
+            .find(|(key, ..)| *key == clearing.range)
+            .and_then(|(_, _, secs)| *secs)
+            .map(Duration::from_secs);
         let (tx, rx) = async_channel::bounded(1);
-        self.profile.clear_data(ClearData { site_data: clearing.site_data, cache: clearing.cache }, within, move |ok| {
-            tx.try_send(ok).ok();
-        });
+        self.profile.clear_data(
+            ClearData { site_data: clearing.site_data, cache: clearing.cache },
+            within,
+            move |ok| {
+                tx.try_send(ok).ok();
+            },
+        );
         cx.spawn(async move |page, cx| {
             let ok = rx.recv().await.unwrap_or(false);
             page.update(cx, |page, cx| {
@@ -811,7 +863,11 @@ impl SettingsPage {
         };
         vec![
             Block::Note(
-                div().text_size(px(14.)).text_color(rgb(SOFT)).child("Zoom, permissions and stored data for each site.").into_any_element(),
+                div()
+                    .text_size(px(14.))
+                    .text_color(rgb(SOFT))
+                    .child("Zoom, permissions and stored data for each site.")
+                    .into_any_element(),
             ),
             Block::Note(search),
             Block::Note(list),
@@ -842,7 +898,11 @@ impl SettingsPage {
                     None,
                     self.select(
                         id,
-                        vec![("ask".into(), "Ask".into()), ("allow".into(), "Allow".into()), ("block".into(), "Block".into())],
+                        vec![
+                            ("ask".into(), "Ask".into()),
+                            ("allow".into(), "Allow".into()),
+                            ("block".into(), "Block".into()),
+                        ],
                         current.into(),
                         move |_, key, cx| {
                             let decision = match key {
@@ -919,7 +979,8 @@ impl SettingsPage {
                     .into_any_element(),
             )
         };
-        let mut groups = vec![group("Permissions", permissions), group("Zoom", vec![zoom]), group("Stored data", vec![forget])];
+        let mut groups =
+            vec![group("Permissions", permissions), group("Zoom", vec![zoom]), group("Stored data", vec![forget])];
         if !site.hosts.is_empty() {
             groups.push(Block::Note(
                 div()
@@ -956,35 +1017,54 @@ impl SettingsPage {
     fn render_appearance(&self, cx: &mut Context<Self>) -> Vec<Block> {
         let collapse = settings::get(cx).collapse_when_narrow;
         vec![
-            group("Pages", vec![
-                row(
-                    "Colours",
-                    Some("Sites with light and dark versions show the one chosen here."),
-                    self.choice("colours", |s| s.page_colors, |s, v| s.page_colors = v, cx),
-                ).keywords("colors dark mode light theme"),
-                row(
-                    "Font size",
-                    None,
-                    self.numbers("font-size", &FONT_SIZES, |v| format!("{v}"), |s| s.font_size, |s, v| s.font_size = v, cx),
-                ),
-                row(
-                    "Smallest font size",
-                    Some("Text smaller than this is enlarged."),
-                    self.numbers(
-                        "minimum-font-size",
-                        &MINIMUM_FONT_SIZES,
-                        |v| if v == 0 { "No limit".into() } else { format!("{v}") },
-                        |s| s.minimum_font_size,
-                        |s, v| s.minimum_font_size = v,
-                        cx,
+            group(
+                "Pages",
+                vec![
+                    row(
+                        "Colours",
+                        Some("Sites with light and dark versions show the one chosen here."),
+                        self.choice("colours", |s| s.page_colors, |s, v| s.page_colors = v, cx),
+                    )
+                    .keywords("colors dark mode light theme"),
+                    row(
+                        "Font size",
+                        None,
+                        self.numbers(
+                            "font-size",
+                            &FONT_SIZES,
+                            |v| format!("{v}"),
+                            |s| s.font_size,
+                            |s, v| s.font_size = v,
+                            cx,
+                        ),
                     ),
-                ),
-            ]),
-            group("Tabs", vec![row(
-                "Shrink the tab list on narrow windows",
-                Some("Shows tabs as icons when the page would otherwise get narrower than 600 pixels."),
-                toggle("collapse", collapse, |cx| settings::update(cx, |s| s.collapse_when_narrow = !s.collapse_when_narrow)),
-            ).keywords("sidebar collapse")]),
+                    row(
+                        "Smallest font size",
+                        Some("Text smaller than this is enlarged."),
+                        self.numbers(
+                            "minimum-font-size",
+                            &MINIMUM_FONT_SIZES,
+                            |v| if v == 0 { "No limit".into() } else { format!("{v}") },
+                            |s| s.minimum_font_size,
+                            |s, v| s.minimum_font_size = v,
+                            cx,
+                        ),
+                    ),
+                ],
+            ),
+            group(
+                "Tabs",
+                vec![
+                    row(
+                        "Shrink the tab list on narrow windows",
+                        Some("Shows tabs as icons when the page would otherwise get narrower than 600 pixels."),
+                        toggle("collapse", collapse, |cx| {
+                            settings::update(cx, |s| s.collapse_when_narrow = !s.collapse_when_narrow)
+                        }),
+                    )
+                    .keywords("sidebar collapse"),
+                ],
+            ),
         ]
     }
 
@@ -1002,23 +1082,38 @@ impl SettingsPage {
                 .into_any_element();
             item(&format!("{label} {value}"), element)
         };
-        let blocklists =
-            self.about.blocklists.clone().map(|r| format!("uBlock Origin Lite {r}")).unwrap_or_else(|| "Not downloaded yet".into());
+        let blocklists = self
+            .about
+            .blocklists
+            .clone()
+            .map(|r| format!("uBlock Origin Lite {r}"))
+            .unwrap_or_else(|| "Not downloaded yet".into());
         let note = |text: &'static str| {
-            item(text, div().px(px(16.)).py(px(12.)).text_size(px(14.)).text_color(rgb(SOFT)).child(text).into_any_element())
+            item(
+                text,
+                div().px(px(16.)).py(px(12.)).text_size(px(14.)).text_color(rgb(SOFT)).child(text).into_any_element(),
+            )
         };
         vec![
-            group("Michi", vec![
-                fact("Version", env!("CARGO_PKG_VERSION").into()),
-                fact("WebKit", self.about.webkit.clone()),
-                fact("Ad blocking lists", blocklists),
-            ]),
-            group("Licences", vec![
-                note("Michi is free software under the MIT licence."),
-                note("Pages are drawn by WPE WebKit, under the LGPL and BSD licences."),
-                note("Icons are from Lucide, under the ISC licence."),
-                note("Ad blocking uses uBlock Origin Lite's lists (GPL and CC BY-SA), downloaded while Michi runs and never shipped with it."),
-            ]),
+            group(
+                "Michi",
+                vec![
+                    fact("Version", env!("CARGO_PKG_VERSION").into()),
+                    fact("WebKit", self.about.webkit.clone()),
+                    fact("Ad blocking lists", blocklists),
+                ],
+            ),
+            group(
+                "Licences",
+                vec![
+                    note("Michi is free software under the MIT licence."),
+                    note("Pages are drawn by WPE WebKit, under the LGPL and BSD licences."),
+                    note("Icons are from Lucide, under the ISC licence."),
+                    note(
+                        "Ad blocking uses uBlock Origin Lite's lists (GPL and CC BY-SA), downloaded while Michi runs and never shipped with it.",
+                    ),
+                ],
+            ),
         ]
     }
 }
@@ -1034,73 +1129,69 @@ impl Render for SettingsPage {
             ("Search results".to_string(), self.render_search(&query, cx))
         } else {
             let (heading, blocks) = match self.section {
-            Section::General => ("General".to_string(), self.render_general(cx)),
-            Section::Privacy => ("Privacy and security".into(), self.render_privacy(cx)),
-            Section::Sites => match &self.site {
-                Some(name) => (name.clone(), self.render_sites(cx)),
-                None => ("Sites".into(), self.render_sites(cx)),
-            },
-            Section::Extensions => ("Extensions".into(), self.render_extensions(cx)),
-            Section::Appearance => ("Appearance".into(), self.render_appearance(cx)),
-            Section::About => ("About".into(), self.render_about()),
+                Section::General => ("General".to_string(), self.render_general(cx)),
+                Section::Privacy => ("Privacy and security".into(), self.render_privacy(cx)),
+                Section::Sites => match &self.site {
+                    Some(name) => (name.clone(), self.render_sites(cx)),
+                    None => ("Sites".into(), self.render_sites(cx)),
+                },
+                Section::Extensions => ("Extensions".into(), self.render_extensions(cx)),
+                Section::Appearance => ("Appearance".into(), self.render_appearance(cx)),
+                Section::About => ("About".into(), self.render_about()),
             };
             (heading, blocks.into_iter().map(Block::into_element).collect())
         };
-        div()
-            .size_full()
-            .flex()
-            .bg(rgb(0x121211))
-            .text_color(rgb(TEXT))
-            .child(self.render_nav(cx))
-            .child(
-                div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().child(
-                    div()
-                        .w_full()
-                        .max_w(px(720.))
-                        .mx_auto()
-                        .px(px(32.))
-                        .pt(px(28.))
-                        .pb(px(48.))
-                        .flex()
-                        .flex_col()
-                        .gap(px(28.))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.))
-                                .when(!searching && self.section == Section::Sites && self.site.is_some(), |head| {
-                                    head.child(
-                                        div()
-                                            .id("sites-back")
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(4.))
-                                            .ml(px(-4.))
-                                            .text_size(px(13.))
-                                            .text_color(rgb(SOFT))
-                                            .hover(|s| s.text_color(rgb(TEXT_STRONG)))
-                                            .child(svg().path("icons/chevron-left.svg").size(px(14.)).text_color(rgb(MUTED)))
-                                            .child("All sites")
-                                            .on_click(cx.listener(|page, _, _, cx| {
-                                                page.site = None;
-                                                page.forgetting = false;
-                                                page.open = None;
-                                                cx.notify();
-                                            })),
-                                    )
-                                })
-                                .child(
+        div().size_full().flex().bg(rgb(0x121211)).text_color(rgb(TEXT)).child(self.render_nav(cx)).child(
+            div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().child(
+                div()
+                    .w_full()
+                    .max_w(px(720.))
+                    .mx_auto()
+                    .px(px(32.))
+                    .pt(px(28.))
+                    .pb(px(48.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(28.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .when(!searching && self.section == Section::Sites && self.site.is_some(), |head| {
+                                head.child(
                                     div()
-                                        .text_size(px(22.))
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(TEXT_STRONG))
-                                        .child(heading),
-                                ),
-                        )
-                        .children(groups),
-                ),
-            )
+                                        .id("sites-back")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.))
+                                        .ml(px(-4.))
+                                        .text_size(px(13.))
+                                        .text_color(rgb(SOFT))
+                                        .hover(|s| s.text_color(rgb(TEXT_STRONG)))
+                                        .child(
+                                            svg().path("icons/chevron-left.svg").size(px(14.)).text_color(rgb(MUTED)),
+                                        )
+                                        .child("All sites")
+                                        .on_click(cx.listener(|page, _, _, cx| {
+                                            page.site = None;
+                                            page.forgetting = false;
+                                            page.open = None;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .text_size(px(22.))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT_STRONG))
+                                    .child(heading),
+                            ),
+                    )
+                    .children(groups),
+            ),
+        )
     }
 }
 
@@ -1163,19 +1254,21 @@ fn card(heading: SharedString, rows: Vec<AnyElement>) -> AnyElement {
         .flex_col()
         .gap(px(10.))
         .when(!heading.is_empty(), |card| {
-            card.child(div().pl(px(2.)).text_size(px(13.)).font_weight(gpui::FontWeight::MEDIUM).text_color(rgb(MUTED)).child(heading))
+            card.child(
+                div()
+                    .pl(px(2.))
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(rgb(MUTED))
+                    .child(heading),
+            )
         })
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .rounded(px(10.))
-                .bg(rgb(PANEL))
-                .border_1()
-                .border_color(rgb(LINE))
-                .children(rows.into_iter().enumerate().map(move |(i, r)| {
-                    div().when(i + 1 < count, |d| d.border_b_1().border_color(rgb(LINE))).child(r)
-                })),
+            div().flex().flex_col().rounded(px(10.)).bg(rgb(PANEL)).border_1().border_color(rgb(LINE)).children(
+                rows.into_iter()
+                    .enumerate()
+                    .map(move |(i, r)| div().when(i + 1 < count, |d| d.border_b_1().border_color(rgb(LINE))).child(r)),
+            ),
         )
         .into_any_element()
 }
@@ -1192,7 +1285,11 @@ fn group_without_heading(rows: Vec<Item>) -> AnyElement {
         .bg(rgb(PANEL))
         .border_1()
         .border_color(rgb(LINE))
-        .children(rows.into_iter().enumerate().map(move |(i, r)| div().when(i + 1 < count, |d| d.border_b_1().border_color(rgb(LINE))).child(r)))
+        .children(
+            rows.into_iter()
+                .enumerate()
+                .map(move |(i, r)| div().when(i + 1 < count, |d| d.border_b_1().border_color(rgb(LINE))).child(r)),
+        )
         .into_any_element()
 }
 

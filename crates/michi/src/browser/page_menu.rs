@@ -137,16 +137,19 @@ impl Browser {
                         .items_center()
                         .rounded(px(6.))
                         .when(enabled, |item| {
-                            item.hover(|s| s.bg(rgb(SELECTED))).on_click(cx.listener(
-                                move |b, _: &ClickEvent, window, cx| b.run(command.clone(), window, cx),
-                            ))
+                            item.hover(|s| s.bg(rgb(SELECTED))).on_click(
+                                cx.listener(move |b, _: &ClickEvent, window, cx| b.run(command.clone(), window, cx)),
+                            )
                         })
                         .when(!enabled, |item| item.opacity(0.45))
                         .child(label),
                 );
             }
         }
-        Some(deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(list)).into_any_element())
+        Some(
+            deferred(anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(list))
+                .into_any_element(),
+        )
     }
 }
 
