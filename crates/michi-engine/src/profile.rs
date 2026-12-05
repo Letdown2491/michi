@@ -3,6 +3,7 @@
 
 use std::ffi::{CStr, CString};
 use std::path::Path;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
@@ -12,12 +13,16 @@ use wpe_webkit_sys as wk;
 
 use crate::downloads::Downloads;
 use crate::filters::ContentFilter;
+use crate::https::HttpsOnly;
 
 pub struct Profile {
     pub(crate) session: *mut wk::WebKitNetworkSession,
     /// Shared by every page in the profile, so content filters apply to all.
     pub(crate) content_manager: *mut wk::WebKitUserContentManager,
     pub(crate) downloads: Rc<Downloads>,
+    pub(crate) https: Rc<HttpsOnly>,
+    /// The Global Privacy Control script, while it's on.
+    pub(crate) gpc_script: RefCell<Option<*mut wk::WebKitUserScript>>,
 }
 
 impl Profile {
@@ -64,7 +69,9 @@ impl Profile {
             wk::webkit_website_data_manager_set_favicons_enabled(manager, GTRUE);
         }
         let downloads = Downloads::new(session, downloads_dir.to_path_buf());
-        Self { session, content_manager, downloads }
+        let profile = Self { session, content_manager, downloads, https: Rc::default(), gpc_script: RefCell::new(None) };
+        profile.share_https();
+        profile
     }
 
     /// Makes `filter` the profile's content blocker, replacing any other.
@@ -93,6 +100,9 @@ impl Profile {
 impl Drop for Profile {
     fn drop(&mut self) {
         unsafe {
+            if let Some(script) = self.gpc_script.take() {
+                wk::webkit_user_script_unref(script);
+            }
             g_object_unref(self.content_manager.cast());
             g_object_unref(self.session.cast());
         }

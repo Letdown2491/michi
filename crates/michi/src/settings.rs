@@ -26,6 +26,16 @@ pub struct Settings {
     pub minimum_font_size: u32,
     /// Whether the tab list shrinks to icons when the page would get narrow.
     pub collapse_when_narrow: bool,
+    pub ad_blocking: bool,
+    pub block_cookie_notices: bool,
+    pub block_annoyances: bool,
+    pub block_malware: bool,
+    pub cookies: Cookies,
+    pub tracking_prevention: bool,
+    pub global_privacy_control: bool,
+    pub https_only: bool,
+    /// Whether cookies and site data are deleted when Michi closes.
+    pub forget_on_close: bool,
 }
 
 impl Default for Settings {
@@ -40,6 +50,15 @@ impl Default for Settings {
             font_size: 16,
             minimum_font_size: 0,
             collapse_when_narrow: true,
+            ad_blocking: true,
+            block_cookie_notices: false,
+            block_annoyances: false,
+            block_malware: true,
+            cookies: Cookies::BlockCrossSite,
+            tracking_prevention: true,
+            global_privacy_control: true,
+            https_only: true,
+            forget_on_close: false,
         }
     }
 }
@@ -108,7 +127,42 @@ impl Choice for PageColors {
     ];
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cookies {
+    BlockCrossSite,
+    AllowAll,
+    BlockAll,
+}
+
+impl Choice for Cookies {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Cookies::BlockCrossSite, "block-cross-site", "Block cross-site cookies"),
+        (Cookies::AllowAll, "allow-all", "Allow all cookies"),
+        (Cookies::BlockAll, "block-all", "Block all cookies"),
+    ];
+}
+
 impl Settings {
+    /// The ad blocking lists to use, or `None` when blocking is off.
+    pub fn blocklists(&self) -> Option<Vec<&'static str>> {
+        use crate::blocklists::{ADS, ANNOYANCES, COOKIE_NOTICES, MALWARE};
+        if !self.ad_blocking {
+            return None;
+        }
+        let mut lists = ADS.to_vec();
+        if self.block_cookie_notices {
+            lists.extend(COOKIE_NOTICES);
+        }
+        if self.block_annoyances {
+            lists.extend(ANNOYANCES);
+        }
+        if self.block_malware {
+            lists.extend(MALWARE);
+        }
+        Some(lists)
+    }
+
     /// The search address, with `%s` where the words go.
     pub fn search_template(&self) -> &str {
         match self.search {

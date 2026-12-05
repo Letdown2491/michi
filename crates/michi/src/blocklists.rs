@@ -2,10 +2,10 @@
 //!
 //! uBOL publishes its lists, already converted from EasyList, EasyPrivacy and
 //! uBlock's own filters, as declarativeNetRequest JSON in every release.
-//! Michi downloads the lists uBOL enables by default, converts them to
+//! Michi downloads the lists chosen in the settings, converts them to
 //! WebKit's format and compiles them into the content filter store. Startup
 //! loads the compiled lists from disk; a check for a newer release runs at
-//! most once a day, in the background.
+//! most once a day, in the background, and whenever the choice changes.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -15,13 +15,24 @@ use anyhow::{Context as _, Result};
 use michi_engine::{FilterStore, Profile, rules};
 
 const REPO: &str = "uBlockOrigin/uBOL-home";
-const LISTS: [&str; 3] = ["ublock-filters", "easylist", "easyprivacy"];
+/// The lists for ads and trackers, always used when blocking is on.
+pub const ADS: [&str; 3] = ["ublock-filters", "easylist", "easyprivacy"];
+/// Cookie consent banners.
+pub const COOKIE_NOTICES: [&str; 1] = ["annoyances-cookies"];
+/// Pop-ups, newsletter prompts, notification requests and social buttons.
+pub const ANNOYANCES: [&str; 5] =
+    ["annoyances-overlays", "annoyances-others", "annoyances-notifications", "annoyances-widgets", "annoyances-social"];
+/// Sites known for malware and scams.
+pub const MALWARE: [&str; 2] = ["ublock-badware", "urlhaus-full"];
 const FILTER_ID: &str = "ubol";
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// Loads the stored lists into `profile`, then updates them if they're due.
-/// `dir` holds the compiled lists and a note of which release they're from.
-pub async fn run(profile: Rc<Profile>, dir: PathBuf) {
+/// Loads the stored lists into `profile`, then updates them if they're due
+/// or `lists` changed. `dir` holds the compiled lists and a note of which
+/// release they're from. `wanted` says whether this run's lists are still the
+/// chosen ones; once it's false, nothing is applied.
+pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, wanted: impl Fn() -> bool + 'static) {
+    let wanted = Rc::new(wanted);
     let store = match FilterStore::new(&dir.join("compiled")) {
         Ok(store) => Rc::new(store),
         Err(error) => {
@@ -37,9 +48,10 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf) {
         let profile = profile.clone();
         let updated = updated.clone();
         let stamp = stamp.clone();
+        let wanted = wanted.clone();
         store.load(FILTER_ID, move |result| match result {
             // An update that finished first wins.
-            Ok(filter) if !updated.get() => {
+            Ok(filter) if !updated.get() && wanted() => {
                 profile.set_content_filter(&filter);
                 log::info!("blocking ads with uBlock Origin Lite {}", stamp.as_deref().unwrap_or("lists").trim());
             }
@@ -48,7 +60,7 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf) {
         });
     }
 
-    let current = stamp.as_deref().map(str::trim).filter(|s| s.ends_with(&version_suffix()));
+    let current = stamp.as_deref().map(str::trim).filter(|s| s.ends_with(&version_suffix(&lists)));
     if current.is_some() && !due(&stamp_path) {
         return;
     }
@@ -58,7 +70,7 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf) {
     std::thread::Builder::new()
         .name("blocklists".into())
         .spawn(move || {
-            tx.send_blocking(fetch(current.as_deref())).ok();
+            tx.send_blocking(fetch(current.as_deref(), &lists)).ok();
         })
         .expect("couldn't start a thread");
 
@@ -76,6 +88,7 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf) {
             );
             let started = std::time::Instant::now();
             store.compile(FILTER_ID, update.json, move |result| match result {
+                Ok(_) if !wanted() => {}
                 Ok(filter) => {
                     updated.set(true);
                     profile.set_content_filter(&filter);
@@ -100,8 +113,15 @@ struct Update {
     skipped: usize,
 }
 
-fn version_suffix() -> String {
-    format!(" converter {}", rules::CONVERTER_VERSION)
+/// What the stamp records besides the release: the converter's version and
+/// the lists, so changing either compiles again.
+fn version_suffix(lists: &[&str]) -> String {
+    format!(" converter {} lists {}", rules::CONVERTER_VERSION, lists.join(","))
+}
+
+/// The release a stamp names.
+pub fn release(stamp: &str) -> Option<&str> {
+    stamp.split_whitespace().next()
 }
 
 fn due(stamp_path: &Path) -> bool {
@@ -120,7 +140,7 @@ fn touch(path: &Path) {
 
 /// Finds uBOL's latest release and, unless it's `current`, downloads and
 /// converts its lists. Runs on a background thread.
-fn fetch(current: Option<&str>) -> Result<Option<Update>> {
+fn fetch(current: Option<&str>, lists: &[&str]) -> Result<Option<Update>> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(120)))
         .user_agent("Michi")
@@ -145,12 +165,12 @@ fn fetch(current: Option<&str>) -> Result<Option<Update>> {
         !tag.is_empty() && tag.chars().all(|c| c.is_ascii_alphanumeric() || c == '.'),
         "unexpected release tag {tag:?}"
     );
-    let stamp = format!("{tag}{}", version_suffix());
+    let stamp = format!("{tag}{}", version_suffix(lists));
     if current == Some(stamp.as_str()) {
         return Ok(None);
     }
 
-    let lists = LISTS
+    let lists = lists
         .iter()
         .map(|list| get(&format!("https://raw.githubusercontent.com/{REPO}/{tag}/chromium/rulesets/main/{list}.json")))
         .collect::<Result<Vec<_>>>()?;

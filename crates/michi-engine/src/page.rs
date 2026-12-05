@@ -55,6 +55,8 @@ impl Page {
     ) -> Result<Self> {
         unsafe {
             anyhow::ensure!(!web_view.is_null(), "WebKit created no web view");
+            // HTTPS-only goes first, so its upgrades happen before anything else.
+            crate::https::watch(web_view);
             connect(web_view.cast(), c"decide-policy", decide_policy as *const (), ptr::null_mut(), None);
             let view = wk::webkit_web_view_get_wpe_view(web_view) as *mut ffi::WPEView;
             anyhow::ensure!(!view.is_null(), "WebKit created no WPE view");
@@ -147,6 +149,7 @@ impl Page {
     }
 
     pub fn load_uri(&self, uri: &str) {
+        let uri = crate::https::address_for(self.web_view, uri);
         let uri = CString::new(uri).unwrap_or_default();
         unsafe { wk::webkit_web_view_load_uri(self.web_view, uri.as_ptr()) }
         crate::wake();
@@ -404,7 +407,9 @@ impl Page {
     pub fn uri(&self) -> Option<String> {
         unsafe {
             let uri = wk::webkit_web_view_get_uri(self.web_view);
-            (!uri.is_null()).then(|| std::ffi::CStr::from_ptr(uri).to_string_lossy().into_owned())
+            (!uri.is_null()).then(|| {
+                crate::https::shown_uri(self.web_view, std::ffi::CStr::from_ptr(uri).to_string_lossy().into_owned())
+            })
         }
     }
 

@@ -10,6 +10,11 @@ use gpui::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 use super::{LINE, MUTED, PANEL, SELECTED, TEXT, TEXT_STRONG};
+use std::rc::Rc;
+use std::time::Duration;
+
+use michi_engine::{ClearData, Profile};
+
 use crate::settings::{self, Choice, Search, SettingsStore};
 
 /// The address of the settings tab.
@@ -31,13 +36,15 @@ pub(super) struct About {
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     General,
+    Privacy,
     Appearance,
     About,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str, &'static str); 3] = [
+    const ALL: [(Section, &'static str, &'static str); 4] = [
         (Section::General, "General", "icons/sliders-horizontal.svg"),
+        (Section::Privacy, "Privacy and security", "icons/shield.svg"),
         (Section::Appearance, "Appearance", "icons/palette.svg"),
         (Section::About, "About", "icons/info.svg"),
     ];
@@ -54,13 +61,40 @@ pub(super) struct SettingsPage {
     open: Option<&'static str>,
     search_address: Entity<InputState>,
     about: About,
+    profile: Rc<Profile>,
+    /// The Clear browsing data form, while it's open.
+    clearing: Option<Clearing>,
 }
+
+/// The choices in the Clear browsing data form.
+struct Clearing {
+    range: &'static str,
+    site_data: bool,
+    cache: bool,
+    state: ClearState,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ClearState {
+    Choosing,
+    Working,
+    Done,
+    Failed,
+}
+
+const RANGES: [(&str, &str, Option<u64>); 5] = [
+    ("hour", "The last hour", Some(60 * 60)),
+    ("day", "The last day", Some(24 * 60 * 60)),
+    ("week", "The last week", Some(7 * 24 * 60 * 60)),
+    ("month", "The last four weeks", Some(28 * 24 * 60 * 60)),
+    ("all", "Everything", None),
+];
 
 /// A dropdown's choices: what's stored, and what's shown.
 type Options = Vec<(SharedString, SharedString)>;
 
 impl SettingsPage {
-    pub(super) fn new(about: About, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(about: About, profile: Rc<Profile>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let current = settings::get(cx).custom_search.clone();
         let search_address = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("https://example.org/search?q=%s");
@@ -75,7 +109,7 @@ impl SettingsPage {
         })
         .detach();
         cx.observe_global::<SettingsStore>(|_, cx| cx.notify()).detach();
-        Self { section: Section::General, open: None, search_address, about }
+        Self { section: Section::General, open: None, search_address, about, profile, clearing: None }
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -120,7 +154,7 @@ impl SettingsPage {
         id: &'static str,
         options: Options,
         current: SharedString,
-        pick: impl Fn(&str, &mut App) + 'static,
+        pick: impl Fn(&mut Self, &str, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let open = self.open == Some(id);
@@ -170,7 +204,7 @@ impl SettingsPage {
                     )
                     .child(label)
                     .on_click(cx.listener(move |page, _: &ClickEvent, _, cx| {
-                        pick(&key, cx);
+                        pick(page, &key, cx);
                         page.open = None;
                         cx.notify();
                     }))
@@ -217,7 +251,7 @@ impl SettingsPage {
             id,
             options,
             current,
-            move |key, cx| {
+            move |_, key, cx| {
                 if let Some(value) = C::from_key(key) {
                     settings::update(cx, |s| set(s, value));
                 }
@@ -241,7 +275,7 @@ impl SettingsPage {
             id,
             options,
             current,
-            move |key, cx| {
+            move |_, key, cx| {
                 if let Ok(value) = key.parse() {
                     settings::update(cx, |s| set(s, value));
                 }
@@ -321,7 +355,7 @@ impl SettingsPage {
                     "zoom",
                     ZOOMS.iter().map(|z| (SharedString::from(z.to_string()), SharedString::from(percent(*z)))).collect(),
                     s.default_zoom.to_string().into(),
-                    |key, cx| {
+                    |_, key, cx| {
                         if let Ok(zoom) = key.parse() {
                             settings::update(cx, |s| s.default_zoom = zoom);
                         }
@@ -330,6 +364,197 @@ impl SettingsPage {
                 ),
             )]),
         ]
+    }
+
+    fn render_privacy(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let s = settings::get(cx).clone();
+        let switch = |id: &'static str, on: bool, flip: fn(&mut settings::Settings)| {
+            toggle(id, on, move |cx| settings::update(cx, flip))
+        };
+        let mut blocking = vec![row(
+            "Block ads and trackers",
+            Some("Uses uBlock Origin Lite's lists, which are updated daily."),
+            switch("ad-blocking", s.ad_blocking, |s| s.ad_blocking = !s.ad_blocking),
+        )];
+        if s.ad_blocking {
+            blocking.extend([
+                row(
+                    "Block malware and scam sites",
+                    None,
+                    switch("block-malware", s.block_malware, |s| s.block_malware = !s.block_malware),
+                ),
+                row(
+                    "Hide cookie notices",
+                    Some("Most sites then use their default, which often means fewer cookies."),
+                    switch("block-cookie-notices", s.block_cookie_notices, |s| s.block_cookie_notices = !s.block_cookie_notices),
+                ),
+                row(
+                    "Hide other annoyances",
+                    Some("Newsletter pop-ups, notification prompts, chat widgets and social media buttons."),
+                    switch("block-annoyances", s.block_annoyances, |s| s.block_annoyances = !s.block_annoyances),
+                ),
+            ]);
+        }
+        vec![
+            group("Ad blocking", blocking),
+            group("Cookies and tracking", vec![
+                row(
+                    "Cookies",
+                    Some("Cross-site cookies let companies follow you from site to site. Blocking them rarely breaks anything."),
+                    self.choice("cookies", |s| s.cookies, |s, v| s.cookies = v, cx),
+                ),
+                row(
+                    "Tracking prevention",
+                    Some("Limits what sites recognised as trackers can store and see."),
+                    switch("tracking-prevention", s.tracking_prevention, |s| s.tracking_prevention = !s.tracking_prevention),
+                ),
+                row(
+                    "Ask sites not to sell or share your data",
+                    Some("Tells sites through Global Privacy Control. In some places, sites are required to honour it."),
+                    switch("gpc", s.global_privacy_control, |s| s.global_privacy_control = !s.global_privacy_control),
+                ),
+            ]),
+            group("Connections", vec![row(
+                "Always use secure connections",
+                Some("Loads sites over HTTPS. If a site doesn't support it, Michi asks before continuing."),
+                switch("https-only", s.https_only, |s| s.https_only = !s.https_only),
+            )]),
+            group("Browsing data", self.render_browsing_data(&s, cx)),
+        ]
+    }
+
+    fn render_browsing_data(&self, s: &settings::Settings, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut rows = vec![row(
+            "Delete cookies and site data when Michi closes",
+            Some("You'll be signed out of sites each time. Tabs still come back."),
+            toggle("forget-on-close", s.forget_on_close, |cx| settings::update(cx, |s| s.forget_on_close = !s.forget_on_close)),
+        )];
+        let Some(clearing) = &self.clearing else {
+            rows.push(row(
+                "Clear browsing data",
+                Some("Remove cookies, site data and cached files."),
+                button("clear-open", "Clear…")
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.clearing =
+                            Some(Clearing { range: "hour", site_data: true, cache: true, state: ClearState::Choosing });
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            ));
+            return rows;
+        };
+        let state = clearing.state;
+        let ranges = RANGES.iter().map(|(key, label, _)| (SharedString::from(*key), SharedString::from(*label))).collect();
+        let range_select = self.select(
+            "clear-range",
+            ranges,
+            clearing.range.into(),
+            |page, key, _| {
+                if let Some(clearing) = &mut page.clearing
+                    && let Some((range, ..)) = RANGES.iter().find(|(k, ..)| *k == key)
+                {
+                    clearing.range = range;
+                    clearing.state = ClearState::Choosing;
+                }
+            },
+            cx,
+        );
+        let checkbox = |id: &'static str, label: &'static str, about: &'static str, on: bool, flip: fn(&mut Clearing)| {
+            div()
+                .id(id)
+                .flex()
+                .items_start()
+                .gap(px(10.))
+                .child(checkmark(on))
+                .child(div().flex().flex_col().gap(px(2.)).child(title(label)).child(description(about)))
+                .on_click(cx.listener(move |page, _, _, cx| {
+                    if let Some(clearing) = &mut page.clearing {
+                        flip(clearing);
+                        cx.notify();
+                    }
+                }))
+        };
+        let nothing = !clearing.site_data && !clearing.cache;
+        let status = match state {
+            ClearState::Choosing => None,
+            ClearState::Working => Some("Clearing…"),
+            ClearState::Done => Some("Cleared."),
+            ClearState::Failed => Some("Something went wrong. Some data may not have been cleared."),
+        };
+        rows.push(
+            div()
+                .px(px(16.))
+                .py(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(14.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(24.))
+                        .child(title("Clear browsing data from"))
+                        .child(range_select),
+                )
+                .child(checkbox(
+                    "clear-site-data",
+                    "Cookies and site data",
+                    "Signs you out of most sites.",
+                    clearing.site_data,
+                    |c| c.site_data = !c.site_data,
+                ))
+                .child(checkbox("clear-cache", "Cached files and images", "Pages may load more slowly the first time.", clearing.cache, |c| {
+                    c.cache = !c.cache
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .gap(px(8.))
+                        .children(status.map(|text| div().mr_auto().child(description(text))))
+                        .child(button("clear-cancel", if state == ClearState::Done { "Close" } else { "Cancel" }).on_click(
+                            cx.listener(|page, _, _, cx| {
+                                page.clearing = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .when(state != ClearState::Done, |buttons| {
+                            buttons.child(
+                                primary_button("clear-confirm", "Clear data")
+                                    .when(nothing || state == ClearState::Working, |b| b.opacity(0.45))
+                                    .when(!nothing && state != ClearState::Working, |b| {
+                                        b.on_click(cx.listener(|page, _, _, cx| page.clear(cx)))
+                                    }),
+                            )
+                        }),
+                )
+                .into_any_element(),
+        );
+        rows
+    }
+
+    fn clear(&mut self, cx: &mut Context<Self>) {
+        let Some(clearing) = &mut self.clearing else { return };
+        clearing.state = ClearState::Working;
+        let within = RANGES.iter().find(|(key, ..)| *key == clearing.range).and_then(|(_, _, secs)| *secs).map(Duration::from_secs);
+        let (tx, rx) = async_channel::bounded(1);
+        self.profile.clear_data(ClearData { site_data: clearing.site_data, cache: clearing.cache }, within, move |ok| {
+            tx.try_send(ok).ok();
+        });
+        cx.spawn(async move |page, cx| {
+            let ok = rx.recv().await.unwrap_or(false);
+            page.update(cx, |page, cx| {
+                if let Some(clearing) = &mut page.clearing {
+                    clearing.state = if ok { ClearState::Done } else { ClearState::Failed };
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     fn render_appearance(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -405,6 +630,7 @@ impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (heading, groups) = match self.section {
             Section::General => ("General", self.render_general(cx)),
+            Section::Privacy => ("Privacy and security", self.render_privacy(cx)),
             Section::Appearance => ("Appearance", self.render_appearance(cx)),
             Section::About => ("About", self.render_about()),
         };
@@ -502,6 +728,38 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
         .text_size(px(14.))
         .text_color(rgb(TEXT_STRONG))
         .child(label)
+}
+
+/// A button for the one thing a form is for.
+fn primary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(34.))
+        .px(px(14.))
+        .flex()
+        .items_center()
+        .rounded(px(7.))
+        .bg(rgb(TEXT))
+        .hover(|s| s.bg(rgb(TEXT_STRONG)))
+        .text_size(px(14.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(rgb(0x121211))
+        .child(label)
+}
+
+/// A tick box.
+fn checkmark(on: bool) -> impl IntoElement {
+    div()
+        .mt(px(1.))
+        .size(px(18.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .border_1()
+        .border_color(rgb(if on { TEXT } else { 0x5a5852 }))
+        .when(on, |b| b.bg(rgb(TEXT)).child(svg().path("icons/check.svg").size(px(13.)).text_color(rgb(0x121211))))
 }
 
 /// An on/off switch.

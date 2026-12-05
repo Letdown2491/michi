@@ -13,7 +13,7 @@ use gpui::{
     anchored, canvas, deferred, div, prelude::*, px, rgb, svg,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use michi_engine::{Button, Engine, Modifiers, NewPage, Page, Profile, Security};
+use michi_engine::{CookiePolicy, Button, Engine, Modifiers, NewPage, Page, Profile, Security};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::presenter::Presenter;
@@ -157,6 +157,9 @@ pub struct Browser {
     find: FindState,
     zoom: ZoomStore,
     settings_page: Entity<SettingsPage>,
+    /// The ad blocking lists in use, and a count of changes to them.
+    blocklists: Option<Vec<&'static str>>,
+    blocklists_generation: Rc<Cell<u64>>,
     /// niri's answer to whether the window floats; `None` outside niri.
     niri_floating: Option<bool>,
 }
@@ -164,9 +167,22 @@ pub struct Browser {
 impl Browser {
     pub fn new(uri: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
         let engine = Rc::new(Engine::new()?);
+        let (data_dir, cache_dir) = profile_dirs();
+        cx.set_global(SettingsStore::load(&data_dir));
+        if settings::get(cx).forget_on_close {
+            // Also done as Michi closes, but WebKit may still be writing then.
+            michi_engine::forget_site_data(&data_dir, &cache_dir);
+        }
+        cx.on_app_quit(move |_, cx| {
+            if settings::get(cx).forget_on_close {
+                michi_engine::forget_site_data(&data_dir, &cache_dir);
+            }
+            async {}
+        })
+        .detach();
         let (profile, profile_dir) = open_profile()?;
-        cx.set_global(SettingsStore::load(&profile_dir));
         let profile = Rc::new(profile);
+        let settings_profile = profile.clone();
 
         let display = match window
             .display_handle()
@@ -226,12 +242,6 @@ impl Browser {
         })
         .detach();
 
-        let blocklists_dir = glib::user_cache_dir().join("michi").join("blocklists");
-        cx.spawn({
-            let profile = profile.clone();
-            async move |_, _| blocklists::run(profile, blocklists_dir).await
-        })
-        .detach();
 
         let mut browser = Self {
             engine,
@@ -264,9 +274,11 @@ impl Browser {
                 webkit: michi_engine::webkit_version(),
                 blocklists: std::fs::read_to_string(glib::user_cache_dir().join("michi/blocklists/release"))
                     .ok()
-                    .and_then(|stamp| stamp.split(" converter").next().map(|r| r.trim().to_string())),
-            }, window, cx)),
+                    .and_then(|stamp| blocklists::release(&stamp).map(str::to_string)),
+            }, settings_profile, window, cx)),
             niri_floating: niri::present().then_some(false),
+            blocklists: None,
+            blocklists_generation: Rc::default(),
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -711,9 +723,37 @@ impl Browser {
         for page in self.tabs.iter().filter_map(|tab| tab.page.as_ref()) {
             page.set_font_sizes(settings.font_size, settings.minimum_font_size);
         }
+        self.profile.set_cookie_policy(match settings.cookies {
+            settings::Cookies::BlockCrossSite => CookiePolicy::BlockCrossSite,
+            settings::Cookies::AllowAll => CookiePolicy::AllowAll,
+            settings::Cookies::BlockAll => CookiePolicy::BlockAll,
+        });
+        self.profile.set_tracking_prevention(settings.tracking_prevention);
+        self.profile.set_global_privacy_control(settings.global_privacy_control);
+        self.profile.set_https_only(settings.https_only);
+        let lists = settings.blocklists();
+        if lists != self.blocklists {
+            self.apply_blocklists(lists, cx);
+        }
         self.profile.set_downloads_dir(settings.downloads_dir.clone().unwrap_or_else(settings_page::default_downloads_dir));
         self.reapply_zoom(cx);
         cx.notify();
+    }
+
+    /// Starts blocking with `lists`, or stops blocking.
+    fn apply_blocklists(&mut self, lists: Option<Vec<&'static str>>, cx: &mut Context<Self>) {
+        self.blocklists = lists.clone();
+        self.blocklists_generation.set(self.blocklists_generation.get() + 1);
+        let Some(lists) = lists else {
+            self.profile.clear_content_filter();
+            return;
+        };
+        let generation = self.blocklists_generation.get();
+        let current = self.blocklists_generation.clone();
+        let profile = self.profile.clone();
+        let dir = glib::user_cache_dir().join("michi").join("blocklists");
+        cx.spawn(async move |_, _| blocklists::run(profile, dir, lists, move || current.get() == generation).await)
+            .detach();
     }
 
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
@@ -755,9 +795,13 @@ fn sync_after_dispatch(this: &gpui::WeakEntity<Browser>, window: AnyWindowHandle
 /// The default profile, in the usual XDG places:
 /// `~/.local/share/michi/default`, `~/.cache/michi/default`, and the user's
 /// downloads folder.
+/// Where the profile keeps its data, and its cache.
+fn profile_dirs() -> (PathBuf, PathBuf) {
+    (glib::user_data_dir().join("michi").join("default"), glib::user_cache_dir().join("michi").join("default"))
+}
+
 fn open_profile() -> Result<(Profile, PathBuf)> {
-    let data = glib::user_data_dir().join("michi").join("default");
-    let cache = glib::user_cache_dir().join("michi").join("default");
+    let (data, cache) = profile_dirs();
     let downloads = glib::user_special_dir(glib::UserDirectory::Downloads)
         .unwrap_or_else(|| glib::home_dir().join("Downloads"));
     log::info!("profile at {}, downloads to {}", data.display(), downloads.display());

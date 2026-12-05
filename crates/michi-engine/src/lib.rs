@@ -18,6 +18,8 @@ mod frame;
 mod platform;
 mod favicon;
 mod find;
+mod https;
+mod privacy;
 mod filters;
 mod page;
 mod profile;
@@ -31,6 +33,7 @@ pub use context_menu::{Edit, MenuTarget};
 pub use downloads::DownloadEvent;
 pub use favicon::Icon;
 pub use filters::{ContentFilter, FilterStore};
+pub use privacy::{ClearData, CookiePolicy, forget_site_data};
 pub use profile::Profile;
 
 
