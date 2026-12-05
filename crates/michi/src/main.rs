@@ -20,8 +20,16 @@ use gpui_kit::component::{Root, Theme, ThemeMode};
 
 use browser::Browser;
 
+/// Michi's app ID, as the desktop knows it: the Flatpak's ID and the
+/// window's Wayland app ID.
+const APP_ID: &str = "io.github.Letdown2491.michi";
+
 fn main() -> Result<()> {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // WebKit names its processes after the program name when it's a valid
+    // app ID. Otherwise it makes one up, and inside Flatpak the portal then
+    // refuses to start the sandboxed web processes.
+    glib::set_prgname(Some(APP_ID));
     let uris: Vec<String> = std::env::args().skip(1).collect();
 
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
@@ -32,7 +40,7 @@ fn main() -> Result<()> {
         let bounds = Bounds::centered(None, size(px(1280.), px(844.)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            app_id: Some("org.michi.Michi".into()),
+            app_id: Some(APP_ID.into()),
             // Michi draws its own controls and hides them while tiled. Asking
             // for server-side decorations doesn't work: niri, for one, agrees
             // and then draws no title bar at all.
