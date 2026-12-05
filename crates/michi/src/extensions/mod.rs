@@ -63,23 +63,21 @@ impl Global for ExtensionStore {}
 
 impl ExtensionStore {
     pub fn load(profile_dir: &Path) -> Self {
-        let list = std::fs::read(profile_dir.join("extensions.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        Self { dir: profile_dir.to_path_buf(), list }
+        let mut list: Vec<Installed> = crate::store::load(&profile_dir.join("extensions.json"));
+        list.retain(|e| {
+            let fine = valid_host(&e.host);
+            if !fine {
+                log::warn!("skipping extension {} with a malformed address", e.name);
+            }
+            fine
+        });
+        let store = Self { dir: profile_dir.to_path_buf(), list };
+        store.tidy();
+        store
     }
 
-    fn save(&self) {
-        let path = self.dir.join("extensions.json");
-        let temporary = path.with_extension("json.new");
-        let written = serde_json::to_vec_pretty(&self.list)
-            .map_err(std::io::Error::other)
-            .and_then(|json| std::fs::write(&temporary, json))
-            .and_then(|()| std::fs::rename(&temporary, &path));
-        if let Err(error) = written {
-            log::warn!("couldn't save the extension list: {error}");
-        }
+    fn save(&self) -> std::io::Result<()> {
+        crate::store::save(&self.dir.join("extensions.json"), &self.list, "the extension list")
     }
 
     pub fn files_dir(&self) -> PathBuf {
@@ -90,19 +88,40 @@ impl ExtensionStore {
         self.dir.join("extension-data").join(host)
     }
 
-    /// Adds a downloaded extension, or updates the one with its ID.
+    /// Adds a downloaded extension, or updates the one with its ID. If any
+    /// step fails, what was installed before stays as it was.
     pub fn add(&mut self, downloaded: Downloaded) -> anyhow::Result<()> {
+        let staged = downloaded.dir.clone();
+        let result = self.place(downloaded);
+        if staged.exists() {
+            let _ = std::fs::remove_dir_all(&staged);
+        }
+        result
+    }
+
+    fn place(&mut self, downloaded: Downloaded) -> anyhow::Result<()> {
         let existing = self.list.iter().position(|e| e.id == downloaded.id);
-        let host = existing.map(|i| self.list[i].host.clone()).unwrap_or_else(random_host);
-        let dir = self.files_dir().join(&host);
-        let old = dir.with_extension("old");
-        let _ = std::fs::remove_dir_all(&old);
-        if dir.exists() {
+        let host = existing.map(|i| self.list[i].host.clone()).unwrap_or_else(random_hex);
+        let files = self.files_dir();
+        let dir = files.join(&host);
+        let old = files.join(format!("{host}.old"));
+        std::fs::create_dir_all(&files)?;
+        remove_if_there(&old)?;
+        let had = dir.exists();
+        if had {
             std::fs::rename(&dir, &old)?;
         }
-        std::fs::create_dir_all(self.files_dir())?;
-        std::fs::rename(&downloaded.dir, &dir)?;
-        let _ = std::fs::remove_dir_all(&old);
+        let put_back = |dir: &Path| {
+            let _ = std::fs::remove_dir_all(dir);
+            if had {
+                let _ = std::fs::rename(&old, dir);
+            }
+        };
+        if let Err(error) = std::fs::rename(&downloaded.dir, &dir) {
+            put_back(&dir);
+            return Err(error.into());
+        }
+        let before = self.list.clone();
         match existing {
             Some(i) => {
                 let entry = &mut self.list[i];
@@ -121,21 +140,58 @@ impl ExtensionStore {
                 welcomed: false,
             }),
         }
-        self.save();
+        if let Err(error) = self.save() {
+            self.list = before;
+            put_back(&dir);
+            return Err(anyhow::Error::new(error).context("couldn't save the extension list"));
+        }
+        let _ = std::fs::remove_dir_all(&old);
         Ok(())
     }
 
+    /// Finishes or undoes what a crash interrupted: an update caught
+    /// between moving the old copy aside and the new one in, and downloads
+    /// never installed.
+    fn tidy(&self) {
+        let Ok(entries) = std::fs::read_dir(self.files_dir()) else { return };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(install::STAGING_PREFIX) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            } else if let Some(host) = name.strip_suffix(".old")
+                && valid_host(host)
+            {
+                let current = self.files_dir().join(host);
+                if current.exists() {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                } else if std::fs::rename(entry.path(), &current).is_ok() {
+                    log::info!("restored an extension whose update was cut short");
+                }
+            }
+        }
+    }
+
     pub fn remove(&mut self, host: &str) {
+        if !valid_host(host) {
+            return;
+        }
         self.list.retain(|e| e.host != host);
-        let _ = std::fs::remove_dir_all(self.files_dir().join(host));
-        let _ = std::fs::remove_dir_all(self.data_dir(host));
-        self.save();
+        if self.save().is_err() {
+            return;
+        }
+        for dir in [self.files_dir().join(host), self.data_dir(host)] {
+            if let Err(error) = std::fs::remove_dir_all(&dir)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                log::warn!("couldn't delete {}: {error}", dir.display());
+            }
+        }
     }
 
     pub fn change(&mut self, host: &str, f: impl FnOnce(&mut Installed)) {
         if let Some(entry) = self.list.iter_mut().find(|e| e.host == host) {
             f(entry);
-            self.save();
+            let _ = self.save();
         }
     }
 }
@@ -148,17 +204,26 @@ pub fn update(cx: &mut App, f: impl FnOnce(&mut ExtensionStore)) {
     cx.update_global::<ExtensionStore, _>(|store, _| f(store));
 }
 
-fn random_host() -> String {
+/// 128 random bits in hex: extension addresses, tokens and context IDs.
+/// Without a random source Michi can't keep sites away from extensions, so
+/// it stops rather than carry on with guessable values.
+pub fn random_hex() -> String {
     let mut bytes = [0u8; 16];
-    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
-        use std::io::Read;
-        let _ = file.read_exact(&mut bytes);
-    }
+    getrandom::fill(&mut bytes).expect("the system has no random source");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-pub fn random_token() -> String {
-    random_host()
+fn remove_if_there(dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_dir_all(dir) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `host` has the shape of an extension address, so it's safe to
+/// use in a path.
+pub fn valid_host(host: &str) -> bool {
+    host.len() == 32 && host.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// An extension read from disk, ready to run.

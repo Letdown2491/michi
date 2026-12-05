@@ -88,30 +88,22 @@ pub fn site_key(host: &str) -> &str {
     host.strip_prefix("www.").unwrap_or(host)
 }
 
-fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> T {
-    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
-}
-
-fn write<T: Serialize>(path: &Path, value: &T) {
-    let text = serde_json::to_string_pretty(value).expect("site settings always serialize");
-    let temporary = path.with_extension("json.new");
-    if let Err(error) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, path)) {
-        log::warn!("couldn't save {}: {error}", path.display());
-    }
-}
-
 impl SiteStore {
     pub fn load(profile_dir: &Path) -> Self {
         Self {
             dir: profile_dir.to_path_buf(),
-            zoom: read(&profile_dir.join("zoom.json")),
-            permissions: read(&profile_dir.join("permissions.json")),
+            zoom: crate::store::load(&profile_dir.join("zoom.json")),
+            permissions: crate::store::load(&profile_dir.join("permissions.json")),
         }
     }
 
-    fn save(&self) {
-        write(&self.dir.join("zoom.json"), &self.zoom);
-        write(&self.dir.join("permissions.json"), &self.permissions);
+    fn save(&self, before: (&BTreeMap<String, f64>, &Permissions)) {
+        if *before.0 != self.zoom {
+            let _ = crate::store::save(&self.dir.join("zoom.json"), &self.zoom, "site zoom levels");
+        }
+        if *before.1 != self.permissions {
+            let _ = crate::store::save(&self.dir.join("permissions.json"), &self.permissions, "site permissions");
+        }
     }
 
     /// The zoom for `host`, if it or its site has one.
@@ -246,8 +238,9 @@ pub fn get(cx: &App) -> &SiteStore {
 /// Changes what's remembered about sites, and saves it.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut SiteStore)) {
     cx.update_global::<SiteStore, _>(|store, _| {
+        let (zoom, permissions) = (store.zoom.clone(), store.permissions.clone());
         change(store);
-        store.save();
+        store.save((&zoom, &permissions));
     });
 }
 

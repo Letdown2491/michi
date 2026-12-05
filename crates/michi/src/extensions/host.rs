@@ -76,11 +76,10 @@ pub struct Running {
 impl Running {
     pub fn new(extension: Rc<Extension>, channel: String, data_dir: PathBuf) -> Self {
         let storage_path = data_dir.join("storage.json");
-        let storage: BTreeMap<String, Map<String, Value>> =
-            std::fs::read(&storage_path).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
+        let storage: BTreeMap<String, Map<String, Value>> = crate::store::load(&storage_path);
         Self {
             extension,
-            token: super::random_token(),
+            token: super::random_hex(),
             channel,
             background: None,
             background_loaded: false,

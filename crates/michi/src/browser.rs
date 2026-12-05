@@ -88,6 +88,37 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     ]
 }
 
+/// A bar saying the last save failed, until it's dismissed.
+fn render_save_problem(cx: &mut Context<Browser>) -> Option<impl IntoElement> {
+    let problem = crate::store::problem()?;
+    Some(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(8.))
+            .bg(rgb(RAISED))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .child(div().flex_1().child(problem))
+            .child(
+                div()
+                    .id("dismiss-save-problem")
+                    .cursor_pointer()
+                    .px(px(10.))
+                    .py(px(4.))
+                    .rounded(px(6.))
+                    .hover(|s| s.bg(rgb(LINE)))
+                    .child("Dismiss")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        crate::store::dismiss_problem();
+                        cx.notify();
+                    })),
+            ),
+    )
+}
+
 const STRIP_HEIGHT: f32 = 44.;
 const SIDEBAR_WIDTH: f32 = 252.;
 const COLLAPSED_WIDTH: f32 = 56.;
@@ -1283,7 +1314,17 @@ impl Render for Browser {
                 }
             }))
             .child(sidebar)
-            .child(div().flex_1().min_w_0().flex().flex_col().child(strip).child(progress_bar).child(page_area));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(strip)
+                    .child(progress_bar)
+                    .children(render_save_problem(cx))
+                    .child(page_area),
+            );
 
         root = root.children(self.render_overlays(window));
         if let Some(popup) = self.render_popup(window, cx) {

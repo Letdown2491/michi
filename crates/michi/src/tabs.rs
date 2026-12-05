@@ -163,12 +163,10 @@ impl PinnedStore {
     }
 
     pub fn load(&self) -> Vec<(String, String)> {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return Vec::new() };
-        let Ok(serde_json::Value::Array(items)) = serde_json::from_str(&text) else {
-            log::warn!("couldn't read {}", self.path.display());
-            return Vec::new();
-        };
+        let items: Option<Vec<serde_json::Value>> =
+            crate::store::load_with(&self.path, |bytes| serde_json::from_slice(bytes).ok());
         items
+            .unwrap_or_default()
             .iter()
             .filter_map(|item| {
                 let url = item["url"].as_str()?.to_string();
@@ -180,10 +178,7 @@ impl PinnedStore {
 
     pub fn save<'a>(&self, pinned: impl Iterator<Item = (&'a str, &'a str)>) {
         let items: Vec<_> = pinned.map(|(url, title)| serde_json::json!({ "url": url, "title": title })).collect();
-        let text = serde_json::to_string_pretty(&items).expect("JSON values always serialize");
-        if let Err(error) = std::fs::write(&self.path, text) {
-            log::warn!("couldn't save pinned tabs: {error}");
-        }
+        let _ = crate::store::save(&self.path, &items, "your pinned tabs");
     }
 }
 
@@ -270,16 +265,13 @@ pub struct UiState {
 impl UiState {
     pub fn load(profile_dir: &Path) -> Self {
         let path = profile_dir.join("window.json");
-        let value: serde_json::Value =
-            std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        let value: serde_json::Value = crate::store::load(&path);
         Self { path, sidebar_collapsed: value["sidebar_collapsed"].as_bool().unwrap_or(false) }
     }
 
     pub fn save(&self) {
-        let text = serde_json::json!({ "sidebar_collapsed": self.sidebar_collapsed }).to_string();
-        if let Err(error) = std::fs::write(&self.path, text) {
-            log::warn!("couldn't save window settings: {error}");
-        }
+        let value = serde_json::json!({ "sidebar_collapsed": self.sidebar_collapsed });
+        let _ = crate::store::save(&self.path, &value, "the window settings");
     }
 }
 
@@ -313,12 +305,13 @@ impl SessionStore {
     }
 
     pub fn load(&self) -> Session {
-        let Ok(text) = std::fs::read_to_string(&self.path) else { return Session::default() };
-        *self.written.borrow_mut() = text.clone();
-        parse_session(&text).unwrap_or_else(|| {
-            log::warn!("couldn't read {}", self.path.display());
-            Session::default()
+        crate::store::load_with(&self.path, |bytes| {
+            let text = std::str::from_utf8(bytes).ok()?;
+            let session = parse_session(text)?;
+            *self.written.borrow_mut() = text.to_string();
+            Some(session)
         })
+        .unwrap_or_default()
     }
 
     /// Saves the tabs, if they've changed since the last save.
@@ -327,12 +320,10 @@ impl SessionStore {
         if *self.written.borrow() == text {
             return;
         }
-        // Written beside the old file and moved over it, so a crash mid-write
-        // can't lose the session.
-        let temporary = self.path.with_extension("json.new");
-        match std::fs::write(&temporary, &text).and_then(|()| std::fs::rename(&temporary, &self.path)) {
-            Ok(()) => *self.written.borrow_mut() = text,
-            Err(error) => log::warn!("couldn't save the session: {error}"),
+        let result = crate::store::write(&self.path, text.as_bytes());
+        crate::store::report("your open tabs", &result);
+        if result.is_ok() {
+            *self.written.borrow_mut() = text;
         }
     }
 }

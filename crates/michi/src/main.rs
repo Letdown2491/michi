@@ -10,6 +10,7 @@ mod presenter;
 mod pump;
 mod settings;
 mod sites;
+mod store;
 mod tabs;
 
 use anyhow::Result;

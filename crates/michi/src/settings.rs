@@ -195,22 +195,12 @@ impl Global for SettingsStore {}
 impl SettingsStore {
     pub fn load(profile_dir: &Path) -> Self {
         let path = profile_dir.join("settings.json");
-        let settings = match std::fs::read_to_string(&path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
-                log::warn!("couldn't read {}: {error}", path.display());
-                Settings::default()
-            }),
-            Err(_) => Settings::default(),
-        };
+        let settings = crate::store::load(&path);
         Self { path, settings }
     }
 
     fn save(&self) {
-        let text = serde_json::to_string_pretty(&self.settings).expect("settings always serialize");
-        let temporary = self.path.with_extension("json.new");
-        if let Err(error) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &self.path)) {
-            log::warn!("couldn't save settings: {error}");
-        }
+        let _ = crate::store::save(&self.path, &self.settings, "your settings");
     }
 }
 
