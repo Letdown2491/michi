@@ -11,7 +11,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 
 mod extensions;
 
-use super::{LINE, MUTED, PANEL, SELECTED, TEXT, TEXT_STRONG};
+use crate::theme::*;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -22,12 +22,6 @@ use crate::sites::{self, Decision, Site, SiteStore, permission_title};
 
 /// The address of the settings tab.
 pub(super) const SETTINGS_URI: &str = "michi:settings";
-
-/// Descriptions: softer than titles, but easy to read.
-const SOFT: u32 = 0xb8b3a7;
-/// Controls' fill and border.
-const FIELD: u32 = 0x201f1d;
-const FIELD_LINE: u32 = 0x34332f;
 
 /// Facts for the About page, gathered when Michi starts.
 #[derive(Clone)]
@@ -189,7 +183,7 @@ impl SettingsPage {
                 Section::Sites => {
                     let link = div()
                         .id("search-sites")
-                        .hover(|s| s.bg(rgb(0x1d1c1a)))
+                        .hover(|s| s.bg(rgb(HOVER)))
                         .child(
                             row(
                                 "Zoom, permissions and stored data for each site",
@@ -319,7 +313,7 @@ impl SettingsPage {
                     .text_size(px(14.))
                     .text_color(rgb(if selected { TEXT_STRONG } else { SOFT }))
                     .when(selected, |item| item.bg(rgb(SELECTED)))
-                    .when(!selected, |item| item.hover(|s| s.bg(rgb(0x201f1d)).text_color(rgb(TEXT))))
+                    .when(!selected, |item| item.hover(|s| s.bg(rgb(FIELD)).text_color(rgb(TEXT))))
                     .child(svg().path(icon).size(px(16.)).text_color(rgb(if selected { TEXT_STRONG } else { MUTED })))
                     .child(label)
                     .on_click(cx.listener(move |page, _, window, cx| page.go_to(section, window, cx)))
@@ -352,8 +346,8 @@ impl SettingsPage {
             .rounded(px(7.))
             .bg(rgb(FIELD))
             .border_1()
-            .border_color(rgb(if open { 0x4a4843 } else { FIELD_LINE }))
-            .hover(|s| s.border_color(rgb(0x4a4843)))
+            .border_color(rgb(if open { FIELD_HOVER_LINE } else { FIELD_LINE }))
+            .hover(|s| s.border_color(rgb(FIELD_HOVER_LINE)))
             .text_size(px(14.))
             .text_color(rgb(TEXT_STRONG))
             .child(label)
@@ -398,9 +392,9 @@ impl SettingsPage {
                 .flex()
                 .flex_col()
                 .rounded(px(8.))
-                .bg(rgb(0x1b1a18))
+                .bg(rgb(POPOVER))
                 .border_1()
-                .border_color(rgb(0x3a3936))
+                .border_color(rgb(POPOVER_LINE))
                 .shadow_lg()
                 .text_size(px(14.))
                 .text_color(rgb(TEXT_STRONG))
@@ -576,7 +570,7 @@ impl SettingsPage {
         let mut blocking = vec![
             row(
                 "Block ads and trackers",
-                Some("Uses uBlock Origin Lite's lists, which are updated daily."),
+                Some("Uses uBlock Origin Lite's lists. Michi looks for new ones when it starts, at most once a day."),
                 switch("ad-blocking", s.ad_blocking, |s| s.ad_blocking = !s.ad_blocking),
             )
             .keywords("adblock ublock filters"),
@@ -814,7 +808,7 @@ impl SettingsPage {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .hover(|s| s.bg(rgb(0x1d1c1a)))
+                    .hover(|s| s.bg(rgb(HOVER)))
                     .child(super::site_tile(&format!("https://{name}/"), &name, 24.))
                     .child(
                         div()
@@ -1144,7 +1138,7 @@ impl Render for SettingsPage {
             };
             (heading, blocks.into_iter().map(Block::into_element).collect())
         };
-        div().size_full().flex().bg(rgb(0x121211)).text_color(rgb(TEXT)).child(self.render_nav(cx)).child(
+        div().size_full().flex().bg(rgb(BG)).text_color(rgb(TEXT)).child(self.render_nav(cx)).child(
             div().id("settings-content").flex_1().min_w_0().h_full().overflow_y_scroll().child(
                 div()
                     .w_full()
@@ -1383,7 +1377,7 @@ fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpu
         .bg(rgb(FIELD))
         .border_1()
         .border_color(rgb(FIELD_LINE))
-        .hover(|s| s.border_color(rgb(0x4a4843)).bg(rgb(0x262522)))
+        .hover(|s| s.border_color(rgb(FIELD_HOVER_LINE)).bg(rgb(FIELD_HOVER)))
         .text_size(px(14.))
         .text_color(rgb(TEXT_STRONG))
         .child(label.into())
@@ -1402,7 +1396,7 @@ fn primary_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>
         .hover(|s| s.bg(rgb(TEXT_STRONG)))
         .text_size(px(14.))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(rgb(0x121211))
+        .text_color(rgb(BG))
         .child(label.into())
 }
 
@@ -1418,7 +1412,7 @@ fn checkmark(on: bool) -> impl IntoElement {
         .rounded(px(5.))
         .border_1()
         .border_color(rgb(if on { TEXT } else { 0x5a5852 }))
-        .when(on, |b| b.bg(rgb(TEXT)).child(svg().path("icons/check.svg").size(px(13.)).text_color(rgb(0x121211))))
+        .when(on, |b| b.bg(rgb(TEXT)).child(svg().path("icons/check.svg").size(px(13.)).text_color(rgb(BG))))
 }
 
 /// An on/off switch.
@@ -1433,8 +1427,8 @@ fn toggle(id: impl Into<gpui::ElementId>, on: bool, flip: impl Fn(&mut App) + 's
         .items_center()
         .when(on, |track| track.justify_end())
         .rounded_full()
-        .bg(rgb(if on { TEXT } else { 0x3a3936 }))
-        .child(div().size(px(16.)).rounded_full().bg(rgb(if on { 0x121211 } else { 0xc9c4b8 })))
+        .bg(rgb(if on { TEXT } else { POPOVER_LINE }))
+        .child(div().size(px(16.)).rounded_full().bg(rgb(if on { BG } else { STATUS })))
         .on_click(move |_, _, cx| flip(cx))
         .into_any_element()
 }

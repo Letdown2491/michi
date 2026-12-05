@@ -5,8 +5,9 @@
 use gpui::{AnyElement, Context, ParentElement, Styled, anchored, deferred, div, prelude::*, px, rgb, svg};
 use michi_engine::{Page, Permission, PermissionRequest};
 
-use super::{Browser, LINE, PageEvent, TEXT, TEXT_STRONG};
+use super::{Browser, PageEvent};
 use crate::sites::{self, Decision, permission_noun};
+use crate::theme::*;
 
 /// A question waiting for an answer.
 pub(super) struct Prompt {
@@ -106,26 +107,7 @@ impl Browser {
         let prompt = self.prompts.iter().find(|p| p.tab == self.active)?;
         let tab = prompt.tab;
         let request = &prompt.request;
-        let button = |id: &'static str, label: &'static str, primary: bool| {
-            div()
-                .id(id)
-                .h(px(32.))
-                .px(px(14.))
-                .flex()
-                .items_center()
-                .rounded(px(7.))
-                .text_size(px(13.))
-                .when(primary, |b| {
-                    b.bg(rgb(TEXT))
-                        .text_color(rgb(0x121211))
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .hover(|s| s.bg(rgb(TEXT_STRONG)))
-                })
-                .when(!primary, |b| {
-                    b.border_1().border_color(rgb(0x3a3936)).text_color(rgb(TEXT_STRONG)).hover(|s| s.bg(rgb(0x262522)))
-                })
-                .child(label)
-        };
+        let button = crate::theme::popover_button;
         let card = div()
             .id("permission-prompt")
             .w(px(340.))
@@ -134,9 +116,9 @@ impl Browser {
             .flex_col()
             .gap(px(12.))
             .rounded(px(10.))
-            .bg(rgb(0x1b1a18))
+            .bg(rgb(POPOVER))
             .border_1()
-            .border_color(rgb(0x3a3936))
+            .border_color(rgb(POPOVER_LINE))
             .shadow_lg()
             .text_color(rgb(TEXT_STRONG))
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())

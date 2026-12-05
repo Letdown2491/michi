@@ -21,12 +21,13 @@ use gpui::{
 use michi_engine::{Frame, FrameSink, NewPage, Page, Reply};
 use serde_json::{Value, json};
 
-use super::{Browser, LINE, PANEL, PageEvent, RAISED, SELECTED, TEXT, TEXT_STRONG, modifiers, share_clipboard};
+use super::{Browser, PageEvent, modifiers, share_clipboard};
 use crate::extensions::host::{self, Host, Running, err, ok};
 use crate::extensions::{self, Extension, ExtensionStore, SCHEME, page_scripts};
 use crate::keys;
 use crate::presenter::Presenter;
 use crate::tabs::{Tab, TabSink};
+use crate::theme::*;
 
 /// The window Michi tells extensions about; it has only one.
 const WINDOW_ID: i64 = 1;
@@ -155,7 +156,7 @@ impl Extensions {
         Self {
             host: Host::default(),
             files: Rc::default(),
-            channels: vec![("michi".into(), None)],
+            channels: vec![(extensions::PAGE_CHANNEL.into(), None)],
             channel_of: HashMap::new(),
             popup: None,
             surface,
@@ -1831,9 +1832,7 @@ impl Browser {
                         Some(icon) => {
                             gpui::img(icon).size(px(18.)).when(waiting, |i| i.opacity(0.55)).into_any_element()
                         }
-                        None => {
-                            svg().path("icons/puzzle.svg").size(px(16.)).text_color(rgb(0xc9c4b8)).into_any_element()
-                        }
+                        None => svg().path("icons/puzzle.svg").size(px(16.)).text_color(rgb(STATUS)).into_any_element(),
                     })
                     .when(!badge.is_empty(), |b| {
                         b.child(
@@ -1944,7 +1943,7 @@ impl Browser {
             .flex()
             .flex_col()
             .border_1()
-            .border_color(rgb(0x3a3936))
+            .border_color(rgb(POPOVER_LINE))
             .shadow_lg()
             .on_key_down(cx.listener(move |browser, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
@@ -2025,19 +2024,7 @@ fn wants_sites(extension: &Extension) -> bool {
 }
 
 fn popup_button(id: &'static str, label: &str, primary: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .h(px(28.))
-        .px(px(10.))
-        .flex()
-        .items_center()
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .when(primary, |b| b.bg(rgb(TEXT)).text_color(rgb(0x121211)).hover(|s| s.bg(rgb(TEXT_STRONG))))
-        .when(!primary, |b| {
-            b.border_1().border_color(rgb(0x3a3936)).text_color(rgb(TEXT_STRONG)).hover(|s| s.bg(rgb(RAISED)))
-        })
-        .child(label.to_string())
+    crate::theme::popover_button(id, label.to_string(), primary)
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 

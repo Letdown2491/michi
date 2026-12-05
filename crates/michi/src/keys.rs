@@ -59,3 +59,20 @@ pub fn is_paste(keystroke: &Keystroke) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::keyval;
+
+    fn key(text: &'static str) -> Option<(u32, bool)> {
+        let keystroke = gpui::Keystroke::parse(text).unwrap();
+        keyval(&keystroke)
+    }
+
+    #[test]
+    fn maps_keys_to_keysyms() {
+        assert_eq!(key("enter"), Some((0xff0d, false)));
+        assert_eq!(key("a").map(|(sym, _)| sym), Some('a' as u32));
+        assert_eq!(key("escape"), Some((0xff1b, false)));
+    }
+}

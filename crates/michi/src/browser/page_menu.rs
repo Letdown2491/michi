@@ -7,7 +7,8 @@ use gpui::{
 };
 use michi_engine::{Edit, MenuTarget};
 
-use super::{Back, Browser, Forward, LINE, Reload, SELECTED, TEXT, share_clipboard};
+use super::{Back, Browser, Forward, Reload, share_clipboard};
+use crate::theme::*;
 
 pub(super) struct PageMenu {
     pub tab: u64,
@@ -108,9 +109,9 @@ impl Browser {
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(rgb(0x1b1a18))
+            .bg(rgb(POPOVER))
             .border_1()
-            .border_color(rgb(0x2e2d2a))
+            .border_color(rgb(EDGE))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .on_mouse_down_out(cx.listener(|b, _, _, cx| {

@@ -101,6 +101,14 @@ pub(crate) struct Content {
 
 pub(crate) type SharedContent = Rc<RefCell<Content>>;
 
+const PAGE_ID: &CStr = c"michi-page-id";
+
+/// The page a content manager belongs to, numbered as pages are made, so a
+/// closed page's number is never another's.
+pub(crate) fn page_id(manager: *mut wk::WebKitUserContentManager) -> u64 {
+    unsafe { gobject_sys::g_object_get_data(manager.cast(), PAGE_ID.as_ptr()) as u64 }
+}
+
 struct ChannelData {
     content: std::rc::Weak<RefCell<Content>>,
     index: usize,
@@ -128,7 +136,7 @@ unsafe extern "C" fn message_received(
         wk::webkit_script_message_reply_ref(reply);
         let reply = Reply { raw: reply, context };
         match handler {
-            Some(handler) => handler(manager as usize as u64, data.index, message, reply),
+            Some(handler) => handler(page_id(manager), data.index, message, reply),
             None => drop(reply),
         }
     }
@@ -168,7 +176,10 @@ impl Content {
 
     /// A content manager for a new page, with everything the profile adds.
     pub(crate) fn new_manager(content: &SharedContent) -> *mut wk::WebKitUserContentManager {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let manager = unsafe { wk::webkit_user_content_manager_new() };
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        unsafe { gobject_sys::g_object_set_data(manager.cast(), PAGE_ID.as_ptr(), id as gpointer) };
         {
             let state = content.borrow();
             if let Some(filter) = state.filter {

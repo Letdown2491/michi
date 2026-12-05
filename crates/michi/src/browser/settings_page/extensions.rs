@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::extensions::{self, ExtensionStore};
+use crate::theme::*;
 
 pub(in crate::browser) struct ExtensionsState {
     address: Entity<InputState>,

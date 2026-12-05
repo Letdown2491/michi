@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Result, bail};
 use gpui::{
     AnyWindowHandle, AppContext, Bounds, ClickEvent, Context, Decorations, DispatchEventResult, Entity, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton, MouseDownEvent, ParentElement,
@@ -125,16 +125,7 @@ const COLLAPSED_WIDTH: f32 = 56.;
 /// Below this page width, the tab list shrinks to icons.
 const READING_WIDTH: f32 = 600.;
 
-const BG: u32 = 0x121211;
-const PANEL: u32 = 0x181817;
-const LINE: u32 = 0x262624;
-const RAISED: u32 = 0x22211f;
-const SELECTED: u32 = 0x2a2926;
-const TEXT: u32 = 0xe8e4da;
-const TEXT_STRONG: u32 = 0xf3efe6;
-const TEXT_SOFT: u32 = 0xd6d1c5;
-const MUTED: u32 = 0xa29d91;
-const SEAL: u32 = 0xc8431f;
+use crate::theme::*;
 
 /// Something a page asked for while WebKit was running.
 enum PageEvent {
@@ -197,7 +188,7 @@ impl Render for DraggedTab {
             .bg(rgb(SELECTED))
             .text_color(rgb(TEXT_STRONG))
             .text_size(px(13.))
-            .font_family("Noto Sans")
+            .font_family(FONT)
             .opacity(0.9)
             .child(self.label.clone())
     }
@@ -271,17 +262,8 @@ impl Browser {
                 RawDisplayHandle::Wayland(handle) => handle.display.as_ptr(),
                 _ => bail!("Michi needs a Wayland session"),
             };
-        let presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
-
         let composition = window.enable_window_composition()?;
-        let surface = Rc::new(composition.create_native_surface()?);
-        let handle = surface.platform_surface()?.platform_handle()?;
-        let RawWindowHandle::Wayland(handle) =
-            *handle.downcast::<RawWindowHandle>().ok().context("the page surface has no window handle")?
-        else {
-            bail!("the page surface isn't a Wayland surface");
-        };
-        unsafe { presenter.borrow_mut().set_surface(handle.surface.as_ptr())? };
+        let (surface, presenter) = presented_surface(&composition, display, None, "the page")?;
 
         // Pointer input over the page goes straight to WebKit.
         let current: Rc<RefCell<Option<Rc<Page>>>> = Rc::default();
@@ -312,19 +294,9 @@ impl Browser {
         let mut overlay_slots = Vec::new();
         let mut below = surface.id();
         for _ in 0..extensions::OVERLAY_SLOTS {
-            let slot_surface = Rc::new(composition.create_native_surface()?);
-            composition.place_above(slot_surface.id(), below).ok();
+            let (slot_surface, slot_presenter) =
+                presented_surface(&composition, display, Some(below), "an extension frame")?;
             below = slot_surface.id();
-            let slot_handle = slot_surface.platform_surface()?.platform_handle()?;
-            let RawWindowHandle::Wayland(slot_handle) =
-                *slot_handle.downcast::<RawWindowHandle>().ok().context("an overlay surface has no window handle")?
-            else {
-                bail!("an overlay surface isn't a Wayland surface");
-            };
-            let slot_presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
-            unsafe { slot_presenter.borrow_mut().set_surface(slot_handle.surface.as_ptr())? };
-            slot_surface.platform_surface()?.set_visible(false).ok();
-            slot_presenter.borrow_mut().set_hidden(true);
             let slot = extensions::OverlaySlot::new(slot_surface.clone(), slot_presenter);
             let (slot_page, slot_bounds) = (slot.page.clone(), slot.bounds.clone());
             composition.on_input(slot_surface.id(), move |input| {
@@ -337,18 +309,8 @@ impl Browser {
         }
 
         // Extension popups show on a surface above the page and its frames.
-        let popup_surface = Rc::new(composition.create_native_surface()?);
-        composition.place_above(popup_surface.id(), below).ok();
-        let popup_handle = popup_surface.platform_surface()?.platform_handle()?;
-        let RawWindowHandle::Wayland(popup_handle) =
-            *popup_handle.downcast::<RawWindowHandle>().ok().context("the popup surface has no window handle")?
-        else {
-            bail!("the popup surface isn't a Wayland surface");
-        };
-        let popup_presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
-        unsafe { popup_presenter.borrow_mut().set_surface(popup_handle.surface.as_ptr())? };
-        popup_surface.platform_surface()?.set_visible(false).ok();
-        popup_presenter.borrow_mut().set_hidden(true);
+        let (popup_surface, popup_presenter) =
+            presented_surface(&composition, display, Some(below), "extension popups")?;
         let popup_page: Rc<RefCell<Option<Rc<Page>>>> = Rc::default();
         let popup_bounds = Rc::new(Cell::new(Bounds::default()));
         let popup_clicked = Rc::new(Cell::new(false));
@@ -841,6 +803,8 @@ impl Browser {
         for event in events {
             match event {
                 PageEvent::Opened { page, shown, opener } => {
+                    let settings = settings::get(cx);
+                    page.set_font_sizes(settings.font_size, settings.minimum_font_size);
                     let mut tab = Tab::new(self.take_id());
                     tab.shown = shown;
                     self.connect_page(tab.id, &page);
@@ -1035,6 +999,32 @@ impl Browser {
     }
 }
 
+/// A surface of its own in the window, with a presenter showing frames on
+/// it. One placed above another starts hidden, until something shows on it.
+fn presented_surface(
+    composition: &gpui::WindowComposition,
+    display: *mut std::ffi::c_void,
+    above: Option<gpui::CompositionSurfaceId>,
+    what: &str,
+) -> Result<(Rc<WindowCompositionSurface>, Rc<RefCell<Presenter>>)> {
+    let surface = Rc::new(composition.create_native_surface()?);
+    if let Some(below) = above {
+        composition.place_above(surface.id(), below).ok();
+    }
+    let handle = surface.platform_surface()?.platform_handle()?;
+    let Ok(handle) = handle.downcast::<RawWindowHandle>() else { bail!("the surface for {what} has no window handle") };
+    let RawWindowHandle::Wayland(handle) = *handle else { bail!("the surface for {what} isn't a Wayland surface") };
+    // Safety: `display` is GPUI's own Wayland display, and the surface is
+    // GPUI's, on it.
+    let presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
+    unsafe { presenter.borrow_mut().set_surface(handle.surface.as_ptr())? };
+    if above.is_some() {
+        surface.platform_surface()?.set_visible(false).ok();
+        presenter.borrow_mut().set_hidden(true);
+    }
+    Ok((surface, presenter))
+}
+
 /// Lets pages paste what's on the system clipboard.
 fn share_clipboard(engine: &Engine, cx: &mut gpui::App) {
     let text = cx.read_from_clipboard().and_then(|item| item.text());
@@ -1117,7 +1107,7 @@ fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
             .path("icons/settings.svg")
             .size(px(size * 0.85))
             .flex_shrink_0()
-            .text_color(rgb(0xc9c4b8))
+            .text_color(rgb(STATUS))
             .into_any_element();
     }
     match &tab.icon {
@@ -1160,9 +1150,9 @@ fn icon_button(id: impl Into<SharedString>, path: &'static str, _label: &'static
         .items_center()
         .justify_center()
         .rounded(px(6.))
-        .text_color(rgb(0xc9c4b8))
+        .text_color(rgb(STATUS))
         .hover(|s| s.bg(rgb(RAISED)))
-        .child(svg().path(path).size(px(16.)).text_color(rgb(0xc9c4b8)))
+        .child(svg().path(path).size(px(16.)).text_color(rgb(STATUS)))
 }
 
 impl Render for Browser {
@@ -1266,7 +1256,7 @@ impl Render for Browser {
                     .flex()
                     .items_center()
                     .rounded(px(6.))
-                    .bg(rgb(0x201f1d))
+                    .bg(rgb(FIELD))
                     .relative()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(permission_prompt)
@@ -1370,7 +1360,7 @@ impl Render for Browser {
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
             .text_size(px(13.))
-            .font_family("Noto Sans")
+            .font_family(FONT)
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::focus_address))
             .on_action(cx.listener(|b, _: &CloseTab, w, cx| b.close(b.active, w, cx)))
@@ -1466,7 +1456,7 @@ impl Browser {
             .gap(px(6.))
             .min_h(px(44.))
             .rounded(px(8.))
-            .drag_over::<DraggedTab>(|s, _, _, _| s.bg(rgb(0x1d1c1a)))
+            .drag_over::<DraggedTab>(|s, _, _, _| s.bg(rgb(HOVER)))
             .on_drop(cx.listener(|b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, None, true, cx)))
             .children(self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
                 let id = tab.id;
@@ -1484,9 +1474,7 @@ impl Browser {
                     .bg(rgb(if active { SELECTED } else { RAISED }))
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .child(tab_icon(tab, 22.))
-                    .when(tab.drifted(), |cell| {
-                        cell.child(div().w(px(14.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f)))
-                    })
+                    .when(tab.drifted(), |cell| cell.child(div().w(px(14.)).h(px(2.)).rounded(px(1.)).bg(rgb(MARK))))
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1524,9 +1512,9 @@ impl Browser {
                     .gap(px(6.))
                     .rounded(px(6.))
                     .text_size(px(12.))
-                    .text_color(rgb(0xb9b4a8))
+                    .text_color(rgb(SOFT))
                     .hover(|s| s.bg(rgb(RAISED)))
-                    .child(svg().path("icons/plus.svg").size(px(12.)).text_color(rgb(0xb9b4a8)))
+                    .child(svg().path("icons/plus.svg").size(px(12.)).text_color(rgb(SOFT)))
                     .child("New tab")
                     .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
             );
@@ -1567,7 +1555,7 @@ impl Browser {
                             .rounded(px(6.))
                             .when(!active, |b| b.opacity(0.))
                             .hover(|s| s.bg(rgb(0x353430)).opacity(1.))
-                            .child(svg().path("icons/close.svg").size(px(12.)).text_color(rgb(0xb9b4a8)))
+                            .child(svg().path("icons/close.svg").size(px(12.)).text_color(rgb(SOFT)))
                             .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| {
                                 cx.stop_propagation();
                                 b.close(id, w, cx)
@@ -1636,7 +1624,7 @@ impl Browser {
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
                 .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)))
                 .child(tab_icon(tab, 22.))
-                .when(tab.drifted(), |c| c.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f))))
+                .when(tab.drifted(), |c| c.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(MARK))))
                 .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
@@ -1702,7 +1690,7 @@ impl Browser {
                     .children(open)
                     .child(
                         cell("new-tab".into(), false)
-                            .child(svg().path("icons/plus.svg").size(px(14.)).text_color(rgb(0xb9b4a8)))
+                            .child(svg().path("icons/plus.svg").size(px(14.)).text_color(rgb(SOFT)))
                             .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
                     ),
             )
@@ -1732,9 +1720,9 @@ impl Browser {
             .flex()
             .flex_col()
             .rounded(px(8.))
-            .bg(rgb(0x1b1a18))
+            .bg(rgb(POPOVER))
             .border_1()
-            .border_color(rgb(0x2e2d2a))
+            .border_color(rgb(EDGE))
             .text_color(rgb(TEXT))
             .on_mouse_down_out(cx.listener(|b, _, _, cx| {
                 b.menu = None;
@@ -1765,8 +1753,8 @@ fn security_badge(security: Security) -> impl IntoElement {
     match security {
         Security::Secure => badge.child(svg().path("icons/lock.svg").size(px(13.)).text_color(rgb(MUTED))),
         Security::NotSecure => badge
-            .text_color(rgb(0xe0a24a))
-            .child(svg().path("icons/lock-open.svg").size(px(13.)).text_color(rgb(0xe0a24a)))
+            .text_color(rgb(WARNING))
+            .child(svg().path("icons/lock-open.svg").size(px(13.)).text_color(rgb(WARNING)))
             .child("Not secure"),
         Security::Local => badge,
     }
@@ -1783,7 +1771,7 @@ fn window_controls() -> impl IntoElement {
             .rounded(px(6.))
             .hover(|s| s.bg(rgb(SELECTED)))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(svg().path(path).size(px(14.)).text_color(rgb(0xc9c4b8)))
+            .child(svg().path(path).size(px(14.)).text_color(rgb(STATUS)))
     };
     div()
         .flex()
@@ -1791,7 +1779,7 @@ fn window_controls() -> impl IntoElement {
         .gap(px(2.))
         .pl(px(10.))
         .border_l_1()
-        .border_color(rgb(0x2e2d2a))
+        .border_color(rgb(EDGE))
         .child(control("minimize", "icons/window-minimize.svg").on_click(|_, window, _| window.minimize_window()))
         .child(control("maximize", "icons/window-maximize.svg").on_click(|_, window, _| window.zoom_window()))
         .child(control("close-window", "icons/window-close.svg").on_click(|_, window, _| window.remove_window()))

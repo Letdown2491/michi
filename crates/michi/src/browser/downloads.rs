@@ -9,12 +9,8 @@ use gpui::{
 };
 use michi_engine::DownloadEvent;
 
-use super::{Browser, RAISED, SELECTED, TEXT_STRONG};
-
-/// The button's icon and ring.
-const ICON: u32 = 0xe8e4da;
-/// Status text in the list, readable but quieter than the file names.
-const STATUS: u32 = 0xc9c4b8;
+use super::Browser;
+use crate::theme::*;
 
 #[derive(Clone, Debug, PartialEq)]
 enum State {
@@ -148,7 +144,7 @@ impl Browser {
                                 .items_center()
                                 .justify_center()
                                 .when_some(ring, |icon, fraction| icon.child(progress_ring(fraction as f32)))
-                                .child(svg().path("icons/download.svg").size(px(14.)).text_color(rgb(ICON))),
+                                .child(svg().path("icons/download.svg").size(px(14.)).text_color(rgb(TEXT))),
                         ),
                 )
                 // The list hangs from the button's bottom right corner.
@@ -199,9 +195,9 @@ impl Browser {
             .flex()
             .flex_col()
             .rounded(px(10.))
-            .bg(rgb(0x1b1a18))
+            .bg(rgb(POPOVER))
             .border_1()
-            .border_color(rgb(0x3a3936))
+            .border_color(rgb(POPOVER_LINE))
             .text_color(rgb(TEXT_STRONG))
             .text_size(px(13.))
             .on_mouse_down_out(cx.listener(|b, _, _, cx| {
@@ -302,7 +298,7 @@ impl Browser {
                 div().flex_1().min_w_0().flex().flex_col().gap(px(1.)).child(div().truncate().child(name)).child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(if item.state == State::Failed { 0xe0a24a } else { STATUS }))
+                        .text_color(rgb(if item.state == State::Failed { WARNING } else { STATUS }))
                         .child(status),
                 ),
             )
@@ -401,7 +397,7 @@ fn progress_ring(fraction: f32) -> impl IntoElement {
                 window.paint_path(track, gpui::rgba(0xe8e4da33));
             }
             if let Some(done) = arc(fraction) {
-                window.paint_path(done, rgb(ICON));
+                window.paint_path(done, rgb(TEXT));
             }
         },
     )

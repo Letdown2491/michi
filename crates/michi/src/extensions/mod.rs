@@ -26,6 +26,9 @@ pub use install::{Downloaded, download};
 pub use scripts::{MAIN_WORLD_SUPPORT, page_scripts, world as host_world};
 
 pub const SCHEME: &str = "michi-extension";
+/// The message channel extensions' own pages post to; content scripts each
+/// get one of their own.
+pub const PAGE_CHANNEL: &str = "michi";
 
 /// An installed extension, as the profile lists it.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -745,6 +748,48 @@ fn localize(value: &mut Value, messages: &Map<String, Value>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn serves_only_what_it_offers() {
+        let dir = std::env::temp_dir().join(format!("michi-serve-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        for file in ["popup.html", "assets/icon.svg", "dropdown.html"] {
+            std::fs::write(dir.join(file), file).unwrap();
+        }
+        let installed: Installed =
+            serde_json::from_value(serde_json::json!({ "host": "abc", "id": "x@y", "name": "X", "version": "1" }))
+                .unwrap();
+        let extension = Extension {
+            installed,
+            dir: dir.clone(),
+            manifest: serde_json::json!({
+                "web_accessible_resources": [
+                    { "resources": ["assets/*.svg"], "matches": ["https://*/*"] },
+                    { "resources": ["dropdown.html"], "matches": ["https://good.example/*"] },
+                ],
+                "background": { "scripts": ["background.js"] },
+            }),
+            messages: Map::new(),
+            name: "X".into(),
+            icon: None,
+        };
+        let own = extension.origin();
+        let site = "https://good.example/page";
+        // Its own pages get everything.
+        assert!(extension.serve("popup.html", Some(&own), &own).is_some());
+        assert!(extension.serve(scripts::BACKGROUND_PAGE, Some(&own), &own).is_some());
+        // Sites get only what's offered to them.
+        assert!(extension.serve("assets/icon.svg", None, site).is_some());
+        assert!(extension.serve("dropdown.html", None, site).is_some());
+        assert!(extension.serve("dropdown.html", None, "https://other.example/").is_none());
+        assert!(extension.serve("popup.html", None, site).is_none());
+        assert!(extension.serve("popup%2Ehtml", None, site).is_none());
+        assert!(extension.serve(scripts::BACKGROUND_PAGE, None, site).is_none());
+        // Another page claiming trust it doesn't have gets nothing more.
+        assert!(extension.serve("popup.html", Some("michi-extension://other"), site).is_none());
+        assert!(extension.serve("assets/icon.svg", None, "http://plain.example/").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn globs() {

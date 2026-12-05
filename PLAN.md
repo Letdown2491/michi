@@ -10,7 +10,8 @@ A Linux browser written in Rust, with a GPUI interface and the WPE WebKit engine
 - **Why not Servo:** it has no isolated worlds and no request interception, and it isn't ready for banking or logins yet. We'll keep watching it.
 - **Extensions:** these are essential. We'll build our own WebExtensions layer on WPE's public API. Our manifest handling will use `WebKitWebExtension` (since 2.52), and the layer should be able to switch to WebKit's own extension host if one appears in the GLib ports. Decided in December 2026: the first target is Proton Pass, installs come from Firefox Add-ons first, extensions get site access per site (with "Allow on all sites" in one click), and background scripts run in hidden pages.
 - **Rust bindings:** `wpe-platform`, `wpe-webkit` and `wpe-jsc` (2.54.3, MIT or Apache-2.0) from the Kumo browser project. They're young and have one maintainer, so if they stall we'll generate our own with gir. There's no crate for the web process extension library, so we'll generate those bindings ourselves when we need them.
-- **Development environment:** a podman container. Fedora 45 doesn't package WPE WebKit at all, but Debian sid and Arch both ship 2.54.4 with WPEPlatform, so the container will be based on one of those.
+- **Development environment:** a podman container on Debian sid, pinned by digest, as Fedora 45 doesn't package WPE WebKit. The host's Rust toolchain is mounted read-only, and the container gets no session bus and no view of the host's processes, so in development Michi can't show notifications or open downloaded files. It carries no GPL GStreamer plugins, so there's no AAC audio for now. `dev/pre-push` runs fmt, clippy and the tests before a push.
+- **Memory:** a tab hidden for 5 minutes, or the longest hidden while more than 5 pages are open, gives up its page and keeps its history; tabs playing sound stay. WebKit keeps closed pages' web processes in a cache, so Michi ends them when a tab closes or is put away. Michi has its own web context with the document browser cache model, and web processes start letting go of caches past about 250 MB.
 - **Distribution:** probably Flatpak, bundling WPE. This is undecided and comes after the MVP.
 
 ## Prior art to read
@@ -82,17 +83,16 @@ Progress:
 - **Done:** a Sites section listing every site with stored data, zoom or permission answers, each with its own page for permissions, zoom and Forget this site. Sites asking for the camera, microphone, location or notifications get a prompt under the address bar, and the answer is remembered in `permissions.json`. Allowed notifications show on the desktop. Screen sharing waits for the desktop portal.
 - **Done:** settings search, across every section.
 - **Built, being tested:** extensions, phase 1. Settings installs extensions from Firefox Add-ons by address or name, checks the download's hash, and lists them with site access (ask per site, or all sites) and Remove. Each runs a hidden background page; its files load from `michi-extension://<random host>/`. A JavaScript API covers runtime, storage, tabs, windows, alarms, i18n, permissions, scripting, webNavigation, action and commands, with messages and ports between background, popup, extension frames in pages and content scripts. Content scripts run in an isolated world per extension, only on allowed sites. The toolbar button opens the popup on a second page surface, with a bar to allow the current site. Proton Pass starts, opens its onboarding tab and shows its popup. Frames an extension puts in a page show on surfaces over it, so sites' content security policies don't block them, and pages get stand-in passkey functions for extensions like Proton Pass to answer. A page whose process crashes offers to reload.
-- **Next:** test filling a password and a passkey with Proton Pass, then fix what that turns up. Restoring each tab's back and forward history is on hold.
+- **Done, 5 December 2026:** the audit's fixes: extensions are held to their permissions and sites, profile files are written safely, addresses are parsed in one place, the presenter keeps WebKit's frame contract, and memory use is far lower.
+- **Next:** test filling a password and a passkey with Proton Pass, then fix what that turns up. A tab put away to save memory gets its back and forward history back; tabs restored after a restart don't yet.
 
 ## After that
 
-1. **History, bookmarks, sessions and settings.**
-2. **An extension runtime:** isolated worlds, messaging, `storage`, `tabs`, `scripting` and `runtime`, then the rest of the roughly 14-API subset in `research/findings.md`.
-3. **Proton Pass**, as the test that the runtime can host a demanding MV3 extension. Until then, use Proton's desktop app.
-4. **A Nostr extension store**, using orchard's NIP-82 event design.
+1. **History and bookmarks.**
+2. **The rest of the extension runtime,** past the APIs Proton Pass needs, from the roughly 14-API subset in `research/findings.md`.
+3. **A Nostr extension store**, using orchard's NIP-82 event design.
 
 ## Open questions
 
-- How GPUI's wgpu renderer imports external DMA-BUFs. This may need a patch to gpui-kit or gpui-pre.
 - Whether IME and text input need the optional WPEPlatform input method classes from the start.
 - Whether full uBlock Origin is reachable, given that `send-request` misses some connections and WebSockets.

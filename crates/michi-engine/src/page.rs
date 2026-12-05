@@ -365,7 +365,7 @@ unsafe extern "C" fn free_content(data: gpointer) {
 impl Page {
     /// Identifies the page to script messages; see [`Profile::on_script_message`].
     pub fn content_id(&self) -> u64 {
-        self.manager as usize as u64
+        crate::content::page_id(self.manager)
     }
 }
 

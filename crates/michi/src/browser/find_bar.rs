@@ -4,7 +4,8 @@
 use gpui::{Context, ParentElement, Styled, Window, div, prelude::*, px, rgb, svg};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
-use super::{Browser, CloseFind, Find, FindNext, FindPrevious, MUTED, PageEvent, RAISED};
+use super::{Browser, CloseFind, Find, FindNext, FindPrevious, PageEvent};
+use crate::theme::*;
 
 /// What the find bar knows about the current search.
 #[derive(Default)]
@@ -101,7 +102,7 @@ impl Browser {
                 .justify_center()
                 .rounded(px(5.))
                 .hover(|s| s.bg(rgb(RAISED)))
-                .child(svg().path(path).size(px(14.)).text_color(rgb(0xc9c4b8)))
+                .child(svg().path(path).size(px(14.)).text_color(rgb(STATUS)))
         };
         div()
             .key_context("FindBar")
@@ -124,7 +125,7 @@ impl Browser {
                     .flex_shrink_0()
                     .px(px(6.))
                     .text_size(px(12.))
-                    .text_color(rgb(if self.find.matches == Some(0) && has_text { 0xe0a24a } else { MUTED }))
+                    .text_color(rgb(if self.find.matches == Some(0) && has_text { WARNING } else { MUTED }))
                     .child(status),
             )
             .child(

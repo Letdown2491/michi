@@ -12,6 +12,7 @@ mod settings;
 mod sites;
 mod store;
 mod tabs;
+mod theme;
 
 use anyhow::Result;
 use gpui::{App, AppContext, Bounds, WindowBounds, WindowDecorations, WindowOptions, px, rgb, size};
@@ -59,17 +60,18 @@ fn main() -> Result<()> {
 
 /// Matches gpui-kit's components to Michi's colours.
 fn style_components(cx: &mut App) {
+    use theme::*;
     Theme::change(ThemeMode::Dark, None, cx);
     let theme = Theme::global_mut(cx);
-    theme.font_family = "Noto Sans".into();
+    theme.font_family = FONT.into();
     theme.font_size = px(13.);
-    theme.background = rgb(0x121211).into();
-    theme.foreground = rgb(0xe8e4da).into();
-    theme.muted_foreground = rgb(0xa29d91).into();
-    theme.caret = rgb(0xe8e4da).into();
+    theme.background = rgb(BG).into();
+    theme.foreground = rgb(TEXT).into();
+    theme.muted_foreground = rgb(MUTED).into();
+    theme.caret = rgb(TEXT).into();
     theme.selection = rgb(0x5a3a2c).into();
-    theme.input = rgb(0x2e2d2a).into();
-    theme.ring = rgb(0xc8431f).into();
-    theme.popover = rgb(0x1b1a18).into();
-    theme.popover_foreground = rgb(0xe8e4da).into();
+    theme.input = rgb(EDGE).into();
+    theme.ring = rgb(SEAL).into();
+    theme.popover = rgb(POPOVER).into();
+    theme.popover_foreground = rgb(TEXT).into();
 }

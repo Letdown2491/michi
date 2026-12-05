@@ -26,6 +26,7 @@ fn shim(extension: &Extension, kind: &str, channel: &str, token: &str, inline: M
     let config = json!({
         "inline": inline,
         "kind": kind,
+        "scheme": super::SCHEME,
         "channel": channel,
         "token": token,
         "id": extension.installed.id,
@@ -48,7 +49,7 @@ fn shim(extension: &Extension, kind: &str, channel: &str, token: &str, inline: M
 /// `token`.
 pub fn page_scripts(extension: &Extension, channel: &str, token: &str) -> Vec<PageScript> {
     let mut scripts = vec![PageScript {
-        source: shim(extension, "page", "michi", token, Map::new()),
+        source: shim(extension, "page", super::PAGE_CHANNEL, token, Map::new()),
         world: None,
         all_frames: true,
         at_start: true,

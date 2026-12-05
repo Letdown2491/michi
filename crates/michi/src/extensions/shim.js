@@ -4,7 +4,7 @@
 (() => {
 "use strict";
 const C = __MICHI_CONFIG__;
-if (C.kind === "page" && (location.protocol !== "michi-extension:" || location.host !== C.host)) return;
+if (C.kind === "page" && (location.protocol !== C.scheme + ":" || location.host !== C.host)) return;
 const handlers = globalThis.webkit && globalThis.webkit.messageHandlers;
 const handler = handlers && handlers[C.channel];
 if (!handler) return;
@@ -251,7 +251,7 @@ if (!content && window === window.top) {
   hello.then(() => { for (const data of early.splice(0)) parent.postMessage(data, "*"); }, () => {});
 }
 if (content && window === window.top) {
-  const prefix = "michi-extension://" + C.host + "/";
+  const prefix = C.scheme + "://" + C.host + "/";
   const frames = new Map();
   const byElement = new WeakMap();
   const setAttribute = Element.prototype.setAttribute;
@@ -420,7 +420,7 @@ const runtime = {
     path = String(path || "").replace(/^\//, "");
     // Small images come inline, as sites' policies seldom allow other schemes.
     if (content && C.inline && C.inline[path]) return C.inline[path];
-    return "michi-extension://" + C.host + "/" + path;
+    return C.scheme + "://" + C.host + "/" + path;
   },
   getManifest: () => JSON.parse(JSON.stringify(C.manifest)),
   getPlatformInfo: constant({ os: "linux", arch: C.arch, nacl_arch: C.arch }),
