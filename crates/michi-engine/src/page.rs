@@ -1,9 +1,11 @@
 //! A web page: one WebKit web view shown through one Michi view.
 
+use std::cell::Cell;
 use std::ffi::{CString, c_char};
 use std::ptr;
 
 use anyhow::{Context, Result};
+use glib_sys::gpointer;
 use gobject_sys::{g_object_new, g_object_unref};
 use wpe_platform_sys as ffi;
 use wpe_webkit_sys as wk;
@@ -39,6 +41,20 @@ impl Page {
                 profile.content_manager,
                 ptr::null::<c_char>(),
             ) as *mut wk::WebKitWebView;
+            Self::wrap(engine, web_view, width, height, sink)
+        }
+    }
+
+    /// Takes ownership of a new web view and shows it through a Michi view.
+    unsafe fn wrap(
+        engine: &Engine,
+        web_view: *mut wk::WebKitWebView,
+        width: i32,
+        height: i32,
+        sink: Box<dyn FrameSink>,
+    ) -> Result<Self> {
+        unsafe {
+            anyhow::ensure!(!web_view.is_null(), "WebKit created no web view");
             connect(web_view.cast(), c"decide-policy", decide_policy as *const (), ptr::null_mut(), None);
             let view = wk::webkit_web_view_get_wpe_view(web_view) as *mut ffi::WPEView;
             anyhow::ensure!(!view.is_null(), "WebKit created no WPE view");
@@ -52,6 +68,65 @@ impl Page {
             ffi::wpe_view_focus_in(view);
 
             Ok(Self { web_view, view, toplevel })
+        }
+    }
+
+    /// Shows or hides the page. A hidden page stops drawing, and the page
+    /// sees itself as hidden through the Page Visibility API.
+    pub fn set_visible(&self, visible: bool) {
+        unsafe { ffi::wpe_view_set_visible(self.view, visible as glib_sys::gboolean) }
+        crate::wake();
+    }
+
+    pub fn is_loading(&self) -> bool {
+        unsafe { wk::webkit_web_view_is_loading(self.web_view) != 0 }
+    }
+
+    /// How far the current load has got, from 0 to 1.
+    pub fn progress(&self) -> f64 {
+        unsafe { wk::webkit_web_view_get_estimated_load_progress(self.web_view) }
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        unsafe { wk::webkit_web_view_can_go_back(self.web_view) != 0 }
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        unsafe { wk::webkit_web_view_can_go_forward(self.web_view) != 0 }
+    }
+
+    pub fn stop_loading(&self) {
+        unsafe { wk::webkit_web_view_stop_loading(self.web_view) }
+        crate::wake();
+    }
+
+    /// Called when the page asks for a new window, such as a link with
+    /// `target="_blank"` or `window.open()`. The handler may create the new
+    /// page with [`NewPage::create`]; if it doesn't, nothing opens.
+    pub fn on_new_page(&self, handler: impl Fn(&NewPage) + 'static) {
+        let handler: Box<NewPageHandler> = Box::new(Box::new(handler));
+        unsafe {
+            connect(
+                self.web_view.cast(),
+                c"create",
+                create_requested as *const (),
+                Box::into_raw(handler).cast(),
+                Some(free_new_page_handler),
+            );
+        }
+    }
+
+    /// Called when the page asks to close itself with `window.close()`.
+    pub fn on_close(&self, handler: impl Fn() + 'static) {
+        let handler: Box<CloseHandler> = Box::new(Box::new(handler));
+        unsafe {
+            connect(
+                self.web_view.cast(),
+                c"close",
+                close_requested as *const (),
+                Box::into_raw(handler).cast(),
+                Some(free_close_handler),
+            );
         }
     }
 
@@ -316,4 +391,64 @@ impl Page {
             (!uri.is_null()).then(|| std::ffi::CStr::from_ptr(uri).to_string_lossy().into_owned())
         }
     }
+}
+
+type NewPageHandler = Box<dyn Fn(&NewPage)>;
+type CloseHandler = Box<dyn Fn()>;
+
+/// A page's request for a new window.
+pub struct NewPage {
+    parent: *mut wk::WebKitWebView,
+    created: Cell<*mut wk::WebKitWebView>,
+}
+
+impl NewPage {
+    /// Creates the page the request asked for. It shares the requesting
+    /// page's profile and web process, so `window.opener` works.
+    pub fn create(&self, engine: &Engine, width: i32, height: i32, sink: Box<dyn FrameSink>) -> Result<Page> {
+        anyhow::ensure!(self.created.get().is_null(), "this request already has its page");
+        unsafe {
+            let web_view = g_object_new(
+                wk::webkit_web_view_get_type(),
+                c"display".as_ptr(),
+                engine.display,
+                c"related-view".as_ptr(),
+                self.parent,
+                ptr::null::<c_char>(),
+            ) as *mut wk::WebKitWebView;
+            let page = Page::wrap(engine, web_view, width, height, sink)?;
+            self.created.set(web_view);
+            Ok(page)
+        }
+    }
+}
+
+unsafe extern "C" fn create_requested(
+    web_view: *mut wk::WebKitWebView,
+    _action: gpointer,
+    handler: gpointer,
+) -> *mut wk::WebKitWebView {
+    let handler = unsafe { &*(handler as *const NewPageHandler) };
+    let request = NewPage { parent: web_view, created: Cell::new(ptr::null_mut()) };
+    handler(&request);
+    let created = request.created.get();
+    if created.is_null() {
+        return ptr::null_mut();
+    }
+    // WebKit takes a reference of its own; the Page keeps the other.
+    unsafe { gobject_sys::g_object_ref(created.cast()) };
+    created
+}
+
+unsafe extern "C" fn free_new_page_handler(data: gpointer, _: *mut gobject_sys::GClosure) {
+    drop(unsafe { Box::from_raw(data as *mut NewPageHandler) });
+}
+
+unsafe extern "C" fn close_requested(_: *mut wk::WebKitWebView, handler: gpointer) {
+    let handler = unsafe { &*(handler as *const CloseHandler) };
+    handler();
+}
+
+unsafe extern "C" fn free_close_handler(data: gpointer, _: *mut gobject_sys::GClosure) {
+    drop(unsafe { Box::from_raw(data as *mut CloseHandler) });
 }

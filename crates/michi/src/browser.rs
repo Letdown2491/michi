@@ -1,0 +1,1040 @@
+//! The browser window: tabs on the left, the address bar above the page.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use anyhow::{Context as _, Result, bail};
+use gpui::{
+    AnyWindowHandle, AppContext, Bounds, ClickEvent, Context, Decorations, DispatchEventResult,
+    Entity, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, ParentElement, Pixels, PlatformInput, Point, Render, ScrollDelta,
+    SharedString, StatefulInteractiveElement, Styled, Window, WindowCompositionSurface, actions,
+    anchored, canvas, deferred, div, prelude::*, px, rgb, svg,
+};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use michi_engine::{Button, Engine, Modifiers, NewPage, Page, Profile};
+use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
+
+use crate::presenter::Presenter;
+use crate::tabs::{PinnedStore, Tab, TabSink, address_for, host};
+use crate::{blocklists, keys, pump};
+
+actions!(
+    michi,
+    [NewTab, CloseTab, NextTab, PreviousTab, FocusAddress, Reload, Back, Forward]
+);
+
+pub fn key_bindings() -> Vec<gpui::KeyBinding> {
+    use gpui::KeyBinding;
+    vec![
+        KeyBinding::new("ctrl-t", NewTab, None),
+        KeyBinding::new("ctrl-w", CloseTab, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-pagedown", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new("ctrl-pageup", PreviousTab, None),
+        KeyBinding::new("ctrl-l", FocusAddress, None),
+        KeyBinding::new("alt-d", FocusAddress, None),
+        KeyBinding::new("ctrl-r", Reload, None),
+        KeyBinding::new("f5", Reload, None),
+        KeyBinding::new("alt-left", Back, None),
+        KeyBinding::new("alt-right", Forward, None),
+    ]
+}
+
+const STRIP_HEIGHT: f32 = 44.;
+const SIDEBAR_WIDTH: f32 = 252.;
+const COLLAPSED_WIDTH: f32 = 56.;
+/// Below this page width, the tab list shrinks to icons.
+const READING_WIDTH: f32 = 600.;
+
+const BG: u32 = 0x121211;
+const PANEL: u32 = 0x181817;
+const LINE: u32 = 0x262624;
+const RAISED: u32 = 0x22211f;
+const SELECTED: u32 = 0x2a2926;
+const TEXT: u32 = 0xe8e4da;
+const TEXT_STRONG: u32 = 0xf3efe6;
+const TEXT_SOFT: u32 = 0xd6d1c5;
+const MUTED: u32 = 0xa29d91;
+const SEAL: u32 = 0xc8431f;
+
+/// Something a page asked for while WebKit was running.
+enum PageEvent {
+    Opened { page: Page, shown: Rc<Cell<bool>>, opener: u64 },
+    CloseRequested(u64),
+}
+
+pub struct Browser {
+    engine: Rc<Engine>,
+    profile: Rc<Profile>,
+    presenter: Rc<RefCell<Presenter>>,
+    surface: Rc<WindowCompositionSurface>,
+    /// The page on screen, shared with the pointer input handler.
+    current: Rc<RefCell<Option<Rc<Page>>>>,
+    page_bounds: Rc<Cell<Bounds<Pixels>>>,
+    page_size: Rc<Cell<(i32, i32)>>,
+    scale: Rc<Cell<f64>>,
+    events: Rc<RefCell<Vec<PageEvent>>>,
+    page_clicked: Rc<Cell<bool>>,
+    tabs: Vec<Tab>,
+    active: u64,
+    next_id: u64,
+    pinned_store: PinnedStore,
+    address: Entity<InputState>,
+    /// What the address bar shows while you're not typing in it.
+    address_shown: String,
+    page_focus: FocusHandle,
+    menu: Option<(u64, Point<Pixels>)>,
+}
+
+impl Browser {
+    pub fn new(uri: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
+        let engine = Rc::new(Engine::new()?);
+        let (profile, profile_dir) = open_profile()?;
+        let profile = Rc::new(profile);
+
+        let display = match window
+            .display_handle()
+            .map_err(|error| anyhow::anyhow!("no display handle: {error:?}"))?
+            .as_raw()
+        {
+            RawDisplayHandle::Wayland(handle) => handle.display.as_ptr(),
+            _ => bail!("Michi needs a Wayland session"),
+        };
+        let presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
+
+        let composition = window.enable_window_composition()?;
+        let surface = Rc::new(composition.create_native_surface()?);
+        let handle = surface.platform_surface()?.platform_handle()?;
+        let RawWindowHandle::Wayland(handle) = *handle
+            .downcast::<RawWindowHandle>()
+            .ok()
+            .context("the page surface has no window handle")?
+        else {
+            bail!("the page surface isn't a Wayland surface");
+        };
+        unsafe { presenter.borrow_mut().set_surface(handle.surface.as_ptr())? };
+
+        // Pointer input over the page goes straight to WebKit.
+        let current: Rc<RefCell<Option<Rc<Page>>>> = Rc::default();
+        let page_bounds = Rc::new(Cell::new(Bounds::default()));
+        let page_clicked = Rc::new(Cell::new(false));
+        {
+            let current = current.clone();
+            let page_bounds = page_bounds.clone();
+            let page_clicked = page_clicked.clone();
+            composition.on_input(surface.id(), move |input| {
+                if matches!(input, PlatformInput::MouseDown(_)) {
+                    page_clicked.set(true);
+                }
+                if let Some(page) = current.borrow().as_ref() {
+                    forward_pointer(page, page_bounds.get(), input);
+                }
+                DispatchEventResult { propagate: false, default_prevented: true }
+            })?;
+        }
+        drop(composition);
+
+        let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter address"));
+        cx.subscribe_in(&address, window, |browser, _, event: &InputEvent, window, cx| match event {
+            InputEvent::PressEnter { .. } => browser.go_to_typed_address(window, cx),
+            InputEvent::Blur => {
+                let shown = browser.address_shown.clone();
+                browser.address.update(cx, |input, cx| input.set_value(shown, window, cx));
+            }
+            _ => {}
+        })
+        .detach();
+
+        let blocklists_dir = glib::user_cache_dir().join("michi").join("blocklists");
+        cx.spawn({
+            let profile = profile.clone();
+            async move |_, _| blocklists::run(profile, blocklists_dir).await
+        })
+        .detach();
+
+        let mut browser = Self {
+            engine,
+            profile,
+            presenter: presenter.clone(),
+            surface,
+            current,
+            page_bounds,
+            page_size: Rc::new(Cell::new((1028, 800))),
+            scale: Rc::new(Cell::new(window.scale_factor() as f64)),
+            events: Rc::default(),
+            page_clicked,
+            tabs: Vec::new(),
+            active: 0,
+            next_id: 1,
+            pinned_store: PinnedStore::new(&profile_dir),
+            address,
+            address_shown: String::new(),
+            page_focus: cx.focus_handle(),
+            menu: None,
+        };
+
+        for (url, title) in browser.pinned_store.load() {
+            let mut tab = Tab::new(browser.take_id());
+            tab.uri = url.clone();
+            tab.title = title.into();
+            tab.pinned = Some(url);
+            browser.tabs.push(tab);
+        }
+        match uri {
+            Some(uri) => {
+                let id = browser.open_tab(Some(&uri))?;
+                browser.activate(id, window, cx);
+            }
+            None => match browser.tabs.first().map(|tab| tab.id) {
+                Some(id) => browser.activate(id, window, cx),
+                None => browser.new_tab(&NewTab, window, cx),
+            },
+        }
+
+        // WebKit runs on GLib's main loop; see pump.rs.
+        let window_handle = window.window_handle();
+        cx.spawn(async move |this, cx| {
+            pump::run(presenter, cx, |cx| sync_after_dispatch(&this, window_handle, cx)).await;
+        })
+        .detach();
+
+        Ok(browser)
+    }
+
+    fn take_id(&mut self) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        id
+    }
+
+    fn tab(&self, id: u64) -> Option<&Tab> {
+        self.tabs.iter().find(|tab| tab.id == id)
+    }
+
+    fn tab_mut(&mut self, id: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|tab| tab.id == id)
+    }
+
+    fn index_of(&self, id: u64) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.id == id)
+    }
+
+    fn pinned_count(&self) -> usize {
+        self.tabs.iter().take_while(|tab| tab.pinned.is_some()).count()
+    }
+
+    fn active_page(&self) -> Option<Rc<Page>> {
+        self.tab(self.active).and_then(|tab| tab.page.clone())
+    }
+
+    /// A page for a tab, with its frames going through `shown`.
+    fn create_page(&self, shown: &Rc<Cell<bool>>) -> Result<Rc<Page>> {
+        let (width, height) = self.page_size.get();
+        let sink = TabSink { presenter: self.presenter.clone(), shown: shown.clone() };
+        let page = Page::new(&self.engine, &self.profile, width, height, Box::new(sink))?;
+        page.set_scale(self.scale.get());
+        Ok(Rc::new(page))
+    }
+
+    /// Hooks up a tab's page: its requests for new windows and for closing.
+    fn connect_page(&self, id: u64, page: &Page) {
+        let engine = self.engine.clone();
+        let presenter = self.presenter.clone();
+        let page_size = self.page_size.clone();
+        let scale = self.scale.clone();
+        let events = self.events.clone();
+        page.on_new_page(move |request: &NewPage| {
+            let shown = Rc::new(Cell::new(false));
+            let sink = TabSink { presenter: presenter.clone(), shown: shown.clone() };
+            let (width, height) = page_size.get();
+            match request.create(&engine, width, height, Box::new(sink)) {
+                Ok(page) => {
+                    page.set_scale(scale.get());
+                    events.borrow_mut().push(PageEvent::Opened { page, shown, opener: id });
+                }
+                Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
+            }
+        });
+        let events = self.events.clone();
+        page.on_close(move || events.borrow_mut().push(PageEvent::CloseRequested(id)));
+    }
+
+    /// Opens a tab at the top of the open tabs. Doesn't switch to it.
+    fn open_tab(&mut self, uri: Option<&str>) -> Result<u64> {
+        let mut tab = Tab::new(self.take_id());
+        let page = self.create_page(&tab.shown)?;
+        self.connect_page(tab.id, &page);
+        if let Some(uri) = uri {
+            page.load_uri(uri);
+            tab.uri = uri.to_string();
+        }
+        tab.page = Some(page);
+        let id = tab.id;
+        let at = self.pinned_count();
+        self.tabs.insert(at, tab);
+        Ok(id)
+    }
+
+    fn activate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        if let Some(old) = self.tab(self.active).filter(|_| self.active != id) {
+            old.shown.set(false);
+            if let Some(page) = &old.page {
+                page.set_visible(false);
+            }
+        }
+        // A pinned tab opens its page the first time it's shown.
+        if self.tab(id).is_some_and(|tab| tab.page.is_none()) {
+            let shown = self.tab(id).map(|tab| tab.shown.clone()).unwrap_or_default();
+            match self.create_page(&shown) {
+                Ok(page) => {
+                    self.connect_page(id, &page);
+                    let tab = self.tab_mut(id).expect("checked above");
+                    let start = tab.pinned.clone().unwrap_or_else(|| tab.uri.clone());
+                    page.load_uri(&start);
+                    tab.page = Some(page);
+                }
+                Err(error) => log::error!("couldn't open the tab: {error:#}"),
+            }
+        }
+        let Some(tab) = self.tab(id) else { return };
+        tab.shown.set(true);
+        let page = tab.page.clone();
+        self.active = id;
+        if let Some(page) = &page {
+            let (width, height) = self.page_size.get();
+            page.resize(width, height);
+            page.set_visible(true);
+        }
+        *self.current.borrow_mut() = page;
+        self.show_address(window, cx);
+        self.page_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn show_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let uri = self.tab(self.active).map(|tab| tab.uri.clone()).unwrap_or_default();
+        let shown = if uri == "about:blank" { String::new() } else { uri };
+        if shown != self.address_shown {
+            self.address_shown = shown.clone();
+            if !self.address.read(cx).focus_handle(cx).is_focused(window) {
+                self.address.update(cx, |input, cx| input.set_value(shown, window, cx));
+            }
+        }
+    }
+
+    fn go_to_typed_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.address.read(cx).value().to_string();
+        let Some(uri) = address_for(&typed) else { return };
+        if let Some(page) = self.active_page() {
+            page.load_uri(&uri);
+        }
+        if let Some(tab) = self.tab_mut(self.active) {
+            tab.uri = uri;
+        }
+        self.address_shown.clear();
+        self.show_address(window, cx);
+        self.page_focus.focus(window, cx);
+        cx.notify();
+    }
+
+    /// The tabs in the order Ctrl+Tab visits them: pinned, then open.
+    fn step(&mut self, by: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(self.active) else { return };
+        let count = self.tabs.len() as isize;
+        let next = (index as isize + by).rem_euclid(count) as usize;
+        let id = self.tabs[next].id;
+        self.activate(id, window, cx);
+    }
+
+    fn close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        let was_active = id == self.active;
+        if self.tabs[index].pinned.is_some() {
+            // Closing a pinned tab only puts its page away.
+            let tab = &mut self.tabs[index];
+            tab.shown.set(false);
+            tab.page = None;
+            tab.loading = false;
+            if let Some(pinned) = tab.pinned.clone() {
+                tab.uri = pinned;
+            }
+        } else {
+            self.tabs.remove(index);
+        }
+        if was_active {
+            *self.current.borrow_mut() = None;
+            // The tab below, or failing that the one above.
+            let open: Vec<u64> = self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| tab.id).collect();
+            let next = self.tabs.get(index).filter(|tab| tab.pinned.is_none()).map(|tab| tab.id)
+                .or_else(|| open.last().copied())
+                .or_else(|| self.tabs.iter().find(|tab| tab.page.is_some()).map(|tab| tab.id));
+            match next {
+                Some(next) => self.activate(next, window, cx),
+                None => self.new_tab(&NewTab, window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle_pin(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else { return };
+        let mut tab = self.tabs.remove(index);
+        if tab.pinned.take().is_none() {
+            tab.pinned = Some(tab.uri.clone());
+            let at = self.pinned_count();
+            self.tabs.insert(at, tab);
+        } else {
+            let at = self.pinned_count();
+            self.tabs.insert(at, tab);
+        }
+        self.save_pinned();
+        self.menu = None;
+        cx.notify();
+    }
+
+    fn save_pinned(&self) {
+        let pinned = self.tabs.iter().filter_map(|tab| Some((tab.pinned.as_deref()?, tab.title.as_ref())));
+        self.pinned_store.save(pinned);
+    }
+
+    fn back_to_pinned(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(tab) = self.tab(id)
+            && let (Some(pinned), Some(page)) = (&tab.pinned, &tab.page)
+        {
+            page.load_uri(pinned);
+        }
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// Runs after WebKit has done some work: picks up new tabs and state.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let events = std::mem::take(&mut *self.events.borrow_mut());
+        for event in events {
+            match event {
+                PageEvent::Opened { page, shown, opener } => {
+                    let mut tab = Tab::new(self.take_id());
+                    tab.shown = shown;
+                    self.connect_page(tab.id, &page);
+                    tab.page = Some(Rc::new(page));
+                    let id = tab.id;
+                    // Next to the tab that opened it, or at the top.
+                    let at = match self.index_of(opener) {
+                        Some(index) if self.tabs[index].pinned.is_none() => index,
+                        _ => self.pinned_count(),
+                    };
+                    self.tabs.insert(at, tab);
+                    self.activate(id, window, cx);
+                }
+                PageEvent::CloseRequested(id) => self.close(id, window, cx),
+            }
+        }
+        let mut changed = false;
+        for tab in &mut self.tabs {
+            changed |= tab.refresh();
+        }
+        if self.page_clicked.take() {
+            self.page_focus.focus(window, cx);
+            self.menu = None;
+            changed = true;
+        }
+        if changed {
+            self.show_address(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        match self.open_tab(None) {
+            Ok(id) => {
+                self.activate(id, window, cx);
+                self.focus_address(&FocusAddress, window, cx);
+            }
+            Err(error) => log::error!("couldn't open a tab: {error:#}"),
+        }
+    }
+
+    fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
+        self.address.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+    }
+}
+
+fn sync_after_dispatch(this: &gpui::WeakEntity<Browser>, window: AnyWindowHandle, cx: &mut gpui::AsyncApp) -> bool {
+    let Some(this) = this.upgrade() else { return false };
+    cx.update_window(window, |_, window, cx| this.update(cx, |browser, cx| browser.sync(window, cx))).is_ok()
+}
+
+/// The default profile, in the usual XDG places:
+/// `~/.local/share/michi/default`, `~/.cache/michi/default`, and the user's
+/// downloads folder.
+fn open_profile() -> Result<(Profile, PathBuf)> {
+    let data = glib::user_data_dir().join("michi").join("default");
+    let cache = glib::user_cache_dir().join("michi").join("default");
+    let downloads = glib::user_special_dir(glib::UserDirectory::Downloads)
+        .unwrap_or_else(|| glib::home_dir().join("Downloads"));
+    log::info!("profile at {}, downloads to {}", data.display(), downloads.display());
+    Ok((Profile::persistent(&data, &cache, &downloads)?, data))
+}
+
+fn modifiers(m: &gpui::Modifiers) -> Modifiers {
+    Modifiers { control: m.control, shift: m.shift, alt: m.alt, meta: m.platform }
+}
+
+fn button(button: MouseButton) -> Option<Button> {
+    match button {
+        MouseButton::Left => Some(Button::Primary),
+        MouseButton::Middle => Some(Button::Middle),
+        MouseButton::Right => Some(Button::Secondary),
+        _ => None,
+    }
+}
+
+fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
+    let local = |p: gpui::Point<Pixels>| {
+        (f32::from(p.x - bounds.origin.x) as f64, f32::from(p.y - bounds.origin.y) as f64)
+    };
+    match input {
+        PlatformInput::MouseMove(e) => {
+            let (x, y) = local(e.position);
+            page.pointer_move(x, y, modifiers(&e.modifiers));
+        }
+        PlatformInput::MouseDown(e) => {
+            if let Some(b) = button(e.button) {
+                let (x, y) = local(e.position);
+                page.pointer_button(true, b, x, y, e.click_count as u32, modifiers(&e.modifiers));
+            }
+        }
+        PlatformInput::MouseUp(e) => {
+            if let Some(b) = button(e.button) {
+                let (x, y) = local(e.position);
+                page.pointer_button(false, b, x, y, e.click_count as u32, modifiers(&e.modifiers));
+            }
+        }
+        PlatformInput::Scroll(e) => {
+            let (x, y) = local(e.position);
+            let delta = match e.delta {
+                ScrollDelta::Pixels(d) => {
+                    michi_engine::ScrollDelta::Pixels(f32::from(d.x) as f64, f32::from(d.y) as f64)
+                }
+                ScrollDelta::Lines(d) => michi_engine::ScrollDelta::Lines(d.x as f64, d.y as f64),
+            };
+            page.scroll(delta, x, y, modifiers(&e.modifiers));
+        }
+        PlatformInput::MouseExited(_) => page.pointer_leave(),
+        _ => {}
+    }
+}
+
+/// A square standing in for a site's icon: its first letter on a colour
+/// picked from its host.
+fn site_tile(uri: &str, label: &str, size: f32) -> impl IntoElement {
+    const COLORS: [u32; 8] = [0x5b6fa8, 0x4f8a6e, 0x8a5c9e, 0xb0803a, 0xa8503f, 0x3f7f8f, 0x5f6f3e, 0x3d5a80];
+    let key = host(uri).unwrap_or(label);
+    let hash = key.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
+    let letter: String = key.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();
+    div()
+        .size(px(size))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size / 4.5))
+        .bg(rgb(COLORS[hash as usize % COLORS.len()]))
+        .text_color(rgb(0xf6f3ee))
+        .text_size(px(size * 0.55))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .child(letter)
+}
+
+fn icon_button(id: impl Into<SharedString>, path: &'static str, _label: &'static str) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id.into())
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .text_color(rgb(0xc9c4b8))
+        .hover(|s| s.bg(rgb(RAISED)))
+        .child(svg().path(path).size(px(16.)).text_color(rgb(0xc9c4b8)))
+}
+
+impl Render for Browser {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let width = f32::from(window.viewport_size().width);
+        let collapsed = width - SIDEBAR_WIDTH < READING_WIDTH;
+        let decorations = window.window_decorations();
+        let show_controls = matches!(decorations, Decorations::Client { tiling } if !tiling.is_tiled());
+        let active = self.tab(self.active);
+        let loading = active.is_some_and(|tab| tab.loading);
+        let progress = active.map(|tab| tab.progress).unwrap_or_default();
+        let page = self.active_page();
+        let can_back = page.as_ref().is_some_and(|p| p.can_go_back());
+        let can_forward = page.as_ref().is_some_and(|p| p.can_go_forward());
+
+        let nav = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .child(
+                icon_button("back", "icons/arrow-left.svg", "Back")
+                    .when(!can_back, |b| b.opacity(0.45))
+                    .on_click(cx.listener(|b, _, w, cx| b.back(&Back, w, cx))),
+            )
+            .when(!collapsed, |nav| {
+                nav.child(
+                    icon_button("forward", "icons/arrow-right.svg", "Forward")
+                        .when(!can_forward, |b| b.opacity(0.45))
+                        .on_click(cx.listener(|b, _, w, cx| b.forward(&Forward, w, cx))),
+                )
+            })
+            .child(if loading {
+                icon_button("reload", "icons/close.svg", "Stop")
+                    .on_click(cx.listener(|b, _, _, cx| {
+                        if let Some(page) = b.active_page() {
+                            page.stop_loading();
+                        }
+                        cx.notify();
+                    }))
+            } else {
+                icon_button("reload", "icons/refresh-cw.svg", "Reload")
+                    .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx)))
+            });
+
+        let sidebar = if collapsed { self.render_collapsed_sidebar(cx).into_any_element() } else { self.render_sidebar(nav, cx).into_any_element() };
+
+        let strip = div()
+            .id("strip")
+            .h(px(STRIP_HEIGHT))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(if collapsed { 6. } else { 12. }))
+            .pr(px(8.))
+            .bg(rgb(PANEL))
+            .border_b_1()
+            .border_color(rgb(LINE))
+            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                if event.click_count == 2 {
+                    window.zoom_window();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .when(collapsed, |strip| {
+                strip.child(
+                    icon_button("back-strip", "icons/arrow-left.svg", "Back")
+                        .when(!can_back, |b| b.opacity(0.45))
+                        .on_click(cx.listener(|b, _, w, cx| b.back(&Back, w, cx))),
+                )
+            })
+            .child(
+                div()
+                    .id("address")
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(30.))
+                    .px(px(4.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(6.))
+                    .bg(rgb(0x201f1d))
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(Input::new(&self.address).appearance(false)),
+            )
+            .when(show_controls, |strip| strip.child(window_controls()));
+
+        let progress_bar = div().h(px(2.)).w_full().flex_shrink_0().bg(rgb(PANEL)).when(loading, |bar| {
+            bar.child(div().h_full().w(gpui::relative(progress.max(0.08) as f32)).bg(rgb(SEAL)))
+        });
+
+        let surface = self.surface.clone();
+        let page_bounds = self.page_bounds.clone();
+        let page_size = self.page_size.clone();
+        let scale_cell = self.scale.clone();
+        let all_pages: Vec<Rc<Page>> = self.tabs.iter().filter_map(|tab| tab.page.clone()).collect();
+        let host = canvas(
+            move |bounds, window, _| {
+                // Native surfaces are placed while their host prepaints.
+                let scale = window.scale_factor();
+                if let Ok(platform) = surface.platform_surface() {
+                    platform.set_bounds(bounds.to_device_pixels(scale)).ok();
+                }
+                page_bounds.set(bounds);
+                let size = (f32::from(bounds.size.width) as i32, f32::from(bounds.size.height) as i32);
+                let scale_changed = scale_cell.get() != scale as f64;
+                if (size != page_size.get() || scale_changed) && size.0 > 0 && size.1 > 0 {
+                    page_size.set(size);
+                    scale_cell.set(scale as f64);
+                    for page in &all_pages {
+                        page.resize(size.0, size.1);
+                        page.set_scale(scale as f64);
+                    }
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .flex_1()
+        .size_full();
+
+        let key_page = self.current.clone();
+        let key_up_page = self.current.clone();
+        let page_area = div()
+            .id("page")
+            .flex_1()
+            .min_h_0()
+            .track_focus(&self.page_focus)
+            .on_key_down(move |event: &KeyDownEvent, _, _| {
+                if let Some((keyval, _)) = keys::keyval(&event.keystroke)
+                    && let Some(page) = key_page.borrow().as_ref()
+                {
+                    page.key(true, 0, keyval, modifiers(&event.keystroke.modifiers));
+                }
+            })
+            .on_key_up(move |event: &KeyUpEvent, _, _| {
+                if let Some((keyval, _)) = keys::keyval(&event.keystroke)
+                    && let Some(page) = key_up_page.borrow().as_ref()
+                {
+                    page.key(false, 0, keyval, modifiers(&event.keystroke.modifiers));
+                }
+            })
+            .child(host);
+
+        let mut root = div()
+            .size_full()
+            .flex()
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .font_family("Noto Sans")
+            .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::focus_address))
+            .on_action(cx.listener(|b, _: &CloseTab, w, cx| b.close(b.active, w, cx)))
+            .on_action(cx.listener(|b, _: &NextTab, w, cx| b.step(1, w, cx)))
+            .on_action(cx.listener(|b, _: &PreviousTab, w, cx| b.step(-1, w, cx)))
+            .on_action(cx.listener(Self::reload))
+            .on_action(cx.listener(Self::back))
+            .on_action(cx.listener(Self::forward))
+            .child(sidebar)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(strip)
+                    .child(progress_bar)
+                    .child(page_area),
+            );
+
+        if let Some((id, position)) = self.menu
+            && let Some(tab) = self.tab(id)
+        {
+            root = root.child(deferred(anchored().position(position).child(self.render_menu(tab, cx))));
+        }
+        root
+    }
+}
+
+impl Browser {
+    fn reload(&mut self, _: &Reload, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(page) = self.active_page() {
+            page.reload();
+        }
+    }
+
+    fn back(&mut self, _: &Back, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(page) = self.active_page() {
+            page.go_back();
+        }
+    }
+
+    fn forward(&mut self, _: &Forward, _: &mut Window, _: &mut Context<Self>) {
+        if let Some(page) = self.active_page() {
+            page.go_forward();
+        }
+    }
+
+    fn open_menu(&mut self, id: u64, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some((id, position));
+        cx.notify();
+    }
+
+    fn render_sidebar(&self, nav: gpui::Div, cx: &mut Context<Self>) -> impl IntoElement {
+        let top = div()
+            .h(px(36.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .child(seal(24.))
+            .child(div().flex_1())
+            .child(nav);
+
+        let pinned = div().flex().flex_wrap().gap(px(6.)).children(
+            self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
+                let id = tab.id;
+                let active = id == self.active;
+                div()
+                    .id(("pinned", id))
+                    .w(px(52.))
+                    .h(px(44.))
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(4.))
+                    .rounded(px(8.))
+                    .bg(rgb(if active { SELECTED } else { RAISED }))
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .child(site_tile(tab.pinned.as_deref().unwrap_or_default(), &tab.label(), 22.))
+                    .when(tab.drifted(), |cell| {
+                        cell.child(div().w(px(14.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f)))
+                    })
+                    .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+            }),
+        );
+
+        let open_header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .pt(px(10.))
+            .pl(px(8.))
+            .border_t_1()
+            .border_color(rgb(LINE))
+            .child(div().text_size(px(11.)).text_color(rgb(MUTED)).child("OPEN"))
+            .child(
+                div()
+                    .id("new-tab")
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .text_size(px(12.))
+                    .text_color(rgb(0xb9b4a8))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(svg().path("icons/plus.svg").size(px(12.)).text_color(rgb(0xb9b4a8)))
+                    .child("New tab")
+                    .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
+            );
+
+        let open = div().id("open-tabs").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(2.)).children(
+            self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
+                let id = tab.id;
+                let active = id == self.active;
+                div()
+                    .id(("tab", id))
+                    .h(px(36.))
+                    .flex_shrink_0()
+                    .pl(px(8.))
+                    .pr(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(6.))
+                    .when(active, |row| row.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(SELECTED)))
+                    .text_color(rgb(if active { TEXT_STRONG } else { TEXT_SOFT }))
+                    .child(site_tile(&tab.uri, &tab.label(), 16.))
+                    .child(div().flex_1().min_w_0().truncate().child(tab.label()))
+                    .child(
+                        div()
+                            .id(("close", id))
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .when(!active, |b| b.opacity(0.))
+                            .hover(|s| s.bg(rgb(0x353430)).opacity(1.))
+                            .child(svg().path("icons/close.svg").size(px(12.)).text_color(rgb(0xb9b4a8)))
+                            .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| {
+                                cx.stop_propagation();
+                                b.close(id, w, cx)
+                            })),
+                    )
+                    .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
+                    .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)))
+                    .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+            }),
+        );
+
+        div()
+            .w(px(SIDEBAR_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .gap(px(14.))
+            .pt(px(8.))
+            .px(px(10.))
+            .pb(px(10.))
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .child(top)
+            .when(self.pinned_count() > 0, |s| s.child(pinned))
+            .child(div().flex_1().min_h_0().flex().flex_col().gap(px(4.)).child(open_header).child(open))
+    }
+
+    fn render_collapsed_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let cell = |id: gpui::ElementId, active: bool| {
+            div()
+                .id(id)
+                .w(px(44.))
+                .h(px(40.))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .gap(px(3.))
+                .rounded(px(8.))
+                .when(active, |c| c.bg(rgb(SELECTED)))
+                .hover(|s| s.bg(rgb(SELECTED)))
+        };
+        let pinned = self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
+            let id = tab.id;
+            cell(("pinned", id).into(), id == self.active)
+                .child(site_tile(tab.pinned.as_deref().unwrap_or_default(), &tab.label(), 22.))
+                .when(tab.drifted(), |c| c.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(0x8f8a7f))))
+                .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+        });
+        let open = self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
+            let id = tab.id;
+            cell(("tab", id).into(), id == self.active)
+                .child(site_tile(&tab.uri, &tab.label(), 18.))
+                .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
+                .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)))
+                .on_mouse_down(MouseButton::Right, cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)))
+        });
+        div()
+            .w(px(COLLAPSED_WIDTH))
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(6.))
+            .pt(px(8.))
+            .pb(px(10.))
+            .bg(rgb(PANEL))
+            .border_r_1()
+            .border_color(rgb(LINE))
+            .child(div().h(px(36.)).flex().items_center().child(seal(26.)))
+            .when(self.pinned_count() > 0, |s| {
+                s.child(div().flex().flex_col().gap(px(4.)).py(px(6.)).border_t_1().border_b_1().border_color(rgb(LINE)).children(pinned))
+            })
+            .child(
+                div()
+                    .id("open-tabs")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .children(open)
+                    .child(
+                        cell("new-tab".into(), false)
+                            .child(svg().path("icons/plus.svg").size(px(14.)).text_color(rgb(0xb9b4a8)))
+                            .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
+                    ),
+            )
+    }
+
+    fn render_menu(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
+        let id = tab.id;
+        let item = |key: &'static str, label: &'static str| {
+            div()
+                .id(key)
+                .h(px(32.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .hover(|s| s.bg(rgb(SELECTED)))
+                .child(label)
+        };
+        div()
+            .id("tab-menu")
+            .w(px(220.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(0x1b1a18))
+            .border_1()
+            .border_color(rgb(0x2e2d2a))
+            .text_color(rgb(TEXT))
+            .on_mouse_down_out(cx.listener(|b, _, _, cx| {
+                b.menu = None;
+                cx.notify();
+            }))
+            .child(
+                item("pin", if tab.pinned.is_some() { "Unpin tab" } else { "Pin tab" })
+                    .on_click(cx.listener(move |b, _, _, cx| b.toggle_pin(id, cx))),
+            )
+            .when(tab.drifted(), |menu| {
+                menu.child(
+                    item("back-to-pinned", "Back to pinned page")
+                        .on_click(cx.listener(move |b, _, _, cx| b.back_to_pinned(id, cx))),
+                )
+            })
+            .child(
+                item("close", if tab.pinned.is_some() { "Close page" } else { "Close tab" })
+                    .on_click(cx.listener(move |b, _, w, cx| {
+                        b.menu = None;
+                        b.close(id, w, cx)
+                    })),
+            )
+    }
+}
+
+fn seal(size: f32) -> impl IntoElement {
+    div()
+        .size(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(size / 6.))
+        .bg(rgb(SEAL))
+        .text_color(rgb(0xfff6ee))
+        .text_size(px(size * 0.58))
+        .child("道")
+}
+
+fn window_controls() -> impl IntoElement {
+    let control = |id: &'static str, path: &'static str| {
+        div()
+            .id(id)
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .hover(|s| s.bg(rgb(SELECTED)))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(svg().path(path).size(px(14.)).text_color(rgb(0xc9c4b8)))
+    };
+    div()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .pl(px(10.))
+        .border_l_1()
+        .border_color(rgb(0x2e2d2a))
+        .child(control("minimize", "icons/window-minimize.svg").on_click(|_, window, _| window.minimize_window()))
+        .child(control("maximize", "icons/window-maximize.svg").on_click(|_, window, _| window.zoom_window()))
+        .child(control("close-window", "icons/window-close.svg").on_click(|_, window, _| window.remove_window()))
+}

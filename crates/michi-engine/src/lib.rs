@@ -18,7 +18,7 @@ mod profile;
 pub mod rules;
 
 pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
-pub use page::{Button, Modifiers, Page, ScrollDelta};
+pub use page::{Button, Modifiers, NewPage, Page, ScrollDelta};
 pub use platform::Engine;
 pub use filters::{ContentFilter, FilterStore};
 pub use profile::Profile;

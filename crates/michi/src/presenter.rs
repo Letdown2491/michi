@@ -6,13 +6,11 @@
 //! through `zwp_linux_dmabuf_v1`, and attaches it. The compositor then shows
 //! the page directly, with no copy through GPUI's renderer.
 
-use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use michi_engine::{Frame, FrameSink};
+use michi_engine::Frame;
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_registry, wl_surface};
@@ -98,7 +96,7 @@ impl Presenter {
         }
     }
 
-    fn present(&mut self, frame: Frame) {
+    pub fn present(&mut self, frame: Frame) {
         self.state.present(frame);
     }
 
@@ -110,7 +108,7 @@ impl Presenter {
 }
 
 impl State {
-    fn present(&mut self, frame: Frame) {
+    pub fn present(&mut self, frame: Frame) {
         let Some(surface) = self.surface.clone() else {
             // Not on screen yet. Keep only the newest frame; acknowledge any
             // older one so WebKit keeps going.
@@ -202,14 +200,6 @@ impl State {
 }
 
 /// Hands a page's frames to a shared presenter.
-pub struct PresenterSink(pub Rc<RefCell<Presenter>>);
-
-impl FrameSink for PresenterSink {
-    fn frame(&mut self, frame: Frame) {
-        self.0.borrow_mut().present(frame);
-    }
-}
-
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
         _: &mut Self,
