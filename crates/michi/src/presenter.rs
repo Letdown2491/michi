@@ -6,7 +6,9 @@
 //! through `zwp_linux_dmabuf_v1`, and attaches it. The compositor then shows
 //! the page directly, with no copy through GPUI's renderer.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
@@ -22,6 +24,30 @@ pub struct Presenter {
     state: State,
 }
 
+thread_local! {
+    /// Each presenter's list of buffers WebKit has destroyed, which any
+    /// presenter may have imported.
+    static INBOXES: RefCell<Vec<Weak<RefCell<Vec<u64>>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Hands the buffers WebKit has destroyed to every presenter, so each frees
+/// what it imported for them.
+fn share_destroyed_buffers() {
+    let destroyed = michi_engine::take_destroyed_buffers();
+    if destroyed.is_empty() {
+        return;
+    }
+    INBOXES.with(|inboxes| {
+        inboxes.borrow_mut().retain(|inbox| match inbox.upgrade() {
+            Some(inbox) => {
+                inbox.borrow_mut().extend(&destroyed);
+                true
+            }
+            None => false,
+        });
+    });
+}
+
 struct State {
     conn: Connection,
     qh: QueueHandle<State>,
@@ -33,8 +59,12 @@ struct State {
     in_flight: HashMap<u64, Frame>,
     /// The newest frame, kept until there is a surface to show it on.
     waiting: Option<Frame>,
-    /// The frames whose frame callback the compositor hasn't answered yet.
-    awaiting: Vec<u64>,
+    /// The frames whose frame callback the compositor hasn't answered yet:
+    /// the callback's own number, and the frame's buffer.
+    awaiting: Vec<(u64, u64)>,
+    next_callback: u64,
+    /// Buffers WebKit has destroyed, whose imports this presenter frees.
+    destroyed: Rc<RefCell<Vec<u64>>>,
     /// Whether the surface is hidden. A hidden surface gets no frame
     /// callbacks, so frames are taken as shown and the newest kept.
     hidden: bool,
@@ -56,6 +86,8 @@ impl Presenter {
         let dmabuf = globals
             .bind::<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(&qh, 3..=4, ())
             .context("the compositor doesn't support linux-dmabuf")?;
+        let destroyed = Rc::new(RefCell::new(Vec::new()));
+        INBOXES.with(|inboxes| inboxes.borrow_mut().push(Rc::downgrade(&destroyed)));
         Ok(Self {
             queue,
             state: State {
@@ -67,6 +99,8 @@ impl Presenter {
                 in_flight: HashMap::new(),
                 waiting: None,
                 awaiting: Vec::new(),
+                next_callback: 0,
+                destroyed,
                 hidden: false,
                 presented: 0,
                 since: Instant::now(),
@@ -104,6 +138,9 @@ impl Presenter {
     /// Shows nothing on the page's surface, for tabs that aren't web pages.
     /// The next frame presented shows again.
     pub fn clear(&mut self) {
+        // An empty surface gets no frame callbacks: frames still waiting
+        // for one count as shown, or their pages would stop drawing.
+        self.state.finish_awaiting();
         let Some(surface) = &self.state.surface else { return };
         surface.attach(None, 0, 0);
         surface.commit();
@@ -128,15 +165,13 @@ impl Presenter {
         }
         state.hidden = hidden;
         if hidden {
-            for id in std::mem::take(&mut state.awaiting) {
-                if let Some(frame) = state.in_flight.get(&id) {
-                    frame.rendered();
-                }
-            }
             self.clear();
         } else if let Some(frame) = state.waiting.take() {
             // Already taken as shown; it only needs attaching.
-            let Some(surface) = state.surface.clone() else { return };
+            let Some(surface) = state.surface.clone() else {
+                frame.release();
+                return;
+            };
             let Some(buffer) = state.import(&frame) else {
                 frame.release();
                 return;
@@ -152,9 +187,26 @@ impl Presenter {
             }
         }
     }
+
+    /// Lets go of a frame kept while hidden, such as a closed popup's last,
+    /// so the next page shown doesn't flash it.
+    pub fn forget_waiting(&mut self) {
+        if let Some(frame) = self.state.waiting.take() {
+            frame.release();
+        }
+    }
 }
 
 impl State {
+    /// Counts every frame still waiting for a frame callback as shown.
+    fn finish_awaiting(&mut self) {
+        for (_, buffer) in std::mem::take(&mut self.awaiting) {
+            if let Some(frame) = self.in_flight.get(&buffer) {
+                frame.rendered();
+            }
+        }
+    }
+
     pub fn present(&mut self, frame: Frame) {
         if self.hidden {
             frame.rendered();
@@ -180,8 +232,9 @@ impl State {
         let id = frame.buffer_id();
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
-        surface.frame(&self.qh, id);
-        self.awaiting.push(id);
+        self.next_callback += 1;
+        surface.frame(&self.qh, self.next_callback);
+        self.awaiting.push((self.next_callback, id));
         surface.commit();
         if let Err(error) = self.conn.flush() {
             log::warn!("Wayland flush failed: {error}");
@@ -189,7 +242,7 @@ impl State {
         self.presented += 1;
         let elapsed = self.since.elapsed();
         if elapsed.as_secs() >= 2 {
-            log::info!("{:.0} frames/s", self.presented as f64 / elapsed.as_secs_f64());
+            log::debug!("{:.0} frames/s", self.presented as f64 / elapsed.as_secs_f64());
             self.presented = 0;
             self.since = Instant::now();
         }
@@ -201,7 +254,8 @@ impl State {
 
     fn import(&mut self, frame: &Frame) -> Option<wl_buffer::WlBuffer> {
         // Free what we imported for buffers WebKit has since destroyed.
-        for id in michi_engine::take_destroyed_buffers() {
+        share_destroyed_buffers();
+        for id in std::mem::take(&mut *self.destroyed.borrow_mut()) {
             if let Some((buffer, ..)) = self.buffers.remove(&id) {
                 buffer.destroy();
             }
@@ -305,6 +359,13 @@ impl Dispatch<wl_buffer::WlBuffer, u64> for State {
         if let wl_buffer::Event::Release = event
             && let Some(frame) = state.in_flight.remove(id)
         {
+            // Replaced before it was shown, so no frame callback will come
+            // for it: WebKit needs to hear it was rendered before released.
+            let before = state.awaiting.len();
+            state.awaiting.retain(|(_, buffer)| buffer != id);
+            if state.awaiting.len() != before {
+                frame.rendered();
+            }
             frame.release();
         }
     }
@@ -320,10 +381,10 @@ impl Dispatch<wl_callback::WlCallback, u64> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_callback::Event::Done { .. } = event {
-            // Not if hiding the surface already counted it as shown.
-            let Some(at) = state.awaiting.iter().position(|a| a == id) else { return };
-            state.awaiting.remove(at);
-            if let Some(frame) = state.in_flight.get(id) {
+            // Not if hiding the surface, or a release, already counted it.
+            let Some(at) = state.awaiting.iter().position(|(callback, _)| callback == id) else { return };
+            let (_, buffer) = state.awaiting.remove(at);
+            if let Some(frame) = state.in_flight.get(&buffer) {
                 frame.rendered();
             }
         }

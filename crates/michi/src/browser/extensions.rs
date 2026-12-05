@@ -1660,7 +1660,8 @@ impl Browser {
         page.set_scale(self.scale.get());
         self.connect_extension_page(&page, &extension);
         let events = self.events.clone();
-        page.on_close(move || events.borrow_mut().push(PageEvent::PopupClosed));
+        let closing = page.content_id();
+        page.on_close(move || events.borrow_mut().push(PageEvent::PopupClosed { page: closing }));
         page.load_uri(&url);
         page.set_visible(true);
         page.focus(true);
@@ -1673,13 +1674,19 @@ impl Browser {
         cx.notify();
     }
 
+    pub(super) fn ext_popup_is(&self, page: u64) -> bool {
+        self.ext.popup.as_ref().is_some_and(|p| p.page.content_id() == page)
+    }
+
     pub(super) fn close_popup(&mut self, cx: &mut Context<Self>) {
         let Some(popup) = self.ext.popup.take() else { return };
         *self.ext.popup_page.borrow_mut() = None;
         self.ext.host.drop_page(popup.page.content_id());
         // Before the page goes, as hiding answers its frames.
         self.ext.presenter.borrow_mut().set_hidden(true);
+        popup.page.set_visible(false);
         drop(popup);
+        self.ext.presenter.borrow_mut().forget_waiting();
         if let Ok(platform) = self.ext.surface.platform_surface() {
             platform.set_visible(false).ok();
         }

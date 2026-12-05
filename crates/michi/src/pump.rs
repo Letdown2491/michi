@@ -51,7 +51,15 @@ pub async fn run(
             for request in request_rx {
                 let mut fds: Vec<libc::pollfd> =
                     request.fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
-                unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, request.timeout_ms) };
+                let polled = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, request.timeout_ms) };
+                if polled < 0 {
+                    let error = std::io::Error::last_os_error();
+                    if error.kind() != std::io::ErrorKind::Interrupted {
+                        // Not a busy loop: GLib asks again after a short wait.
+                        log::warn!("polling for WebKit failed: {error}");
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                }
                 if result_tx.send_blocking(fds.iter().map(|fd| fd.revents).collect()).is_err() {
                     break;
                 }

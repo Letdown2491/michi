@@ -173,7 +173,10 @@ enum PageEvent {
         reply: michi_engine::Reply,
     },
     /// The extension popup asked to close.
-    PopupClosed,
+    /// An extension popup closed itself; which, as a closed one may linger.
+    PopupClosed {
+        page: u64,
+    },
 }
 
 /// A tab being dragged to a new place in the list.
@@ -806,9 +809,11 @@ impl Browser {
                 PageEvent::Extension { page, channel, message, reply } => {
                     self.extension_message(page, channel, message, reply, window, cx)
                 }
-                PageEvent::PopupClosed => {
-                    self.close_popup(cx);
-                    self.page_focus.focus(window, cx);
+                PageEvent::PopupClosed { page } => {
+                    if self.ext_popup_is(page) {
+                        self.close_popup(cx);
+                        self.page_focus.focus(window, cx);
+                    }
                 }
                 PageEvent::FindResult { tab, count } => {
                     if tab == self.active && self.find.open {
