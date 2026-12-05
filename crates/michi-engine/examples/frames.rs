@@ -19,7 +19,7 @@ impl FrameSink for LogSink {
     fn frame(&mut self, frame: Frame) {
         let n = self.count.get() + 1;
         self.count.set(n);
-        if n <= 3 || n % 60 == 0 {
+        if n <= 3 || n.is_multiple_of(60) {
             match frame.dmabuf() {
                 Some(dmabuf) => log::info!(
                     "frame {n} at {:?}: DMA-BUF {}x{} format {} modifier {:#x}, {} plane(s), stride {}",

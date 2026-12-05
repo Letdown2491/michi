@@ -46,9 +46,11 @@ fn follow(path: &PathBuf, sender: &async_channel::Sender<bool>) -> anyhow::Resul
         let event: Value = serde_json::from_str(&line?)?;
         windows.apply(&event);
         let floating = windows.floating();
-        if floating.is_some() && floating != last {
+        if let Some(now) = floating
+            && floating != last
+        {
             last = floating;
-            if sender.send_blocking(floating.unwrap()).is_err() {
+            if sender.send_blocking(now).is_err() {
                 break;
             }
         }

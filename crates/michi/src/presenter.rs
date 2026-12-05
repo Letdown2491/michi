@@ -207,10 +207,10 @@ impl State {
             }
         }
         let (width, height) = (frame.width(), frame.height());
-        if let Some((buffer, w, h)) = self.buffers.get(&frame.buffer_id()) {
-            if (*w, *h) == (width, height) {
-                return Some(buffer.clone());
-            }
+        if let Some((buffer, w, h)) = self.buffers.get(&frame.buffer_id())
+            && (*w, *h) == (width, height)
+        {
+            return Some(buffer.clone());
         }
         let Some(dmabuf) = frame.dmabuf() else {
             log::error!("WebKit rendered into shared memory, which Michi can't present yet");
@@ -302,10 +302,10 @@ impl Dispatch<wl_buffer::WlBuffer, u64> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_buffer::Event::Release = event {
-            if let Some(frame) = state.in_flight.remove(id) {
-                frame.release();
-            }
+        if let wl_buffer::Event::Release = event
+            && let Some(frame) = state.in_flight.remove(id)
+        {
+            frame.release();
         }
     }
 }

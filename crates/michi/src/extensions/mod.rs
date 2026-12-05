@@ -399,17 +399,22 @@ pub fn glob_matches(pattern: &str, text: &str) -> bool {
 }
 
 /// Matches `*` wildcards, as `web_accessible_resources` uses them.
+///
+/// Each star takes the shortest run that lets the rest match, so this stays
+/// linear in practice however many stars a pattern has.
 fn glob(pattern: &str, text: &str) -> bool {
-    match pattern.split_once('*') {
-        None => pattern == text,
-        Some((head, tail)) => {
-            let Some(rest) = text.strip_prefix(head) else { return false };
-            if tail.is_empty() {
-                return true;
-            }
-            (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| glob(tail, &rest[i..]))
+    let mut parts = pattern.split('*');
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = text.strip_prefix(first) else { return false };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else { return rest.is_empty() };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = &rest[at + part.len()..],
+            None => return false,
         }
     }
+    rest.ends_with(last)
 }
 
 fn percent_decode(text: &str) -> String {
@@ -417,12 +422,13 @@ fn percent_decode(text: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            if let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
-                out.push(byte);
-                i += 3;
-                continue;
-            }
+        if bytes[i] == b'%'
+            && let Some(&[high, low]) = bytes.get(i + 1..i + 3)
+            && let (Some(high), Some(low)) = ((high as char).to_digit(16), (low as char).to_digit(16))
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -535,6 +541,12 @@ mod tests {
         assert!(!glob("assets/*.png", "assets/a.svg"));
         assert!(glob("*.wasm", "x/y.wasm"));
         assert!(glob("dropdown.html", "dropdown.html"));
+        assert!(glob("a*b*c", "aXbYbZc"));
+        assert!(!glob("a*a", "a"));
+        assert!(!glob("a*b", "ab/c"));
+        // Many stars must not take exponential time.
+        let long = "a".repeat(5000);
+        assert!(!glob(&format!("{}b", "*a".repeat(40)), &long));
     }
 
     #[test]
@@ -560,5 +572,9 @@ mod tests {
     fn decodes_paths() {
         assert_eq!(percent_decode("a%20b"), "a b");
         assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("%2Ehtml"), ".html");
+        assert_eq!(percent_decode("%+1x"), "%+1x");
+        assert_eq!(percent_decode("%é1"), "%é1");
+        assert_eq!(percent_decode("%1é"), "%1é");
     }
 }

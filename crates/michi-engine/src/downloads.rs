@@ -36,10 +36,11 @@ pub enum DownloadEvent {
     },
 }
 
+type Listener = Rc<dyn Fn(DownloadEvent)>;
 pub(crate) struct Downloads {
     dir: RefCell<PathBuf>,
     next_id: Cell<u64>,
-    listener: RefCell<Option<Rc<dyn Fn(DownloadEvent)>>>,
+    listener: RefCell<Option<Listener>>,
     /// Downloads in progress, each holding a reference.
     running: RefCell<HashMap<u64, *mut wk::WebKitDownload>>,
 }
@@ -179,7 +180,7 @@ unsafe extern "C" fn failed(_: *mut wk::WebKitDownload, error: *mut GError, data
     } else {
         unsafe {
             (
-                (*error).code == wk::WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER as i32,
+                (*error).code == wk::WEBKIT_DOWNLOAD_ERROR_CANCELLED_BY_USER,
                 CStr::from_ptr((*error).message).to_string_lossy().into_owned(),
             )
         }

@@ -61,7 +61,7 @@ unsafe fn to_icon(image: *mut wk::WebKitImage) -> Option<Icon> {
         let data = std::slice::from_raw_parts(data, size);
         let mut bgra = Vec::with_capacity(width * height * 4);
         for row in data.chunks(stride).take(height) {
-            for pixel in row[..width * 4].chunks_exact(4) {
+            for pixel in row[..width * 4].as_chunks::<4>().0 {
                 bgra.extend_from_slice(&unpremultiply(pixel));
             }
         }

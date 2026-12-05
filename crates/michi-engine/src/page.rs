@@ -93,7 +93,7 @@ impl Page {
             crate::https::watch(web_view);
             crate::crash::watch(web_view);
             connect(web_view.cast(), c"decide-policy", decide_policy as *const (), ptr::null_mut(), None);
-            let view = wk::webkit_web_view_get_wpe_view(web_view) as *mut ffi::WPEView;
+            let view = wk::webkit_web_view_get_wpe_view(web_view);
             anyhow::ensure!(!view.is_null(), "WebKit created no WPE view");
             view_state(view).sink = Some(sink);
 
