@@ -15,7 +15,7 @@ macro_rules! icons {
 
 icons!(
     "arrow-left", "arrow-right", "refresh-cw", "close", "plus",
-    "window-close", "window-maximize", "window-minimize", "panel-left-close", "panel-left-open", "lock", "lock-open", "chevron-up", "chevron-down", "search", "download", "file", "file-image", "file-archive", "file-music", "file-text", "folder", "settings", "check", "sliders-horizontal", "palette", "info", "shield", "camera", "mic", "map-pin", "bell", "chevron-right", "chevron-left", "globe",
+    "window-close", "window-maximize", "window-minimize", "panel-left-close", "panel-left-open", "lock", "lock-open", "chevron-up", "chevron-down", "search", "download", "file", "file-image", "file-archive", "file-music", "file-text", "folder", "settings", "check", "sliders-horizontal", "palette", "info", "shield", "camera", "mic", "map-pin", "bell", "chevron-right", "chevron-left", "globe", "puzzle",
 );
 
 pub struct Assets;

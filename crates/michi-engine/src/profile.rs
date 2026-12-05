@@ -3,7 +3,6 @@
 
 use std::ffi::{CStr, CString};
 use std::path::Path;
-use std::cell::RefCell;
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
@@ -12,17 +11,19 @@ use gobject_sys::{g_object_unref, g_signal_connect_data, GClosure, GObject};
 use wpe_webkit_sys as wk;
 
 use crate::downloads::Downloads;
+use crate::content::SharedContent;
 use crate::filters::ContentFilter;
 use crate::https::HttpsOnly;
 
 pub struct Profile {
     pub(crate) session: *mut wk::WebKitNetworkSession,
-    /// Shared by every page in the profile, so content filters apply to all.
-    pub(crate) content_manager: *mut wk::WebKitUserContentManager,
+    /// What every page in the profile gets: the content blocker, scripts and
+    /// message channels.
+    pub(crate) content: SharedContent,
     pub(crate) downloads: Rc<Downloads>,
     pub(crate) https: Rc<HttpsOnly>,
-    /// The Global Privacy Control script, while it's on.
-    pub(crate) gpc_script: RefCell<Option<*mut wk::WebKitUserScript>>,
+    /// Whether Global Privacy Control is on.
+    pub(crate) gpc: std::cell::Cell<bool>,
 }
 
 impl Profile {
@@ -63,13 +64,12 @@ impl Profile {
     }
 
     fn with_session(session: *mut wk::WebKitNetworkSession, downloads_dir: &Path) -> Self {
-        let content_manager = unsafe { wk::webkit_user_content_manager_new() };
         unsafe {
             let manager = wk::webkit_network_session_get_website_data_manager(session);
             wk::webkit_website_data_manager_set_favicons_enabled(manager, GTRUE);
         }
         let downloads = Downloads::new(session, downloads_dir.to_path_buf());
-        let profile = Self { session, content_manager, downloads, https: Rc::default(), gpc_script: RefCell::new(None) };
+        let profile = Self { session, content: Rc::default(), downloads, https: Rc::default(), gpc: Default::default() };
         profile.share_https();
         profile
     }
@@ -77,10 +77,7 @@ impl Profile {
     /// Makes `filter` the profile's content blocker, replacing any other.
     /// Pages already open pick it up on their next load.
     pub fn set_content_filter(&self, filter: &ContentFilter) {
-        unsafe {
-            wk::webkit_user_content_manager_remove_all_filters(self.content_manager);
-            wk::webkit_user_content_manager_add_filter(self.content_manager, filter.0);
-        }
+        self.content.borrow_mut().set_filter(Some(filter.0));
         crate::wake();
     }
 
@@ -100,10 +97,6 @@ impl Profile {
 impl Drop for Profile {
     fn drop(&mut self) {
         unsafe {
-            if let Some(script) = self.gpc_script.take() {
-                wk::webkit_user_script_unref(script);
-            }
-            g_object_unref(self.content_manager.cast());
             g_object_unref(self.session.cast());
         }
     }

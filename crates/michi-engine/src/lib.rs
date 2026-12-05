@@ -12,6 +12,8 @@
 
 mod appearance;
 mod clipboard;
+mod content;
+mod crash;
 mod desktop;
 mod context_menu;
 mod downloads;
@@ -32,6 +34,7 @@ pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
 pub use page::{Button, Modifiers, NewPage, Page, ScrollDelta, Security};
 pub use platform::Engine;
 pub use appearance::webkit_version;
+pub use content::{PageScript, Reply, Served};
 pub use context_menu::{Edit, MenuTarget};
 pub use downloads::DownloadEvent;
 pub use favicon::Icon;

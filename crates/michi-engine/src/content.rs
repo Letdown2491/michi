@@ -1,0 +1,349 @@
+//! What a profile puts into its pages: the content blocker, scripts, and
+//! the message channels extensions talk to Michi through.
+//!
+//! Each page gets its own `WebKitUserContentManager`, so a script message
+//! says which page it came from. The profile keeps the blocker and scripts
+//! and gives them to every page's manager, including pages opened later.
+
+use std::cell::RefCell;
+use std::ffi::{CStr, CString};
+use std::ptr;
+use std::rc::Rc;
+
+use glib_sys::{gboolean, gpointer, GTRUE};
+use gobject_sys::g_object_unref;
+use wpe_jsc_sys as jsc;
+use wpe_webkit_sys as wk;
+
+use crate::platform::Engine;
+use crate::profile::{connect, Profile};
+
+/// A script for every page, from an extension or from Michi.
+#[derive(Clone, Debug)]
+pub struct PageScript {
+    pub source: String,
+    /// The isolated world to run in, or `None` for the page's own.
+    pub world: Option<String>,
+    pub all_frames: bool,
+    /// Before the page's own scripts, rather than once it has loaded.
+    pub at_start: bool,
+    /// Address patterns, such as `https://*.example.com/*`, the script runs
+    /// on, or every page when empty; and patterns it doesn't run on.
+    pub allow: Vec<String>,
+    pub block: Vec<String>,
+}
+
+/// What a custom scheme serves for an address.
+pub struct Served {
+    pub body: Vec<u8>,
+    pub mime: String,
+    /// Whether pages of other origins may read it.
+    pub shared: bool,
+}
+
+/// A message from a script. The script waits for [`Reply::send`]; dropping
+/// the reply unanswered fails its call.
+pub struct Reply {
+    raw: *mut wk::WebKitScriptMessageReply,
+    context: *mut jsc::JSCContext,
+}
+
+impl Reply {
+    /// Answers with a JSON string, which the script receives as a string.
+    pub fn send(self, json: &str) {
+        let text = CString::new(json.replace('\0', "")).unwrap_or_default();
+        unsafe {
+            let value = jsc::jsc_value_new_string(self.context, text.as_ptr());
+            wk::webkit_script_message_reply_return_value(self.raw, value);
+            g_object_unref(value.cast());
+        }
+        self.finish();
+        crate::wake();
+    }
+
+    fn finish(mut self) {
+        unsafe {
+            wk::webkit_script_message_reply_unref(self.raw);
+            g_object_unref(self.context.cast());
+        }
+        self.raw = ptr::null_mut();
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        if self.raw.is_null() {
+            return;
+        }
+        unsafe {
+            wk::webkit_script_message_reply_return_error_message(self.raw, c"no answer".as_ptr());
+            wk::webkit_script_message_reply_unref(self.raw);
+            g_object_unref(self.context.cast());
+        }
+    }
+}
+
+/// Hears script messages: the page they came from (as [`crate::Page::content_id`]),
+/// the channel's index in [`Profile::set_channels`], the message, and its reply.
+pub type MessageHandler = Rc<dyn Fn(u64, usize, String, Reply)>;
+
+#[derive(Default)]
+pub(crate) struct Content {
+    managers: Vec<*mut wk::WebKitUserContentManager>,
+    filter: Option<*mut wk::WebKitUserContentFilter>,
+    /// Michi's own scripts, such as Global Privacy Control, then extensions'.
+    own_scripts: Vec<*mut wk::WebKitUserScript>,
+    scripts: Vec<*mut wk::WebKitUserScript>,
+    /// Message channels: a handler name and the world it's in.
+    channels: Vec<(CString, Option<CString>)>,
+    handler: Option<MessageHandler>,
+}
+
+pub(crate) type SharedContent = Rc<RefCell<Content>>;
+
+struct ChannelData {
+    content: std::rc::Weak<RefCell<Content>>,
+    index: usize,
+}
+
+unsafe extern "C" fn free_channel(data: gpointer, _: *mut gobject_sys::GClosure) {
+    drop(unsafe { Box::from_raw(data as *mut ChannelData) });
+}
+
+unsafe extern "C" fn message_received(
+    manager: *mut wk::WebKitUserContentManager,
+    value: *mut jsc::JSCValue,
+    reply: *mut wk::WebKitScriptMessageReply,
+    data: gpointer,
+) -> gboolean {
+    let data = unsafe { &*(data as *const ChannelData) };
+    let Some(content) = data.content.upgrade() else { return GTRUE };
+    let handler = content.borrow().handler.clone();
+    unsafe {
+        let text = jsc::jsc_value_to_string(value);
+        let message = if text.is_null() { String::new() } else { CStr::from_ptr(text).to_string_lossy().into_owned() };
+        glib_sys::g_free(text.cast());
+        let context = jsc::jsc_value_get_context(value);
+        gobject_sys::g_object_ref(context.cast());
+        wk::webkit_script_message_reply_ref(reply);
+        let reply = Reply { raw: reply, context };
+        match handler {
+            Some(handler) => handler(manager as usize as u64, data.index, message, reply),
+            None => drop(reply),
+        }
+    }
+    GTRUE
+}
+
+impl Content {
+    fn add_channel(content: &SharedContent, manager: *mut wk::WebKitUserContentManager, index: usize) {
+        let (name, world) = content.borrow().channels[index].clone();
+        unsafe {
+            wk::webkit_user_content_manager_register_script_message_handler_with_reply(
+                manager,
+                name.as_ptr(),
+                world.as_ref().map_or(ptr::null(), |w| w.as_ptr()),
+            );
+            let signal = CString::new(format!("script-message-with-reply-received::{}", name.to_string_lossy())).unwrap();
+            let data = Box::new(ChannelData { content: Rc::downgrade(content), index });
+            connect(manager.cast(), &signal, message_received as *const (), Box::into_raw(data).cast(), Some(free_channel));
+        }
+    }
+
+    fn add_scripts(&self, manager: *mut wk::WebKitUserContentManager) {
+        unsafe {
+            wk::webkit_user_content_manager_remove_all_scripts(manager);
+            for script in self.own_scripts.iter().chain(&self.scripts) {
+                wk::webkit_user_content_manager_add_script(manager, *script);
+            }
+        }
+    }
+
+    /// A content manager for a new page, with everything the profile adds.
+    pub(crate) fn new_manager(content: &SharedContent) -> *mut wk::WebKitUserContentManager {
+        let manager = unsafe { wk::webkit_user_content_manager_new() };
+        {
+            let state = content.borrow();
+            if let Some(filter) = state.filter {
+                unsafe { wk::webkit_user_content_manager_add_filter(manager, filter) };
+            }
+            state.add_scripts(manager);
+        }
+        let count = content.borrow().channels.len();
+        for index in 0..count {
+            Self::add_channel(content, manager, index);
+        }
+        content.borrow_mut().managers.push(manager);
+        manager
+    }
+
+    /// Forgets a closed page's manager.
+    pub(crate) fn release_manager(content: &SharedContent, manager: *mut wk::WebKitUserContentManager) {
+        content.borrow_mut().managers.retain(|m| *m != manager);
+        unsafe { g_object_unref(manager.cast()) };
+    }
+
+    pub(crate) fn set_filter(&mut self, filter: Option<*mut wk::WebKitUserContentFilter>) {
+        if let Some(old) = self.filter.take() {
+            unsafe { wk::webkit_user_content_filter_unref(old) };
+        }
+        self.filter = filter.map(|f| unsafe { wk::webkit_user_content_filter_ref(f) });
+        for manager in &self.managers {
+            unsafe {
+                wk::webkit_user_content_manager_remove_all_filters(*manager);
+                if let Some(filter) = self.filter {
+                    wk::webkit_user_content_manager_add_filter(*manager, filter);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn set_own_scripts(&mut self, scripts: Vec<*mut wk::WebKitUserScript>) {
+        for old in std::mem::replace(&mut self.own_scripts, scripts) {
+            unsafe { wk::webkit_user_script_unref(old) };
+        }
+        for manager in &self.managers {
+            self.add_scripts(*manager);
+        }
+    }
+}
+
+impl Drop for Content {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some(filter) = self.filter.take() {
+                wk::webkit_user_content_filter_unref(filter);
+            }
+            for script in self.own_scripts.drain(..).chain(self.scripts.drain(..)) {
+                wk::webkit_user_script_unref(script);
+            }
+        }
+    }
+}
+
+/// Makes a WebKit user script.
+pub(crate) fn user_script(script: &PageScript) -> *mut wk::WebKitUserScript {
+    let source = CString::new(script.source.replace('\0', "")).unwrap_or_default();
+    let frames = if script.all_frames { wk::WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES } else { wk::WEBKIT_USER_CONTENT_INJECT_TOP_FRAME };
+    let time = if script.at_start { wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START } else { wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_END };
+    let world = script.world.as_ref().map(|w| CString::new(w.as_str()).unwrap_or_default());
+    let list = |patterns: &[String]| -> Vec<CString> { patterns.iter().filter_map(|p| CString::new(p.as_str()).ok()).collect() };
+    let (allow, block) = (list(&script.allow), list(&script.block));
+    let pointers = |list: &[CString]| -> Vec<*const std::ffi::c_char> {
+        if list.is_empty() {
+            Vec::new()
+        } else {
+            list.iter().map(|c| c.as_ptr()).chain(std::iter::once(ptr::null())).collect()
+        }
+    };
+    let (allow_ptrs, block_ptrs) = (pointers(&allow), pointers(&block));
+    let or_null = |v: &Vec<*const std::ffi::c_char>| if v.is_empty() { ptr::null() } else { v.as_ptr() };
+    unsafe {
+        match &world {
+            Some(world) => wk::webkit_user_script_new_for_world(source.as_ptr(), frames, time, world.as_ptr(), or_null(&allow_ptrs), or_null(&block_ptrs)),
+            None => wk::webkit_user_script_new(source.as_ptr(), frames, time, or_null(&allow_ptrs), or_null(&block_ptrs)),
+        }
+    }
+}
+
+impl Profile {
+    /// Replaces the extensions' scripts in every page. Pages pick them up on
+    /// their next load.
+    pub fn set_scripts(&self, scripts: &[PageScript]) {
+        let mut content = self.content.borrow_mut();
+        for old in std::mem::take(&mut content.scripts) {
+            unsafe { wk::webkit_user_script_unref(old) };
+        }
+        content.scripts = scripts.iter().map(user_script).collect();
+        for manager in content.managers.clone() {
+            content.add_scripts(manager);
+        }
+        crate::wake();
+    }
+
+    /// Opens message channels: each a handler name scripts post to, as
+    /// `webkit.messageHandlers[name]`, in a world or the page's own. Channels
+    /// only get added; one already open stays at its index.
+    pub fn set_channels(&self, channels: &[(String, Option<String>)]) {
+        let start = self.content.borrow().channels.len();
+        for (name, world) in channels.iter().skip(start) {
+            let channel = (CString::new(name.as_str()).unwrap_or_default(), world.as_ref().map(|w| CString::new(w.as_str()).unwrap_or_default()));
+            self.content.borrow_mut().channels.push(channel);
+        }
+        let end = self.content.borrow().channels.len();
+        let managers = self.content.borrow().managers.clone();
+        for manager in managers {
+            for index in start..end {
+                Content::add_channel(&self.content, manager, index);
+            }
+        }
+    }
+
+    /// Where script messages go.
+    pub fn on_script_message(&self, handler: impl Fn(u64, usize, String, Reply) + 'static) {
+        self.content.borrow_mut().handler = Some(Rc::new(handler));
+    }
+}
+
+type SchemeHandler = Box<dyn Fn(&str, &str) -> Option<Served>>;
+
+impl Engine {
+    /// Serves addresses with `scheme`. The handler gets the address and the
+    /// address of the page asking, and returns the content and its type.
+    /// The scheme counts as secure, so HTTPS pages can load from it.
+    pub fn register_scheme(&self, scheme: &str, handler: impl Fn(&str, &str) -> Option<Served> + 'static) {
+        let name = CString::new(scheme).unwrap_or_default();
+        let handler: Box<SchemeHandler> = Box::new(Box::new(handler));
+        unsafe {
+            let context = wk::webkit_web_context_get_default();
+            wk::webkit_web_context_register_uri_scheme(context, name.as_ptr(), Some(scheme_request), Box::into_raw(handler).cast(), Some(free_scheme));
+            let security = wk::webkit_web_context_get_security_manager(context);
+            wk::webkit_security_manager_register_uri_scheme_as_secure(security, name.as_ptr());
+            wk::webkit_security_manager_register_uri_scheme_as_cors_enabled(security, name.as_ptr());
+        }
+    }
+}
+
+unsafe extern "C" fn free_scheme(data: gpointer) {
+    drop(unsafe { Box::from_raw(data as *mut SchemeHandler) });
+}
+
+unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, data: gpointer) {
+    let handler = unsafe { &*(data as *const SchemeHandler) };
+    unsafe {
+        let text = |s: *const std::ffi::c_char| if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() };
+        let uri = text(wk::webkit_uri_scheme_request_get_uri(request));
+        let view = wk::webkit_uri_scheme_request_get_web_view(request);
+        let from = if view.is_null() { String::new() } else { text(wk::webkit_web_view_get_uri(view)) };
+        match handler(&uri, &from) {
+            Some(served) => {
+                let length = served.body.len() as i64;
+                let bytes = glib_sys::g_bytes_new(served.body.as_ptr().cast(), served.body.len());
+                let stream = gio_sys::g_memory_input_stream_new_from_bytes(bytes);
+                glib_sys::g_bytes_unref(bytes);
+                let response = wk::webkit_uri_scheme_response_new(stream, length);
+                let mime = CString::new(served.mime).unwrap_or_default();
+                wk::webkit_uri_scheme_response_set_content_type(response, mime.as_ptr());
+                let headers = soup3_sys::soup_message_headers_new(soup3_sys::SOUP_MESSAGE_HEADERS_RESPONSE);
+                soup3_sys::soup_message_headers_append(headers, c"Content-Type".as_ptr(), mime.as_ptr());
+                if served.shared {
+                    soup3_sys::soup_message_headers_append(headers, c"Access-Control-Allow-Origin".as_ptr(), c"*".as_ptr());
+                }
+                wk::webkit_uri_scheme_response_set_http_headers(response, headers);
+                wk::webkit_uri_scheme_request_finish_with_response(request, response);
+                g_object_unref(response.cast());
+                g_object_unref(stream.cast());
+            }
+            None => {
+                let error = glib_sys::g_error_new_literal(
+                    wk::webkit_network_error_quark(),
+                    wk::WEBKIT_NETWORK_ERROR_FILE_DOES_NOT_EXIST,
+                    c"Not found".as_ptr(),
+                );
+                wk::webkit_uri_scheme_request_finish_error(request, error);
+                glib_sys::g_error_free(error);
+            }
+        }
+    }
+}
+

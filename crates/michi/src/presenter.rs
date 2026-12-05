@@ -35,8 +35,11 @@ struct State {
     in_flight: HashMap<u64, Frame>,
     /// The newest frame, kept until there is a surface to show it on.
     waiting: Option<Frame>,
-    /// Frame callbacks the compositor hasn't answered yet.
-    callbacks_pending: u32,
+    /// The frames whose frame callback the compositor hasn't answered yet.
+    awaiting: Vec<u64>,
+    /// Whether the surface is hidden. A hidden surface gets no frame
+    /// callbacks, so frames are taken as shown and the newest kept.
+    hidden: bool,
     /// Frames presented since `since`, for the frame-rate log.
     presented: u32,
     since: Instant,
@@ -66,7 +69,8 @@ impl Presenter {
                 buffers: HashMap::new(),
                 in_flight: HashMap::new(),
                 waiting: None,
-                callbacks_pending: 0,
+                awaiting: Vec::new(),
+                hidden: false,
                 presented: 0,
                 since: Instant::now(),
             },
@@ -114,12 +118,54 @@ impl Presenter {
     /// Whether a frame is waiting for the compositor's frame callback, which
     /// only arrives through [`Presenter::dispatch`].
     pub fn awaiting_compositor(&self) -> bool {
-        self.state.callbacks_pending > 0
+        !self.state.awaiting.is_empty()
+    }
+
+    /// Call as the surface hides or shows. While it's hidden, WebKit is told
+    /// each frame is shown, as the compositor won't say so, and the newest
+    /// frame shows as the surface does.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        let state = &mut self.state;
+        if state.hidden == hidden {
+            return;
+        }
+        state.hidden = hidden;
+        if hidden {
+            for id in std::mem::take(&mut state.awaiting) {
+                if let Some(frame) = state.in_flight.get(&id) {
+                    frame.rendered();
+                }
+            }
+            self.clear();
+        } else if let Some(frame) = state.waiting.take() {
+            // Already taken as shown; it only needs attaching.
+            let Some(surface) = state.surface.clone() else { return };
+            let Some(buffer) = state.import(&frame) else {
+                frame.release();
+                return;
+            };
+            surface.attach(Some(&buffer), 0, 0);
+            surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
+            surface.commit();
+            if let Err(error) = state.conn.flush() {
+                log::warn!("Wayland flush failed: {error}");
+            }
+            if let Some(stale) = state.in_flight.insert(frame.buffer_id(), frame) {
+                drop(stale);
+            }
+        }
     }
 }
 
 impl State {
     pub fn present(&mut self, frame: Frame) {
+        if self.hidden {
+            frame.rendered();
+            if let Some(old) = self.waiting.replace(frame) {
+                old.release();
+            }
+            return;
+        }
         let Some(surface) = self.surface.clone() else {
             // Not on screen yet. Keep only the newest frame; acknowledge any
             // older one so WebKit keeps going.
@@ -138,7 +184,7 @@ impl State {
         surface.attach(Some(&buffer), 0, 0);
         surface.damage_buffer(0, 0, i32::MAX, i32::MAX);
         surface.frame(&self.qh, id);
-        self.callbacks_pending += 1;
+        self.awaiting.push(id);
         surface.commit();
         if let Err(error) = self.conn.flush() {
             log::warn!("Wayland flush failed: {error}");
@@ -277,7 +323,9 @@ impl Dispatch<wl_callback::WlCallback, u64> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_callback::Event::Done { .. } = event {
-            state.callbacks_pending = state.callbacks_pending.saturating_sub(1);
+            // Not if hiding the surface already counted it as shown.
+            let Some(at) = state.awaiting.iter().position(|a| a == id) else { return };
+            state.awaiting.remove(at);
             if let Some(frame) = state.in_flight.get(id) {
                 frame.rendered();
             }

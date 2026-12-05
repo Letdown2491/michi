@@ -1,0 +1,1806 @@
+//! Extensions in the window: their background pages, the API calls that
+//! reach tabs and windows, the toolbar buttons, and the popup.
+//!
+//! The popup is a page on a second native surface, shown in a popover
+//! under the extension's button.
+//!
+//! Frames an extension puts in a page, such as a password manager's list of
+//! logins, show the same way: on surfaces over the page, at the place of an
+//! empty frame left in the page. Sites' content security policies would
+//! block them in the page, as WebKit offers no way to exempt extensions.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use gpui::{
+    AnyElement, Bounds, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, KeyUpEvent, MouseButton,
+    ParentElement, Pixels, StatefulInteractiveElement, Styled, Window, WindowCompositionSurface, anchored, canvas,
+    deferred, div, point, prelude::*, px, rgb, svg,
+};
+use michi_engine::{Frame, FrameSink, NewPage, Page, Reply};
+use serde_json::{Value, json};
+
+use super::{Browser, LINE, PANEL, PageEvent, RAISED, SELECTED, TEXT, TEXT_STRONG, modifiers, share_clipboard};
+use crate::extensions::host::{self, Host, Running, err, ok};
+use crate::extensions::{self, Extension, ExtensionStore, SCHEME, page_scripts};
+use crate::keys;
+use crate::presenter::Presenter;
+use crate::tabs::{Tab, TabSink};
+
+/// The window Michi tells extensions about; it has only one.
+const WINDOW_ID: i64 = 1;
+
+/// How many extension frames can show over the page at once.
+pub(super) const OVERLAY_SLOTS: usize = 3;
+
+/// A surface over the page that shows one extension frame at a time.
+pub(super) struct OverlaySlot {
+    surface: Rc<WindowCompositionSurface>,
+    presenter: Rc<RefCell<Presenter>>,
+    /// The page it shows, for pointer input.
+    pub page: Rc<RefCell<Option<Rc<Page>>>>,
+    pub bounds: Rc<Cell<Bounds<Pixels>>>,
+    used_by: Option<String>,
+}
+
+impl OverlaySlot {
+    pub fn new(surface: Rc<WindowCompositionSurface>, presenter: Rc<RefCell<Presenter>>) -> Self {
+        Self { surface, presenter, page: Rc::default(), bounds: Rc::default(), used_by: None }
+    }
+}
+
+/// An extension frame in a page, shown over it.
+struct Overlay {
+    host: String,
+    /// The content script context that made it, and its page.
+    owner: String,
+    owner_page: u64,
+    /// The origin of the page it's in, which its messages come from.
+    origin: String,
+    page: Rc<Page>,
+    target: Rc<RefCell<Option<Rc<RefCell<Presenter>>>>>,
+    /// Where the empty frame is, in CSS pixels of the page's viewport.
+    rect: (f32, f32, f32, f32),
+    shown: bool,
+    slot: Option<usize>,
+    /// Its page's context, once it has said hello.
+    context: Option<String>,
+    /// Messages for it from before then.
+    pending: Vec<Value>,
+}
+
+/// Shows an overlay's frames while it has a surface, and lets them go
+/// while it hasn't.
+struct OverlaySink {
+    target: Rc<RefCell<Option<Rc<RefCell<Presenter>>>>>,
+}
+
+impl FrameSink for OverlaySink {
+    fn frame(&mut self, frame: Frame) {
+        match self.target.borrow().as_ref() {
+            Some(presenter) => presenter.borrow_mut().present(frame),
+            None => {
+                frame.rendered();
+                frame.release();
+            }
+        }
+    }
+}
+
+pub(super) struct Extensions {
+    pub host: Host,
+    /// What `michi-extension://` serves, by host.
+    files: Rc<RefCell<HashMap<String, Rc<Extension>>>>,
+    /// The message channels opened in the profile; the first is for
+    /// extension pages, the rest for each extension's content scripts.
+    channels: Vec<(String, Option<String>)>,
+    channel_of: HashMap<String, String>,
+    popup: Option<Popup>,
+    surface: Rc<WindowCompositionSurface>,
+    presenter: Rc<RefCell<Presenter>>,
+    popup_page: Rc<RefCell<Option<Rc<Page>>>>,
+    popup_bounds: Rc<Cell<Bounds<Pixels>>>,
+    pub popup_clicked: Rc<Cell<bool>>,
+    focus: FocusHandle,
+    buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    seen: Vec<Seen>,
+    active: Option<u64>,
+    /// Optional permissions each extension asked for and got.
+    granted: HashMap<String, HashSet<String>>,
+    /// Each popup's last size, so the next opens at it.
+    popup_sizes: HashMap<String, (f32, f32)>,
+    slots: Vec<OverlaySlot>,
+    /// Extension frames in pages, by the ID their content script gave.
+    overlays: HashMap<String, Overlay>,
+}
+
+struct Seen {
+    id: u64,
+    page: Option<u64>,
+    url: String,
+    title: String,
+    loading: bool,
+}
+
+struct Popup {
+    host: String,
+    page: Rc<Page>,
+    size: (f32, f32),
+    /// Whether it has said its size, so has something to show.
+    ready: bool,
+}
+
+/// Takes a background page's frames and lets them go at once.
+struct Discard;
+
+impl FrameSink for Discard {
+    fn frame(&mut self, frame: Frame) {
+        frame.rendered();
+        frame.release();
+    }
+}
+
+impl Extensions {
+    pub fn new(
+        surface: Rc<WindowCompositionSurface>,
+        presenter: Rc<RefCell<Presenter>>,
+        popup_page: Rc<RefCell<Option<Rc<Page>>>>,
+        popup_bounds: Rc<Cell<Bounds<Pixels>>>,
+        popup_clicked: Rc<Cell<bool>>,
+        slots: Vec<OverlaySlot>,
+        focus: FocusHandle,
+    ) -> Self {
+        Self {
+            host: Host::default(),
+            files: Rc::default(),
+            channels: vec![("michi".into(), None)],
+            channel_of: HashMap::new(),
+            popup: None,
+            surface,
+            presenter,
+            popup_page,
+            popup_bounds,
+            popup_clicked,
+            focus,
+            buttons: Rc::default(),
+            seen: Vec::new(),
+            active: None,
+            granted: HashMap::new(),
+            popup_sizes: HashMap::new(),
+            slots,
+            overlays: HashMap::new(),
+        }
+    }
+
+    pub fn presenter(&self) -> Rc<RefCell<Presenter>> {
+        self.presenter.clone()
+    }
+
+    pub fn overlay_presenters(&self) -> Vec<Rc<RefCell<Presenter>>> {
+        self.slots.iter().map(|s| s.presenter.clone()).collect()
+    }
+
+    pub fn focus_popup(&self, window: &mut Window, cx: &mut gpui::App) {
+        if self.popup.is_some() {
+            window.focus(&self.focus, cx);
+        }
+    }
+}
+
+fn str_arg(args: &[Value], index: usize) -> Option<&str> {
+    args.get(index).and_then(Value::as_str)
+}
+
+fn arg(args: &[Value], index: usize) -> Value {
+    args.get(index).cloned().unwrap_or(Value::Null)
+}
+
+/// A copy of what a context is, to use while the browser changes.
+#[derive(Clone)]
+struct Caller {
+    id: String,
+    host: String,
+    page: u64,
+    frame: i64,
+    url: String,
+    content: bool,
+}
+
+impl Browser {
+    /// Sets up extensions: the scheme their files load from, the channel
+    /// their pages talk through, and the installed ones.
+    pub(super) fn start_extensions(&mut self, cx: &mut Context<Self>) {
+        let files = self.ext.files.clone();
+        self.engine.register_scheme(SCHEME, move |uri, from| {
+            let rest = uri.strip_prefix(&format!("{SCHEME}://"))?;
+            let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+            let extension = files.borrow().get(host).cloned()?;
+            extension.serve(path, from)
+        });
+        let events = self.events.clone();
+        self.profile.on_script_message(move |page, channel, message, reply| {
+            events.borrow_mut().push(PageEvent::Extension { page, channel, message, reply });
+        });
+        self.profile.set_channels(&self.ext.channels);
+        cx.observe_global::<ExtensionStore>(|browser, cx| browser.apply_extensions(cx)).detach();
+        self.apply_extensions(cx);
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                if this.update(cx, |browser, _| browser.ext.host.ring_alarms()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Starts and stops extensions to match the installed list.
+    fn apply_extensions(&mut self, cx: &mut Context<Self>) {
+        let list = extensions::get(cx).list.clone();
+        let running: Vec<String> = self.ext.host.running.keys().cloned().collect();
+        for host in running {
+            let keep = list.iter().find(|i| i.host == host);
+            let restart = keep.is_some_and(|i| self.ext.host.running[&host].extension.installed.version != i.version);
+            if keep.is_none() || restart {
+                self.stop_extension(&host, cx);
+            }
+        }
+        for installed in &list {
+            let loaded = match Extension::load(extensions::get(cx), installed) {
+                Ok(extension) => Rc::new(extension),
+                Err(error) => {
+                    log::warn!("couldn't load {}: {error:#}", installed.name);
+                    continue;
+                }
+            };
+            self.ext.files.borrow_mut().insert(installed.host.clone(), loaded.clone());
+            match self.ext.host.running.get_mut(&installed.host) {
+                Some(running) => running.extension = loaded,
+                None => self.start_extension(loaded, cx),
+            }
+        }
+        self.apply_extension_scripts();
+        cx.notify();
+    }
+
+    fn start_extension(&mut self, extension: Rc<Extension>, cx: &mut Context<Self>) {
+        let host = extension.host().to_string();
+        let channel = match self.ext.channel_of.get(&host) {
+            Some(channel) => channel.clone(),
+            None => {
+                let channel = format!("michi{}", self.ext.channels.len());
+                self.ext.channels.push((channel.clone(), Some(extensions::host_world(&host))));
+                self.ext.channel_of.insert(host.clone(), channel.clone());
+                self.profile.set_channels(&self.ext.channels);
+                channel
+            }
+        };
+        let data_dir = extensions::get(cx).data_dir(&host);
+        let mut running = Running::new(extension.clone(), channel, data_dir);
+        if let Some(url) = extension.background_url() {
+            match Page::new(&self.engine, &self.profile, 800, 600, Box::new(Discard)) {
+                Ok(page) => {
+                    let page = Rc::new(page);
+                    self.connect_extension_page(&page, &extension);
+                    page.load_uri(&url);
+                    running.background = Some(page);
+                }
+                Err(error) => log::warn!("couldn't start {}'s background: {error:#}", extension.name),
+            }
+        }
+        log::info!("started {} {}", extension.name, extension.installed.version);
+        self.ext.host.running.insert(host, running);
+    }
+
+    fn stop_extension(&mut self, host: &str, cx: &mut Context<Self>) {
+        if self.ext.popup.as_ref().is_some_and(|p| p.host == host) {
+            self.close_popup(cx);
+        }
+        self.ext.host.stop(host);
+        self.ext.files.borrow_mut().remove(host);
+    }
+
+    /// Gives a page of an extension's own what it needs: reading sites
+    /// without their consent, and opening windows as tabs.
+    fn connect_extension_page(&self, page: &Page, extension: &Extension) {
+        let patterns = extension.host_permissions();
+        let patterns: Vec<&str> = patterns.iter().map(String::as_str).collect();
+        page.set_cors_allowlist(&patterns);
+        let engine = self.engine.clone();
+        let presenter = self.presenter.clone();
+        let page_size = self.page_size.clone();
+        let scale = self.scale.clone();
+        let events = self.events.clone();
+        page.on_new_page(move |request: &NewPage| {
+            let shown = Rc::new(Cell::new(false));
+            let sink = TabSink { presenter: presenter.clone(), shown: shown.clone() };
+            let (width, height) = page_size.get();
+            match request.create(&engine, width, height, Box::new(sink)) {
+                Ok(page) => {
+                    page.set_scale(scale.get());
+                    events.borrow_mut().push(PageEvent::Opened { page, shown, opener: u64::MAX });
+                }
+                Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
+            }
+        });
+        let events = self.events.clone();
+        page.on_open_link(move |uri, switch| {
+            events.borrow_mut().push(PageEvent::OpenLink { uri: uri.to_string(), opener: u64::MAX, switch });
+        });
+    }
+
+    fn apply_extension_scripts(&self) {
+        let mut scripts = Vec::new();
+        for running in self.ext.host.running.values() {
+            scripts.extend(page_scripts(&running.extension, &running.channel, &running.token));
+        }
+        self.profile.set_scripts(&scripts);
+    }
+
+    fn ext_tab_id(id: u64) -> i64 {
+        id as i64 + 1
+    }
+
+    fn tab_by_ext_id(&self, id: i64) -> Option<&Tab> {
+        self.tabs.iter().find(|t| Self::ext_tab_id(t.id) == id)
+    }
+
+    fn tab_for_page(&self, page: u64) -> Option<&Tab> {
+        self.tabs.iter().find(|t| t.page.as_ref().is_some_and(|p| p.content_id() == page))
+    }
+
+    fn tab_json(&self, tab: &Tab) -> Value {
+        let index = self.tabs.iter().position(|t| t.id == tab.id).unwrap_or(0);
+        let active = tab.id == self.active;
+        let (width, height) = self.page_size.get();
+        json!({
+            "id": Self::ext_tab_id(tab.id),
+            "index": index,
+            "windowId": WINDOW_ID,
+            "active": active,
+            "highlighted": active,
+            "selected": active,
+            "pinned": tab.pinned.is_some(),
+            "incognito": false,
+            "discarded": tab.page.is_none(),
+            "autoDiscardable": true,
+            "audible": false,
+            "mutedInfo": { "muted": false },
+            "status": if tab.loading { "loading" } else { "complete" },
+            "url": tab.uri,
+            "title": tab.title.to_string(),
+            "width": width,
+            "height": height,
+            "lastAccessed": host::now_ms(),
+        })
+    }
+
+    fn window_json(&self, populate: bool) -> Value {
+        let (width, height) = self.page_size.get();
+        let mut window = json!({
+            "id": WINDOW_ID, "focused": true, "top": 0, "left": 0, "width": width, "height": height,
+            "incognito": false, "type": "normal", "state": "normal", "alwaysOnTop": false,
+        });
+        if populate {
+            window["tabs"] = Value::Array(self.tabs.iter().map(|t| self.tab_json(t)).collect());
+        }
+        window
+    }
+
+    fn sender(&self, caller: &Caller) -> Value {
+        let Some(running) = self.ext.host.running.get(&caller.host) else { return Value::Null };
+        let mut sender = json!({
+            "id": running.extension.installed.id,
+            "url": caller.url,
+            "frameId": caller.frame,
+            "documentLifecycle": "active",
+            "envType": if caller.content { "content_child" } else { "addon_child" },
+        });
+        if let Some(origin) = origin_of(&caller.url) {
+            sender["origin"] = json!(origin);
+        }
+        if let Some(tab) = self.tab_for_page(caller.page) {
+            sender["tab"] = self.tab_json(tab);
+        }
+        sender
+    }
+
+    /// A script message from an extension's page or content scripts.
+    pub(super) fn extension_message(
+        &mut self,
+        page: u64,
+        channel: usize,
+        message: String,
+        reply: Reply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(message) = serde_json::from_str::<Value>(&message) else { return err(reply, "unreadable message") };
+        let content = channel != 0;
+        let host = if content {
+            let Some((name, _)) = self.ext.channels.get(channel) else { return err(reply, "unknown channel") };
+            self.ext.host.running_for_channel(name)
+        } else {
+            self.ext.host.running_for_token(message["t"].as_str().unwrap_or(""))
+        };
+        let Some(host) = host.map(str::to_string) else { return err(reply, "not an extension") };
+        let context = message["c"].as_str().unwrap_or("").to_string();
+        let call = message["call"].as_str().unwrap_or("").to_string();
+        let args: Vec<Value> = message["args"].as_array().cloned().unwrap_or_default();
+        if context.is_empty() {
+            return err(reply, "no context");
+        }
+        if call == "hello" {
+            let info = arg(&args, 0);
+            let url = info["url"].as_str().unwrap_or("").to_string();
+            let top = info["top"].as_bool().unwrap_or(true);
+            let frame = self.ext.host.hello(&context, &host, page, content, url, top);
+            let overlay = !content && top && self.attach_overlay(page, &context);
+            return ok(reply, json!({ "frameId": frame, "overlay": overlay }));
+        }
+        let Some(found) = self.ext.host.contexts.get(&context) else { return err(reply, "say hello first") };
+        if found.host != host || found.page != page {
+            return err(reply, "wrong context");
+        }
+        let caller = Caller {
+            id: context.clone(),
+            host: host.clone(),
+            page,
+            frame: found.frame,
+            url: found.url.clone(),
+            content,
+        };
+        let top = found.top;
+        match call.as_str() {
+            "poll" => self.ext.host.poll(&context, reply),
+            "bye" => {
+                self.ext.host.drop_context(&context);
+                ok(reply, Value::Null);
+            }
+            "respond" => {
+                self.ext.host.respond(&context, &arg(&args, 0));
+                ok(reply, Value::Null);
+            }
+            "portPost" => {
+                let details = arg(&args, 0);
+                self.ext.host.port_post(&context, details["port"].as_str().unwrap_or(""), details["msg"].clone());
+                ok(reply, Value::Null);
+            }
+            "portClose" => {
+                let details = arg(&args, 0);
+                self.ext.host.close_port(details["port"].as_str().unwrap_or(""), Some(&context));
+                ok(reply, Value::Null);
+            }
+            "connect" => {
+                let details = arg(&args, 0);
+                let targets = self.message_targets(&caller, &details["target"]);
+                let sender = self.sender(&caller);
+                let port = details["port"].as_str().unwrap_or("").to_string();
+                let name = details["name"].as_str().unwrap_or("").to_string();
+                self.ext.host.connect(&context, &port, &name, targets, sender);
+                ok(reply, Value::Null);
+            }
+            "loaded" => {
+                ok(reply, Value::Null);
+                self.background_loaded(&caller, top, cx);
+            }
+            "size" => {
+                ok(reply, Value::Null);
+                let size = arg(&args, 0);
+                if let Some(popup) = &mut self.ext.popup
+                    && popup.page.content_id() == page
+                    && top
+                {
+                    let width = size["width"].as_f64().unwrap_or(360.).clamp(40., 800.) as f32;
+                    let height = size["height"].as_f64().unwrap_or(200.).clamp(30., 600.) as f32;
+                    self.ext.popup_sizes.insert(popup.host.clone(), (width, height));
+                    if !popup.ready {
+                        popup.ready = true;
+                        cx.notify();
+                    }
+                    if (width, height) != popup.size {
+                        popup.size = (width, height);
+                        popup.page.resize(width as i32, height as i32);
+                        cx.notify();
+                    }
+                }
+            }
+            "frameOpen" | "framePost" | "frameRect" | "frameClose" if content && top => {
+                let details = arg(&args, 0);
+                match self.overlay_call(&caller, &call, &details, cx) {
+                    Ok(()) => ok(reply, Value::Null),
+                    Err(message) => err(reply, message),
+                }
+            }
+            "frameReply" => {
+                ok(reply, Value::Null);
+                let data = arg(&args, 0);
+                if let Some(overlay) = self.ext.overlays.values().find(|o| o.page.content_id() == page && o.host == host) {
+                    let event = json!({ "e": "frameMessage", "data": data, "origin": format!("{SCHEME}://{host}") });
+                    let owner = overlay.owner.clone();
+                    self.ext.host.deliver(&owner, event);
+                }
+            }
+            "closePage" => {
+                ok(reply, Value::Null);
+                if self.ext.popup.as_ref().is_some_and(|p| p.page.content_id() == page) {
+                    self.close_popup(cx);
+                } else if let Some(id) = self.tab_for_page(page).map(|t| t.id) {
+                    self.close(id, window, cx);
+                }
+            }
+            _ => self.extension_call(&caller, &call, &args, reply, window, cx),
+        }
+    }
+
+    /// An overlay's page has said hello: it gets the messages sent before.
+    fn attach_overlay(&mut self, page: u64, context: &str) -> bool {
+        let Some(overlay) = self.ext.overlays.values_mut().find(|o| o.page.content_id() == page) else { return false };
+        overlay.context = Some(context.to_string());
+        let pending = std::mem::take(&mut overlay.pending);
+        for event in pending {
+            self.ext.host.deliver(context, event);
+        }
+        true
+    }
+
+    /// A content script's call about a frame it put in its page.
+    fn overlay_call(&mut self, caller: &Caller, call: &str, details: &Value, cx: &mut Context<Self>) -> Result<(), String> {
+        let id = details["id"].as_str().ok_or("no frame")?.to_string();
+        if let Some(overlay) = self.ext.overlays.get(&id)
+            && overlay.owner != caller.id
+        {
+            return Err("not your frame".into());
+        }
+        match call {
+            "frameOpen" => {
+                let url = details["url"].as_str().unwrap_or("");
+                if !url.starts_with(&format!("{SCHEME}://{}/", caller.host)) {
+                    return Err("not the extension's page".into());
+                }
+                if let Some(overlay) = self.ext.overlays.get(&id) {
+                    overlay.page.load_uri(url);
+                    return Ok(());
+                }
+                let running = self.ext.host.running.get(&caller.host).ok_or("not running")?;
+                let background = running.background.clone().ok_or("no background page")?;
+                let extension = running.extension.clone();
+                let target: Rc<RefCell<Option<Rc<RefCell<Presenter>>>>> = Rc::default();
+                let sink = OverlaySink { target: target.clone() };
+                let page = background.new_related(&self.engine, 300, 100, Box::new(sink)).map_err(|e| e.to_string())?;
+                let page = Rc::new(page);
+                page.set_transparent();
+                page.set_scale(self.scale.get());
+                if let Some(owner) = self.tab_for_page(caller.page).and_then(|t| t.page.clone()) {
+                    page.set_zoom(owner.zoom());
+                }
+                self.connect_extension_page(&page, &extension);
+                page.load_uri(url);
+                page.set_visible(true);
+                self.ext.overlays.insert(
+                    id,
+                    Overlay {
+                        host: caller.host.clone(),
+                        owner: caller.id.clone(),
+                        owner_page: caller.page,
+                        origin: origin_of(&caller.url).unwrap_or_default(),
+                        page,
+                        target,
+                        rect: (0., 0., 0., 0.),
+                        shown: false,
+                        slot: None,
+                        context: None,
+                        pending: Vec::new(),
+                    },
+                );
+            }
+            "framePost" => {
+                let overlay = self.ext.overlays.get_mut(&id).ok_or("no such frame")?;
+                let event = json!({ "e": "frameMessage", "data": details["data"], "origin": overlay.origin });
+                match overlay.context.clone() {
+                    Some(context) => self.ext.host.deliver(&context, event),
+                    None => overlay.pending.push(event),
+                }
+            }
+            "frameRect" => {
+                let overlay = self.ext.overlays.get_mut(&id).ok_or("no such frame")?;
+                let number = |key: &str| details[key].as_f64().unwrap_or(0.) as f32;
+                let rect = (number("x"), number("y"), number("width"), number("height"));
+                let shown = details["shown"].as_bool().unwrap_or(false);
+                if shown && (rect.2, rect.3) != (overlay.rect.2, overlay.rect.3) {
+                    let zoom = overlay.page.zoom() as f32;
+                    overlay.page.resize((rect.2 * zoom).round() as i32, (rect.3 * zoom).round() as i32);
+                }
+                if shown {
+                    overlay.rect = rect;
+                }
+                overlay.shown = shown;
+                cx.notify();
+            }
+            "frameClose" => {
+                self.remove_overlay(&id);
+                cx.notify();
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn remove_overlay(&mut self, id: &str) {
+        let Some(overlay) = self.ext.overlays.remove(id) else { return };
+        if let Some(slot) = overlay.slot {
+            self.release_slot(slot, &overlay);
+        }
+        self.ext.host.drop_page(overlay.page.content_id());
+    }
+
+    fn release_slot(&mut self, index: usize, overlay: &Overlay) {
+        let slot = &mut self.ext.slots[index];
+        slot.used_by = None;
+        *slot.page.borrow_mut() = None;
+        *overlay.target.borrow_mut() = None;
+        slot.presenter.borrow_mut().set_hidden(true);
+        if let Ok(platform) = slot.surface.platform_surface() {
+            platform.set_visible(false).ok();
+        }
+    }
+
+    /// Frames whose page has gone go too.
+    pub(super) fn prune_overlays(&mut self) {
+        let gone: Vec<String> = self
+            .ext
+            .overlays
+            .iter()
+            .filter(|(_, o)| !self.ext.host.contexts.contains_key(&o.owner))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in gone {
+            self.remove_overlay(&id);
+        }
+    }
+
+    /// The extension frames showing in the current page, over it.
+    pub(super) fn render_overlays(&mut self, window: &mut Window) -> Vec<AnyElement> {
+        let Some(current) = self.current.borrow().clone() else {
+            self.hide_overlays(None);
+            return Vec::new();
+        };
+        let area = self.page_bounds.get();
+        let zoom = current.zoom() as f32;
+        let (width, height) = (f32::from(area.size.width), f32::from(area.size.height));
+        // Shown only whole, as a surface can't be cut to the page's edges.
+        let wanted: HashSet<String> = self
+            .ext
+            .overlays
+            .iter()
+            .filter(|(_, o)| {
+                let (x, y, w, h) = (o.rect.0 * zoom, o.rect.1 * zoom, o.rect.2 * zoom, o.rect.3 * zoom);
+                o.owner_page == current.content_id()
+                    && o.shown
+                    && x >= -1.
+                    && y >= -1.
+                    && x + w <= width + 1.
+                    && y + h <= height + 1.
+            })
+            .map(|(id, _)| id.clone())
+            .collect();
+        self.hide_overlays(Some(&wanted));
+        let scale = window.scale_factor();
+        let mut elements = Vec::new();
+        for id in wanted {
+            let slot = match self.ext.overlays[&id].slot {
+                Some(slot) => slot,
+                None => {
+                    let Some(free) = self.ext.slots.iter().position(|s| s.used_by.is_none()) else { continue };
+                    let overlay = self.ext.overlays.get_mut(&id).expect("wanted overlays exist");
+                    overlay.slot = Some(free);
+                    let slot = &mut self.ext.slots[free];
+                    slot.used_by = Some(id.clone());
+                    *slot.page.borrow_mut() = Some(overlay.page.clone());
+                    *overlay.target.borrow_mut() = Some(slot.presenter.clone());
+                    slot.presenter.borrow_mut().set_hidden(false);
+                    // Draws again, now that its frames have somewhere to go.
+                    overlay.page.set_visible(false);
+                    overlay.page.set_visible(true);
+                    free
+                }
+            };
+            let overlay = &self.ext.overlays[&id];
+            let (x, y, w, h) = (overlay.rect.0 * zoom, overlay.rect.1 * zoom, overlay.rect.2 * zoom, overlay.rect.3 * zoom);
+            let surface = self.ext.slots[slot].surface.clone();
+            let bounds_cell = self.ext.slots[slot].bounds.clone();
+            let area_canvas = canvas(
+                move |bounds, _, _| {
+                    if let Ok(platform) = surface.platform_surface() {
+                        platform.set_bounds(bounds.to_device_pixels(scale)).ok();
+                        platform.set_visible(true).ok();
+                    }
+                    bounds_cell.set(bounds);
+                },
+                |_, _, _, _| {},
+            )
+            .w(px(w))
+            .h(px(h));
+            elements.push(
+                deferred(anchored().position(point(area.origin.x + px(x), area.origin.y + px(y))).child(area_canvas))
+                    .with_priority(1)
+                    .into_any_element(),
+            );
+        }
+        elements
+    }
+
+    /// Gives back the surfaces of overlays that aren't `wanted`.
+    fn hide_overlays(&mut self, wanted: Option<&HashSet<String>>) {
+        let unwanted: Vec<(String, usize)> = self
+            .ext
+            .overlays
+            .iter()
+            .filter(|(id, _)| !wanted.is_some_and(|w| w.contains(*id)))
+            .filter_map(|(id, o)| o.slot.map(|slot| (id.clone(), slot)))
+            .collect();
+        for (id, slot) in unwanted {
+            if let Some(mut overlay) = self.ext.overlays.remove(&id) {
+                overlay.slot = None;
+                self.release_slot(slot, &overlay);
+                self.ext.overlays.insert(id, overlay);
+            }
+        }
+    }
+
+    /// The background page has loaded: tell it why it started.
+    fn background_loaded(&mut self, caller: &Caller, top: bool, cx: &mut Context<Self>) {
+        let Some(running) = self.ext.host.running.get_mut(&caller.host) else { return };
+        let is_background = running.background.as_ref().is_some_and(|p| p.content_id() == caller.page);
+        if !is_background || !top || running.background_loaded {
+            return;
+        }
+        running.background_loaded = true;
+        let welcomed = running.extension.installed.welcomed;
+        if welcomed {
+            self.ext.host.fire(&caller.host, "runtime.onStartup", json!([]));
+        } else {
+            self.ext.host.fire(&caller.host, "runtime.onInstalled", json!([{ "reason": "install", "temporary": false }]));
+            let host = caller.host.clone();
+            extensions::update(cx, |store| store.change(&host, |e| e.welcomed = true));
+        }
+    }
+
+    /// Who a message or port reaches: the extension's own pages, or the
+    /// frames of a tab.
+    fn message_targets(&self, caller: &Caller, target: &Value) -> Vec<String> {
+        match target["tabId"].as_i64() {
+            Some(tab) => {
+                let Some(page) = self.tab_by_ext_id(tab).and_then(|t| t.page.as_ref()).map(|p| p.content_id()) else {
+                    return Vec::new();
+                };
+                let frame = target["frameId"].as_i64();
+                self.ext.host.contexts_where(&caller.host, |c| c.page == page && frame.is_none_or(|f| c.frame == f))
+            }
+            None => self.ext.host.contexts_where(&caller.host, |c| !c.content).into_iter().filter(|id| *id != caller.id).collect(),
+        }
+    }
+
+    fn extension_call(
+        &mut self,
+        caller: &Caller,
+        call: &str,
+        args: &[Value],
+        reply: Reply,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(extension) = self.ext.host.running.get(&caller.host).map(|r| r.extension.clone()) else {
+            return err(reply, "the extension isn't running");
+        };
+        let host = caller.host.clone();
+        match call {
+            _ if call.starts_with("storage.") => match self.ext.host.storage(&host, call, args) {
+                Ok(value) => ok(reply, value),
+                Err(error) => err(reply, error),
+            },
+            _ if call.starts_with("alarms.") => match self.ext.host.alarms(&host, call, args) {
+                Ok(value) => ok(reply, value),
+                Err(error) => err(reply, error),
+            },
+            "runtime.sendMessage" => {
+                let targets = self.message_targets(caller, &Value::Null);
+                let sender = self.sender(caller);
+                self.ext.host.send_message(targets, arg(args, 0), sender, reply);
+            }
+            "tabs.sendMessage" => {
+                let Some(tab) = args.first().and_then(Value::as_i64) else { return err(reply, "tabs.sendMessage needs a tab") };
+                let mut target = json!({ "tabId": tab });
+                if let Some(frame) = args.get(2).and_then(|o| o["frameId"].as_i64()) {
+                    target["frameId"] = json!(frame);
+                }
+                let targets = self.message_targets(caller, &target);
+                let sender = self.sender(caller);
+                self.ext.host.send_message(targets, arg(args, 1), sender, reply);
+            }
+            "runtime.openOptionsPage" => match extension.options_page() {
+                Some(url) => {
+                    self.extension_open_tab(&url, true, &extension, window, cx);
+                    ok(reply, Value::Null);
+                }
+                None => err(reply, "this extension has no options page"),
+            },
+            "runtime.reload" => {
+                ok(reply, Value::Null);
+                self.stop_extension(&host, cx);
+                self.apply_extensions(cx);
+            }
+            "i18n.getAcceptLanguages" => {
+                let lang = extensions::ui_language();
+                let short = lang.split('-').next().unwrap_or("en").to_string();
+                ok(reply, json!([lang, short]));
+            }
+            "tabs.query" => {
+                let query = arg(args, 0);
+                let found: Vec<Value> =
+                    self.tabs.iter().filter(|t| self.tab_matches(t, &query)).map(|t| self.tab_json(t)).collect();
+                ok(reply, Value::Array(found));
+            }
+            "tabs.get" => match args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)) {
+                Some(tab) => ok(reply, self.tab_json(tab)),
+                None => err(reply, "No tab with that id"),
+            },
+            "tabs.getCurrent" => {
+                let tab = self.tab_for_page(caller.page).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                ok(reply, tab);
+            }
+            "tabs.create" => {
+                let details = arg(args, 0);
+                let url = details["url"].as_str().map(|u| resolve(u, &extension));
+                let active = details["active"].as_bool().or(details["selected"].as_bool()).unwrap_or(true);
+                match self.extension_open_tab(url.as_deref().unwrap_or(""), active, &extension, window, cx) {
+                    Some(id) => {
+                        let tab = self.tab(id).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                        ok(reply, tab);
+                    }
+                    None => err(reply, "couldn't open a tab"),
+                }
+            }
+            "tabs.duplicate" => {
+                let url = args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)).map(|t| t.uri.clone());
+                match url.and_then(|url| self.extension_open_tab(&url, true, &extension, window, cx)) {
+                    Some(id) => {
+                        let tab = self.tab(id).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                        ok(reply, tab);
+                    }
+                    None => err(reply, "No tab with that id"),
+                }
+            }
+            "tabs.update" => {
+                let id = match args.first().and_then(Value::as_i64) {
+                    Some(id) => self.tab_by_ext_id(id).map(|t| t.id),
+                    None => Some(self.active),
+                };
+                let Some(id) = id else { return err(reply, "No tab with that id") };
+                let details = arg(args, 1);
+                if details["active"].as_bool() == Some(true) || details["selected"].as_bool() == Some(true) {
+                    self.activate(id, window, cx);
+                }
+                if let Some(url) = details["url"].as_str() {
+                    let url = resolve(url, &extension);
+                    if self.tab(id).is_some_and(|t| t.page.is_none()) {
+                        self.activate(id, window, cx);
+                    }
+                    if let Some(page) = self.tab(id).and_then(|t| t.page.clone()) {
+                        if url.starts_with(&format!("{SCHEME}://")) {
+                            let patterns = extension.host_permissions();
+                            page.set_cors_allowlist(&patterns.iter().map(String::as_str).collect::<Vec<_>>());
+                        }
+                        page.load_uri(&url);
+                    }
+                    if let Some(tab) = self.tab_mut(id) {
+                        tab.uri = url;
+                    }
+                }
+                cx.notify();
+                let tab = self.tab(id).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+                ok(reply, tab);
+            }
+            "tabs.remove" => {
+                let ids: Vec<u64> = arg(args, 0)
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_i64)
+                    .filter_map(|id| self.tab_by_ext_id(id).map(|t| t.id))
+                    .collect();
+                for id in ids {
+                    self.close(id, window, cx);
+                }
+                ok(reply, Value::Null);
+            }
+            "tabs.reload" => {
+                let id = args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id).map(|t| t.id));
+                if let Some(page) = self.tab(id.unwrap_or(self.active)).and_then(|t| t.page.clone()) {
+                    page.reload();
+                }
+                ok(reply, Value::Null);
+            }
+            "windows.get" => {
+                let populate = args.get(1).and_then(|o| o["populate"].as_bool()).unwrap_or(false);
+                match args.first().and_then(Value::as_i64) {
+                    Some(id) if id != WINDOW_ID && id != -2 => err(reply, "No window with that id"),
+                    _ => ok(reply, self.window_json(populate)),
+                }
+            }
+            "windows.getAll" => {
+                let populate = args.first().and_then(|o| o["populate"].as_bool()).unwrap_or(false);
+                ok(reply, json!([self.window_json(populate)]));
+            }
+            "windows.create" => {
+                let details = arg(args, 0);
+                let urls: Vec<String> = match &details["url"] {
+                    Value::String(url) => vec![url.clone()],
+                    Value::Array(urls) => urls.iter().filter_map(Value::as_str).map(str::to_string).collect(),
+                    _ => Vec::new(),
+                };
+                for url in urls {
+                    let url = resolve(&url, &extension);
+                    self.extension_open_tab(&url, true, &extension, window, cx);
+                }
+                ok(reply, self.window_json(true));
+            }
+            "windows.update" => ok(reply, self.window_json(false)),
+            "permissions.contains" => {
+                let details = arg(args, 0);
+                ok(reply, json!(self.has_permissions(&extension, &details)));
+            }
+            "permissions.request" => {
+                let details = arg(args, 0);
+                let asked: Vec<String> =
+                    details["permissions"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+                if asked.iter().any(|p| p == "nativeMessaging") {
+                    return ok(reply, json!(false));
+                }
+                let granted = self.ext.granted.entry(host.clone()).or_default();
+                granted.extend(asked.iter().cloned());
+                if !asked.is_empty() {
+                    self.ext.host.fire(&host, "permissions.onAdded", json!([{ "permissions": asked, "origins": [] }]));
+                }
+                let origins_ok = self.has_permissions(&extension, &json!({ "origins": details["origins"] }));
+                ok(reply, json!(origins_ok));
+            }
+            "permissions.getAll" => {
+                let mut permissions = extension.permissions();
+                permissions.extend(self.ext.granted.get(&host).into_iter().flatten().cloned());
+                ok(reply, json!({ "permissions": permissions, "origins": extension.host_permissions() }));
+            }
+            "scripting.executeScript" => self.execute_script(&extension.clone(), &arg(args, 0), reply),
+            "scripting.insertCSS" | "scripting.removeCSS" => {
+                let details = arg(args, 0);
+                if call == "scripting.insertCSS" {
+                    let mut css = details["css"].as_str().unwrap_or("").to_string();
+                    for file in details["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        if let Some(text) = extension.file(file).and_then(|f| std::fs::read_to_string(f).ok()) {
+                            css.push_str(&text);
+                        }
+                    }
+                    let script = format!(
+                        "(() => {{ const s = document.createElement('style'); s.textContent = {}; (document.head || document.documentElement).appendChild(s); }})()",
+                        Value::String(css)
+                    );
+                    if let Some(page) = self.script_target(&details) {
+                        page.evaluate(&script, None, false, |_| {});
+                    }
+                }
+                ok(reply, Value::Null);
+            }
+            "webNavigation.getAllFrames" | "webNavigation.getFrame" => {
+                let details = arg(args, 0);
+                let Some(tab) = details["tabId"].as_i64().and_then(|id| self.tab_by_ext_id(id)) else {
+                    return ok(reply, Value::Null);
+                };
+                let page = tab.page.as_ref().map(|p| p.content_id());
+                let mut frames: Vec<Value> = Vec::new();
+                let mut seen = HashSet::new();
+                for context in self.ext.host.contexts.values() {
+                    if context.host != host || Some(context.page) != page || !seen.insert(context.frame) {
+                        continue;
+                    }
+                    frames.push(json!({
+                        "frameId": context.frame,
+                        "parentFrameId": if context.frame == 0 { -1 } else { 0 },
+                        "url": context.url,
+                        "errorOccurred": false,
+                        "processId": 0,
+                    }));
+                }
+                if seen.insert(0) {
+                    frames.push(json!({ "frameId": 0, "parentFrameId": -1, "url": tab.uri, "errorOccurred": false, "processId": 0 }));
+                }
+                if call == "webNavigation.getFrame" {
+                    let wanted = details["frameId"].as_i64().unwrap_or(0);
+                    ok(reply, frames.into_iter().find(|f| f["frameId"].as_i64() == Some(wanted)).unwrap_or(Value::Null));
+                } else {
+                    frames.sort_by_key(|f| f["frameId"].as_i64());
+                    ok(reply, Value::Array(frames));
+                }
+            }
+            "action.setIcon" => {
+                let details = arg(args, 0);
+                let icon = icon_from(&extension, &details);
+                if let Some(running) = self.ext.host.running.get_mut(&host) {
+                    match (host::detail_tab(&details), icon) {
+                        (Some(tab), Some(icon)) => {
+                            running.action.tab_icons.insert(tab, icon);
+                        }
+                        (Some(tab), None) => {
+                            running.action.tab_icons.remove(&tab);
+                        }
+                        (None, icon) => running.action.icon = icon,
+                    }
+                }
+                cx.notify();
+                ok(reply, Value::Null);
+            }
+            "action.set" => {
+                let key = str_arg(args, 0).unwrap_or("").to_string();
+                let details = arg(args, 1);
+                let value = match key.as_str() {
+                    "badge" => details["text"].clone(),
+                    "badgeColor" | "badgeTextColor" => details["color"].clone(),
+                    "title" => details["title"].clone(),
+                    "popup" => details["popup"].clone(),
+                    "enabled" => details["enabled"].clone(),
+                    _ => Value::Null,
+                };
+                if let Some(running) = self.ext.host.running.get_mut(&host) {
+                    let action = &mut running.action;
+                    match host::detail_tab(&details) {
+                        Some(tab) if value.is_null() => {
+                            if let Some(values) = action.tab_values.get_mut(&tab) {
+                                values.remove(&key);
+                            }
+                        }
+                        Some(tab) => {
+                            action.tab_values.entry(tab).or_default().insert(key, value);
+                        }
+                        None => {
+                            action.values.insert(key, value);
+                        }
+                    }
+                }
+                cx.notify();
+                ok(reply, Value::Null);
+            }
+            "action.get" => {
+                let key = str_arg(args, 0).unwrap_or("");
+                let details = arg(args, 1);
+                let value = self
+                    .ext
+                    .host
+                    .running
+                    .get(&host)
+                    .and_then(|r| r.action.value(key, host::detail_tab(&details)).cloned())
+                    .unwrap_or_else(|| match key {
+                        "title" => json!(extension.name),
+                        "popup" => json!(extension.popup().map(|p| extension.url(&p)).unwrap_or_default()),
+                        "badgeColor" => json!([0xc8, 0x43, 0x1f, 255]),
+                        "badgeTextColor" => json!([255, 255, 255, 255]),
+                        _ => json!(""),
+                    });
+                ok(reply, value);
+            }
+            "action.openPopup" => {
+                ok(reply, Value::Null);
+                self.open_popup(&host, window, cx);
+            }
+            "commands.getAll" => {
+                let commands = extension.manifest["commands"].as_object().cloned().unwrap_or_default();
+                let list: Vec<Value> = commands
+                    .iter()
+                    .map(|(name, c)| {
+                        json!({
+                            "name": name,
+                            "description": c["description"].as_str().unwrap_or(""),
+                            "shortcut": c["suggested_key"]["linux"].as_str().or(c["suggested_key"]["default"].as_str()).unwrap_or(""),
+                        })
+                    })
+                    .collect();
+                ok(reply, Value::Array(list));
+            }
+            _ => {
+                log::info!("{} called {call}, which Michi doesn't have yet", extension.name);
+                err(reply, format!("{call} isn't available in Michi yet"));
+            }
+        }
+    }
+
+    fn has_permissions(&self, extension: &Extension, details: &Value) -> bool {
+        let mut have = extension.permissions();
+        have.extend(self.ext.granted.get(extension.host()).into_iter().flatten().cloned());
+        let permissions_ok = details["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .all(|p| have.iter().any(|h| h == p));
+        let origins_ok = details["origins"].as_array().into_iter().flatten().filter_map(Value::as_str).all(|origin| {
+            if extension.installed.all_sites {
+                return true;
+            }
+            let host = origin.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
+            !host.contains('*') && extension.installed.allowed_on(host)
+        });
+        permissions_ok && origins_ok
+    }
+
+    fn tab_matches(&self, tab: &Tab, query: &Value) -> bool {
+        let active = tab.id == self.active;
+        if query["active"].as_bool().is_some_and(|a| a != active) || query["highlighted"].as_bool().is_some_and(|a| a != active) {
+            return false;
+        }
+        if query["pinned"].as_bool().is_some_and(|p| p != tab.pinned.is_some()) {
+            return false;
+        }
+        if let Some(window) = query["windowId"].as_i64()
+            && window != WINDOW_ID
+            && window != -2
+        {
+            return false;
+        }
+        if let Some(status) = query["status"].as_str()
+            && status != if tab.loading { "loading" } else { "complete" }
+        {
+            return false;
+        }
+        if let Some(index) = query["index"].as_u64()
+            && self.tabs.iter().position(|t| t.id == tab.id) != Some(index as usize)
+        {
+            return false;
+        }
+        let patterns: Vec<&str> = match &query["url"] {
+            Value::String(p) => vec![p.as_str()],
+            Value::Array(list) => list.iter().filter_map(Value::as_str).collect(),
+            _ => Vec::new(),
+        };
+        if !patterns.is_empty() && !patterns.iter().any(|p| extensions::url_matches(p, &tab.uri)) {
+            return false;
+        }
+        if let Some(title) = query["title"].as_str()
+            && !extensions::glob_matches(title, &tab.title)
+        {
+            return false;
+        }
+        true
+    }
+
+    fn script_target(&self, details: &Value) -> Option<Rc<Page>> {
+        let tab = details["target"]["tabId"].as_i64()?;
+        self.tab_by_ext_id(tab)?.page.clone()
+    }
+
+    fn execute_script(&mut self, extension: &Extension, details: &Value, reply: Reply) {
+        let Some(page) = self.script_target(details) else { return err(reply, "No tab with that id") };
+        let target = &details["target"];
+        let frames: Option<Vec<i64>> = target["frameIds"].as_array().map(|ids| ids.iter().filter_map(Value::as_i64).collect());
+        let all_frames = target["allFrames"].as_bool() == Some(true);
+        let top = frames.as_ref().is_none_or(|ids| ids.contains(&0));
+        // Frames below the top are reached through their content scripts.
+        let below: Vec<String> = self.ext.host.contexts_where(extension.host(), |c| {
+            c.content && c.page == page.content_id() && c.frame != 0
+                && (all_frames || frames.as_ref().is_some_and(|ids| ids.contains(&c.frame)))
+        });
+        if !below.is_empty() {
+            let code = match details["func"].as_str() {
+                Some(func) => format!("({func}).apply(null, {});", Value::Array(details["args"].as_array().cloned().unwrap_or_default())),
+                None => details["files"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .filter_map(|f| extension.file(f).and_then(|f| std::fs::read_to_string(f).ok()))
+                    .collect::<Vec<_>>()
+                    .join("\n;\n"),
+            };
+            let main = details["world"].as_str() == Some("MAIN");
+            let code = if main { format!("{}{code}", extensions::MAIN_WORLD_SUPPORT) } else { code };
+            let event = json!({ "e": "exec", "main": main, "code": code });
+            for id in &below {
+                self.ext.host.deliver(id, event.clone());
+            }
+        }
+        if !top {
+            let results: Vec<Value> = frames.unwrap_or_default().iter().map(|f| json!({ "frameId": f, "result": null })).collect();
+            return ok(reply, Value::Array(results));
+        }
+        let world = (details["world"].as_str() != Some("MAIN")).then(|| extensions::host_world(extension.host()));
+        let (script, function) = match details["func"].as_str() {
+            Some(func) => {
+                let args = details["args"].as_array().cloned().unwrap_or_default();
+                (format!("return ({func}).apply(null, {});", Value::Array(args)), true)
+            }
+            None => {
+                let mut source = String::new();
+                for file in details["files"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                    match extension.file(file).and_then(|f| std::fs::read_to_string(f).ok()) {
+                        Some(text) => {
+                            source.push_str(&text);
+                            source.push_str("\n;\n");
+                        }
+                        None => return err(reply, format!("Could not load file: {file}")),
+                    }
+                }
+                (source, false)
+            }
+        };
+        let script = if world.is_none() && !function { format!("{}{script}", extensions::MAIN_WORLD_SUPPORT) } else { script };
+        page.evaluate(&script, world.as_deref(), function, move |result| match result {
+            Ok(json) => {
+                let result: Value = serde_json::from_str(&json).unwrap_or(Value::Null);
+                ok(reply, json!([{ "frameId": 0, "result": result }]));
+            }
+            Err(error) => err(reply, format!("{error:#}")),
+        });
+    }
+
+    /// Opens a tab for an extension. Returns its ID.
+    fn extension_open_tab(
+        &mut self,
+        url: &str,
+        active: bool,
+        extension: &Extension,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<u64> {
+        let url = if url.is_empty() { None } else { Some(url) };
+        let id = match self.open_tab(url, cx) {
+            Ok(id) => id,
+            Err(error) => {
+                log::warn!("couldn't open a tab for {}: {error:#}", extension.name);
+                return None;
+            }
+        };
+        if let Some(url) = url
+            && url.starts_with(&format!("{SCHEME}://{}/", extension.host()))
+            && let Some(page) = self.tab(id).and_then(|t| t.page.clone())
+        {
+            self.connect_extension_page(&page, extension);
+        }
+        self.place_next_to(id, self.active);
+        if active {
+            self.close_popup(cx);
+            self.activate(id, window, cx);
+        }
+        cx.notify();
+        Some(id)
+    }
+
+    /// Tells extensions what changed in the tabs since the last look.
+    pub(super) fn extension_tab_events(&mut self) {
+        let now: Vec<Seen> = self
+            .tabs
+            .iter()
+            .map(|t| Seen {
+                id: t.id,
+                page: t.page.as_ref().map(|p| p.content_id()),
+                url: t.uri.clone(),
+                title: t.title.to_string(),
+                loading: t.loading,
+            })
+            .collect();
+        let old = std::mem::take(&mut self.ext.seen);
+        let running = !self.ext.host.running.is_empty();
+        for before in &old {
+            let after = now.iter().find(|s| s.id == before.id);
+            if let Some(page) = before.page
+                && after.is_none_or(|a| a.page != Some(page))
+            {
+                self.ext.host.drop_page(page);
+            }
+            if after.is_none() && running {
+                self.ext.host.fire_all(
+                    "tabs.onRemoved",
+                    json!([Self::ext_tab_id(before.id), { "windowId": WINDOW_ID, "isWindowClosing": false }]),
+                );
+            }
+        }
+        if running {
+            for seen in &now {
+                let Some(tab) = self.tab(seen.id) else { continue };
+                let id = Self::ext_tab_id(seen.id);
+                let stamp = host::now_ms();
+                let Some(before) = old.iter().find(|s| s.id == seen.id) else {
+                    let tab = self.tab_json(tab);
+                    self.ext.host.fire_all("tabs.onCreated", json!([tab]));
+                    continue;
+                };
+                let mut change = serde_json::Map::new();
+                if seen.loading != before.loading {
+                    change.insert("status".into(), json!(if seen.loading { "loading" } else { "complete" }));
+                }
+                if seen.url != before.url {
+                    change.insert("url".into(), json!(seen.url));
+                }
+                if seen.title != before.title {
+                    change.insert("title".into(), json!(seen.title));
+                }
+                if change.is_empty() {
+                    continue;
+                }
+                let tab_value = self.tab_json(tab);
+                let navigation = json!({ "tabId": id, "frameId": 0, "parentFrameId": -1, "url": seen.url, "timeStamp": stamp, "processId": 0 });
+                if seen.loading && !before.loading {
+                    self.ext.host.fire_all("webNavigation.onBeforeNavigate", json!([navigation.clone()]));
+                }
+                if seen.url != before.url {
+                    let mut committed = navigation.clone();
+                    committed["transitionType"] = json!("link");
+                    committed["transitionQualifiers"] = json!([]);
+                    self.ext.host.fire_all("webNavigation.onCommitted", json!([committed]));
+                }
+                if !seen.loading && before.loading {
+                    self.ext.host.fire_all("webNavigation.onDOMContentLoaded", json!([navigation.clone()]));
+                    self.ext.host.fire_all("webNavigation.onCompleted", json!([navigation]));
+                }
+                self.ext.host.fire_all("tabs.onUpdated", json!([id, Value::Object(change), tab_value]));
+            }
+            if self.ext.active != Some(self.active) {
+                let mut info = json!({ "tabId": Self::ext_tab_id(self.active), "windowId": WINDOW_ID });
+                if let Some(previous) = self.ext.active {
+                    info["previousTabId"] = json!(Self::ext_tab_id(previous));
+                }
+                self.ext.host.fire_all("tabs.onActivated", json!([info]));
+            }
+        }
+        self.ext.active = Some(self.active);
+        self.ext.seen = now;
+    }
+
+    /// Opens an extension's popup, or tells it its button was clicked.
+    pub(super) fn open_popup(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_popup(cx);
+        let Some(running) = self.ext.host.running.get(host) else { return };
+        let extension = running.extension.clone();
+        let tab = Self::ext_tab_id(self.active);
+        let popup = running
+            .action
+            .value("popup", Some(tab))
+            .and_then(Value::as_str)
+            .map(|p| resolve(p, &extension))
+            .or_else(|| extension.popup().map(|p| extension.url(&p)))
+            .filter(|p| !p.is_empty());
+        let Some(url) = popup else {
+            let tab = self.tab(self.active).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+            self.ext.host.fire(host, "action.onClicked", json!([tab]));
+            return;
+        };
+        let sink = TabSink { presenter: self.ext.presenter.clone(), shown: Rc::new(Cell::new(true)) };
+        let size = self.ext.popup_sizes.get(host).copied().unwrap_or((360., 200.));
+        // In the extension's own web process, which is already running.
+        let created = match &running.background {
+            Some(background) => background.new_related(&self.engine, size.0 as i32, size.1 as i32, Box::new(sink)),
+            None => Page::new(&self.engine, &self.profile, size.0 as i32, size.1 as i32, Box::new(sink)),
+        };
+        let page = match created {
+            Ok(page) => Rc::new(page),
+            Err(error) => {
+                log::warn!("couldn't open {}'s popup: {error:#}", extension.name);
+                return;
+            }
+        };
+        page.set_scale(self.scale.get());
+        self.connect_extension_page(&page, &extension);
+        let events = self.events.clone();
+        page.on_close(move || events.borrow_mut().push(PageEvent::PopupClosed));
+        page.load_uri(&url);
+        page.set_visible(true);
+        page.focus(true);
+        if let Some(current) = self.current.borrow().as_ref() {
+            current.focus(false);
+        }
+        *self.ext.popup_page.borrow_mut() = Some(page.clone());
+        self.ext.popup = Some(Popup { host: host.to_string(), page, size, ready: false });
+        self.ext.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn close_popup(&mut self, cx: &mut Context<Self>) {
+        let Some(popup) = self.ext.popup.take() else { return };
+        *self.ext.popup_page.borrow_mut() = None;
+        self.ext.host.drop_page(popup.page.content_id());
+        // Before the page goes, as hiding answers its frames.
+        self.ext.presenter.borrow_mut().set_hidden(true);
+        drop(popup);
+        if let Ok(platform) = self.ext.surface.platform_surface() {
+            platform.set_visible(false).ok();
+        }
+        if let Some(current) = self.current.borrow().as_ref() {
+            current.focus(true);
+        }
+        cx.notify();
+    }
+
+    fn toggle_popup(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.ext.popup.as_ref().is_some_and(|p| p.host == host) {
+            self.close_popup(cx);
+            self.page_focus.focus(window, cx);
+        } else {
+            self.open_popup(host, window, cx);
+        }
+    }
+
+    /// Runs an extension's keyboard shortcut. Returns whether one matched.
+    pub(super) fn extension_shortcut(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let keystroke = &event.keystroke;
+        let mut matched: Option<(String, String)> = None;
+        'outer: for (host, running) in &self.ext.host.running {
+            for (name, keys) in running.extension.shortcuts() {
+                if shortcut_matches(&keys, keystroke) {
+                    matched = Some((host.clone(), name));
+                    break 'outer;
+                }
+            }
+        }
+        let Some((host, name)) = matched else { return false };
+        if name == "_execute_action" || name == "_execute_browser_action" {
+            self.toggle_popup(&host, window, cx);
+        } else {
+            let tab = self.tab(self.active).map(|t| self.tab_json(t)).unwrap_or(Value::Null);
+            self.ext.host.fire(&host, "commands.onCommand", json!([name, tab]));
+        }
+        true
+    }
+
+    /// The site of the active tab, when it's a web page.
+    fn active_site(&self) -> Option<String> {
+        let uri = &self.tab(self.active)?.uri;
+        if !uri.starts_with("http://") && !uri.starts_with("https://") {
+            return None;
+        }
+        let host = crate::tabs::host(uri)?;
+        Some(host.strip_prefix("www.").unwrap_or(host).to_string())
+    }
+
+    /// The extensions' buttons, for the toolbar.
+    pub(super) fn render_extension_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let tab = Some(Self::ext_tab_id(self.active));
+        let site = self.active_site();
+        self.ext
+            .host
+            .running
+            .iter()
+            .map(|(host, running)| {
+                let extension = &running.extension;
+                let icon = running.action.icon(tab).or_else(|| extension.icon.clone());
+                let badge = running.action.value("badge", tab).and_then(Value::as_str).unwrap_or("").to_string();
+                let color = running.action.value("badgeColor", tab).and_then(color_of).unwrap_or(0xc8431f);
+                let open = self.ext.popup.as_ref().is_some_and(|p| &p.host == host);
+                let waiting = site.as_ref().is_some_and(|s| wants_sites(extension) && !extension.installed.allowed_on(s));
+                let buttons = self.ext.buttons.clone();
+                let bounds_host = host.clone();
+                let click_host = host.clone();
+                div()
+                    .id(gpui::SharedString::from(format!("extension-{host}")))
+                    .relative()
+                    .size(px(32.))
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .when(open, |b| b.bg(rgb(SELECTED)))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .child(
+                        canvas(move |bounds, _, _| {
+                            buttons.borrow_mut().insert(bounds_host.clone(), bounds);
+                        }, |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .child(match icon {
+                        Some(icon) => gpui::img(icon).size(px(18.)).when(waiting, |i| i.opacity(0.55)).into_any_element(),
+                        None => svg().path("icons/puzzle.svg").size(px(16.)).text_color(rgb(0xc9c4b8)).into_any_element(),
+                    })
+                    .when(!badge.is_empty(), |b| {
+                        b.child(
+                            div()
+                                .absolute()
+                                .bottom(px(2.))
+                                .right(px(1.))
+                                .h(px(13.))
+                                .min_w(px(13.))
+                                .px(px(3.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .bg(rgb(color))
+                                .text_size(px(9.))
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(0xffffff))
+                                .child(badge),
+                        )
+                    })
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |browser, _, window, cx| browser.toggle_popup(&click_host, window, cx)))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    /// The open popup, under its button.
+    pub(super) fn render_popup(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Hidden until the popup has something to show.
+        let visible = self.ext.popup.as_ref().is_some_and(|p| p.ready);
+        self.ext.presenter.borrow_mut().set_hidden(!visible);
+        if let Ok(platform) = self.ext.surface.platform_surface() {
+            platform.set_visible(visible).ok();
+        }
+        let popup = self.ext.popup.as_ref().filter(|p| p.ready)?;
+        let anchor = self.ext.buttons.borrow().get(&popup.host).copied()?;
+        let running = self.ext.host.running.get(&popup.host)?;
+        let extension = running.extension.clone();
+        let (width, height) = popup.size;
+        let site = self.active_site().filter(|s| wants_sites(&extension) && !extension.installed.allowed_on(s));
+        let bar = site.map(|site| {
+            let allow_host = popup.host.clone();
+            let all_host = popup.host.clone();
+            let allow_site = site.clone();
+            div()
+                .w(px(width))
+                .p(px(12.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .bg(rgb(PANEL))
+                .border_b_1()
+                .border_color(rgb(LINE))
+                .text_size(px(13.))
+                .text_color(rgb(TEXT))
+                .child(format!("{} can't see {site} yet.", extension.name))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(popup_button("allow-site", &format!("Allow on {site}"), true).on_click(cx.listener(
+                            move |browser, _, window, cx| {
+                                let site = allow_site.clone();
+                                let host = allow_host.clone();
+                                extensions::update(cx, |store| {
+                                    store.change(&host, |e| {
+                                        if !e.sites.contains(&site) {
+                                            e.sites.push(site);
+                                        }
+                                    })
+                                });
+                                browser.reload_after_access(window, cx);
+                            },
+                        )))
+                        .child(popup_button("allow-all", "Allow on all sites", false).on_click(cx.listener(
+                            move |browser, _, window, cx| {
+                                let host = all_host.clone();
+                                extensions::update(cx, |store| store.change(&host, |e| e.all_sites = true));
+                                browser.reload_after_access(window, cx);
+                            },
+                        ))),
+                )
+        });
+        let surface = self.ext.surface.clone();
+        let bounds_cell = self.ext.popup_bounds.clone();
+        let scale = window.scale_factor();
+        let area = canvas(
+            move |bounds, _, _| {
+                if let Ok(platform) = surface.platform_surface() {
+                    platform.set_bounds(bounds.to_device_pixels(scale)).ok();
+                }
+                bounds_cell.set(bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .w(px(width))
+        .h(px(height));
+        let key_page = popup.page.clone();
+        let key_up_page = popup.page.clone();
+        let engine = self.engine.clone();
+        let buttons = self.ext.buttons.clone();
+        let popup_bounds = self.ext.popup_bounds.clone();
+        let card = div()
+            .id("extension-popup")
+            .track_focus(&self.ext.focus)
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(rgb(0x3a3936))
+            .shadow_lg()
+            .on_key_down(cx.listener(move |browser, event: &KeyDownEvent, _, cx| {
+                if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                    browser.close_popup(cx);
+                    return;
+                }
+                if keys::is_paste(&event.keystroke) {
+                    share_clipboard(&engine, cx);
+                }
+                if let Some((keyval, _)) = keys::keyval(&event.keystroke) {
+                    key_page.key(true, 0, keyval, modifiers(&event.keystroke.modifiers));
+                }
+            }))
+            .on_key_up(move |event: &KeyUpEvent, _, _| {
+                if let Some((keyval, _)) = keys::keyval(&event.keystroke) {
+                    key_up_page.key(false, 0, keyval, modifiers(&event.keystroke.modifiers));
+                }
+            })
+            .on_mouse_down_out(cx.listener(move |browser, event: &gpui::MouseDownEvent, window, cx| {
+                let on_button = buttons.borrow().values().any(|b| b.contains(&event.position));
+                if !on_button && !popup_bounds.get().contains(&event.position) {
+                    browser.close_popup(cx);
+                    browser.page_focus.focus(window, cx);
+                }
+            }))
+            .children(bar)
+            .child(area);
+        Some(
+            deferred(
+                anchored()
+                    .position(point(anchor.right(), anchor.bottom() + px(6.)))
+                    .anchor(gpui::Anchor::TopRight)
+                    .snap_to_window_with_margin(px(8.))
+                    .child(card),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+
+    /// After an extension is allowed on the site, the page reloads so its
+    /// scripts run.
+    fn reload_after_access(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.ext.popup.as_ref().map(|p| p.host.clone());
+        if let Some(page) = self.tab(self.active).and_then(|t| t.page.clone()) {
+            page.reload();
+        }
+        if let Some(host) = host {
+            self.open_popup(&host, window, cx);
+        }
+    }
+}
+
+/// Whether an extension does anything on the sites you visit.
+fn wants_sites(extension: &Extension) -> bool {
+    extension.manifest["content_scripts"].as_array().is_some_and(|s| !s.is_empty())
+}
+
+fn popup_button(id: &'static str, label: &str, primary: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .text_size(px(13.))
+        .when(primary, |b| b.bg(rgb(TEXT)).text_color(rgb(0x121211)).hover(|s| s.bg(rgb(TEXT_STRONG))))
+        .when(!primary, |b| b.border_1().border_color(rgb(0x3a3936)).text_color(rgb(TEXT_STRONG)).hover(|s| s.bg(rgb(RAISED))))
+        .child(label.to_string())
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+}
+
+/// An address an extension gave, made whole: paths are inside the extension.
+fn resolve(url: &str, extension: &Extension) -> String {
+    if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") || url.starts_with("michi:") {
+        url.to_string()
+    } else {
+        extension.url(url)
+    }
+}
+
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let host = rest.split(['/', '?', '#']).next()?;
+    Some(format!("{scheme}://{host}"))
+}
+
+/// A badge colour, as `#rrggbb` or `[r, g, b, a]`.
+fn color_of(value: &Value) -> Option<u32> {
+    match value {
+        Value::String(text) => {
+            let hex = text.strip_prefix('#')?;
+            match hex.len() {
+                6 | 8 => u32::from_str_radix(&hex[..6], 16).ok(),
+                3 => {
+                    let v = u32::from_str_radix(hex, 16).ok()?;
+                    let (r, g, b) = ((v >> 8) & 0xf, (v >> 4) & 0xf, v & 0xf);
+                    Some((r * 17) << 16 | (g * 17) << 8 | b * 17)
+                }
+                _ => None,
+            }
+        }
+        Value::Array(parts) if parts.len() >= 3 => {
+            let part = |i: usize| parts[i].as_u64().unwrap_or(0).min(255) as u32;
+            Some(part(0) << 16 | part(1) << 8 | part(2))
+        }
+        _ => None,
+    }
+}
+
+/// An icon an extension set: a path, paths by size, or drawn pixels.
+fn icon_from(extension: &Extension, details: &Value) -> Option<std::sync::Arc<gpui::RenderImage>> {
+    let pick = |value: &Value| -> Option<Value> {
+        match value {
+            Value::Object(sizes) if !sizes.contains_key("rgba") => {
+                let mut sizes: Vec<(u32, &Value)> = sizes.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v))).collect();
+                sizes.sort_by_key(|(s, _)| *s);
+                sizes.iter().find(|(s, _)| *s >= 32).or(sizes.last()).map(|(_, v)| (*v).clone())
+            }
+            Value::Null => None,
+            other => Some(other.clone()),
+        }
+    };
+    if let Some(path) = pick(&details["path"]).and_then(|p| p.as_str().map(str::to_string)) {
+        return extension.image(&path);
+    }
+    let data = pick(&details["imageData"])?;
+    let width = data["width"].as_u64()? as u32;
+    let height = data["height"].as_u64()? as u32;
+    let rgba = decode_base64(data["rgba"].as_str()?)?;
+    let image = image::RgbaImage::from_raw(width, height, rgba)?;
+    Some(extensions::bgra_image(image))
+}
+
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() * 3 / 4);
+    let mut buffer = 0u32;
+    let mut bits = 0;
+    for byte in text.bytes() {
+        let value = match byte {
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            b'=' => continue,
+            _ => return None,
+        } as u32;
+        buffer = buffer << 6 | value;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((buffer >> bits) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Whether keys such as `Ctrl+Shift+Y` match a key press.
+fn shortcut_matches(keys: &str, keystroke: &gpui::Keystroke) -> bool {
+    let parts: Vec<String> = keys.split('+').map(|p| p.trim().to_lowercase()).collect();
+    let Some(key) = parts.last() else { return false };
+    let has = |name: &str| parts.iter().any(|p| p == name);
+    let m = &keystroke.modifiers;
+    m.control == (has("ctrl") || has("macctrl"))
+        && m.shift == has("shift")
+        && m.alt == has("alt")
+        && m.platform == (has("command") || has("meta"))
+        && keystroke.key.to_lowercase() == *key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_colors() {
+        assert_eq!(color_of(&json!("#c8431f")), Some(0xc8431f));
+        assert_eq!(color_of(&json!("#fff")), Some(0xffffff));
+        assert_eq!(color_of(&json!([1, 2, 3, 255])), Some(0x010203));
+    }
+
+    #[test]
+    fn decodes_base64() {
+        assert_eq!(decode_base64("aGVsbG8="), Some(b"hello".to_vec()));
+    }
+
+    #[test]
+    fn finds_origins() {
+        assert_eq!(origin_of("https://a.example/x?y").as_deref(), Some("https://a.example"));
+    }
+}

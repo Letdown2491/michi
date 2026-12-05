@@ -33,7 +33,7 @@ struct PollRequest {
 /// Runs forever, calling `after_dispatch` after each GLib dispatch until it
 /// returns `false`.
 pub async fn run(
-    presenter: Rc<RefCell<Presenter>>,
+    presenters: Vec<Rc<RefCell<Presenter>>>,
     cx: &mut AsyncApp,
     mut after_dispatch: impl FnMut(&mut AsyncApp) -> bool,
 ) {
@@ -88,7 +88,7 @@ pub async fn run(
         }
 
         let revents = loop {
-            if !presenter.borrow().awaiting_compositor() {
+            if !presenters.iter().any(|p| p.borrow().awaiting_compositor()) {
                 match result_rx.recv().await {
                     Ok(revents) => break revents,
                     Err(_) => return,
@@ -98,7 +98,7 @@ pub async fn run(
             match select(pin!(result_rx.recv()), pin!(tick)).await {
                 Either::Left((Ok(revents), _)) => break revents,
                 Either::Left((Err(_), _)) => return,
-                Either::Right(_) => presenter.borrow_mut().dispatch(),
+                Either::Right(_) => presenters.iter().for_each(|p| p.borrow_mut().dispatch()),
             }
         };
 
@@ -109,7 +109,7 @@ pub async fn run(
         if ready != 0 {
             unsafe { g_main_context_dispatch(context) };
         }
-        presenter.borrow_mut().dispatch();
+        presenters.iter().for_each(|p| p.borrow_mut().dispatch());
         if !after_dispatch(cx) {
             return;
         }

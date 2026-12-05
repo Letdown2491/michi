@@ -14,7 +14,7 @@ glib.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ureq = "3"
-image = { version = "0.25", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
 env_logger.workspace = true
 anyhow.workspace = true
@@ -26,3 +26,4 @@ glib-sys.workspace = true
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
 wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }

@@ -1,0 +1,550 @@
+//! Browser extensions: installing them from Firefox Add-ons, keeping the
+//! list in the profile, and serving their files.
+//!
+//! Each extension lives in `extensions/<host>/` in the profile, where
+//! `<host>` is a random name made at install. Its pages load from
+//! `michi-extension://<host>/`, so a site can't guess the address to probe
+//! for it. What the extension stores goes in `extension-data/<host>/`, kept
+//! when the extension updates.
+
+pub mod host;
+mod install;
+mod scripts;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use gpui::{App, BorrowAppContext, Global, RenderImage};
+use michi_engine::Served;
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+pub use install::{download, Downloaded};
+pub use scripts::{page_scripts, world as host_world, MAIN_WORLD_SUPPORT};
+
+pub const SCHEME: &str = "michi-extension";
+
+/// An installed extension, as the profile lists it.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Installed {
+    /// The name its pages load under: `michi-extension://<host>/`.
+    pub host: String,
+    /// The extension's own ID, from its manifest.
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// The Firefox Add-ons page it came from.
+    #[serde(default)]
+    pub source: String,
+    /// Whether it can read and change every site.
+    #[serde(default)]
+    pub all_sites: bool,
+    /// The sites it can read and change, when not all of them.
+    #[serde(default)]
+    pub sites: Vec<String>,
+    /// Whether it has been told it was installed.
+    #[serde(default)]
+    pub welcomed: bool,
+}
+
+impl Installed {
+    pub fn allowed_on(&self, host: &str) -> bool {
+        self.all_sites || self.sites.iter().any(|site| host == site || host.ends_with(&format!(".{site}")))
+    }
+}
+
+/// The installed extensions, saved as `extensions.json`.
+pub struct ExtensionStore {
+    dir: PathBuf,
+    pub list: Vec<Installed>,
+}
+
+impl Global for ExtensionStore {}
+
+impl ExtensionStore {
+    pub fn load(profile_dir: &Path) -> Self {
+        let list = std::fs::read(profile_dir.join("extensions.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self { dir: profile_dir.to_path_buf(), list }
+    }
+
+    fn save(&self) {
+        let path = self.dir.join("extensions.json");
+        let temporary = path.with_extension("json.new");
+        let written = serde_json::to_vec_pretty(&self.list)
+            .map_err(std::io::Error::other)
+            .and_then(|json| std::fs::write(&temporary, json))
+            .and_then(|()| std::fs::rename(&temporary, &path));
+        if let Err(error) = written {
+            log::warn!("couldn't save the extension list: {error}");
+        }
+    }
+
+    pub fn files_dir(&self) -> PathBuf {
+        self.dir.join("extensions")
+    }
+
+    pub fn data_dir(&self, host: &str) -> PathBuf {
+        self.dir.join("extension-data").join(host)
+    }
+
+    /// Adds a downloaded extension, or updates the one with its ID.
+    pub fn add(&mut self, downloaded: Downloaded) -> anyhow::Result<()> {
+        let existing = self.list.iter().position(|e| e.id == downloaded.id);
+        let host = existing.map(|i| self.list[i].host.clone()).unwrap_or_else(random_host);
+        let dir = self.files_dir().join(&host);
+        let old = dir.with_extension("old");
+        let _ = std::fs::remove_dir_all(&old);
+        if dir.exists() {
+            std::fs::rename(&dir, &old)?;
+        }
+        std::fs::create_dir_all(self.files_dir())?;
+        std::fs::rename(&downloaded.dir, &dir)?;
+        let _ = std::fs::remove_dir_all(&old);
+        match existing {
+            Some(i) => {
+                let entry = &mut self.list[i];
+                entry.name = downloaded.name;
+                entry.version = downloaded.version;
+                entry.source = downloaded.source;
+            }
+            None => self.list.push(Installed {
+                host,
+                id: downloaded.id,
+                name: downloaded.name,
+                version: downloaded.version,
+                source: downloaded.source,
+                all_sites: false,
+                sites: Vec::new(),
+                welcomed: false,
+            }),
+        }
+        self.save();
+        Ok(())
+    }
+
+    pub fn remove(&mut self, host: &str) {
+        self.list.retain(|e| e.host != host);
+        let _ = std::fs::remove_dir_all(self.files_dir().join(host));
+        let _ = std::fs::remove_dir_all(self.data_dir(host));
+        self.save();
+    }
+
+    pub fn change(&mut self, host: &str, f: impl FnOnce(&mut Installed)) {
+        if let Some(entry) = self.list.iter_mut().find(|e| e.host == host) {
+            f(entry);
+            self.save();
+        }
+    }
+}
+
+pub fn get(cx: &App) -> &ExtensionStore {
+    cx.global::<ExtensionStore>()
+}
+
+pub fn update(cx: &mut App, f: impl FnOnce(&mut ExtensionStore)) {
+    cx.update_global::<ExtensionStore, _>(|store, _| f(store));
+}
+
+fn random_host() -> String {
+    let mut bytes = [0u8; 16];
+    if let Ok(mut file) = std::fs::File::open("/dev/urandom") {
+        use std::io::Read;
+        let _ = file.read_exact(&mut bytes);
+    }
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn random_token() -> String {
+    random_host()
+}
+
+/// An extension read from disk, ready to run.
+pub struct Extension {
+    pub installed: Installed,
+    pub dir: PathBuf,
+    pub manifest: Value,
+    /// Its messages in the interface language, keyed in lower case.
+    pub messages: Map<String, Value>,
+    pub name: String,
+    pub icon: Option<Arc<RenderImage>>,
+}
+
+impl Extension {
+    pub fn load(store: &ExtensionStore, installed: &Installed) -> anyhow::Result<Self> {
+        let dir = store.files_dir().join(&installed.host);
+        let manifest: Value = serde_json::from_slice(&std::fs::read(dir.join("manifest.json"))?)?;
+        let messages = load_messages(&dir, &manifest);
+        let mut manifest = manifest;
+        localize(&mut manifest, &messages);
+        let name = manifest["name"].as_str().unwrap_or(&installed.name).to_string();
+        let mut extension = Self { installed: installed.clone(), dir, manifest, messages, name, icon: None };
+        extension.icon = extension.icon_path(32).and_then(|path| extension.image(&path));
+        Ok(extension)
+    }
+
+    pub fn host(&self) -> &str {
+        &self.installed.host
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("{SCHEME}://{}/{}", self.installed.host, path.trim_start_matches('/'))
+    }
+
+    /// The toolbar button's settings: `action` in Manifest V3, `browser_action` before.
+    pub fn action(&self) -> Option<&Value> {
+        self.manifest.get("action").or_else(|| self.manifest.get("browser_action"))
+    }
+
+    pub fn popup(&self) -> Option<String> {
+        self.action()?.get("default_popup")?.as_str().filter(|p| !p.is_empty()).map(str::to_string)
+    }
+
+    /// The best icon for `size` pixels: from the button's icons, then the extension's.
+    pub fn icon_path(&self, size: u32) -> Option<String> {
+        let pick = |icons: &Value| -> Option<String> {
+            if let Some(path) = icons.as_str() {
+                return Some(path.to_string());
+            }
+            let icons = icons.as_object()?;
+            let mut sizes: Vec<(u32, &str)> =
+                icons.iter().filter_map(|(k, v)| Some((k.parse().ok()?, v.as_str()?))).collect();
+            sizes.sort();
+            sizes.iter().find(|(s, _)| *s >= size).or(sizes.last()).map(|(_, p)| p.to_string())
+        };
+        self.action().and_then(|a| a.get("default_icon")).and_then(pick).or_else(|| self.manifest.get("icons").and_then(pick))
+    }
+
+    /// Reads one of the extension's images.
+    pub fn image(&self, path: &str) -> Option<Arc<RenderImage>> {
+        let file = self.file(path)?;
+        let bytes = std::fs::read(file).ok()?;
+        decode_image(&bytes)
+    }
+
+    /// The file an address path points to, if it's inside the extension.
+    pub fn file(&self, path: &str) -> Option<PathBuf> {
+        let path = path.split(['?', '#']).next().unwrap_or("");
+        let path = percent_decode(path.trim_start_matches('/'));
+        let mut file = self.dir.clone();
+        for part in path.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => return None,
+                part => file.push(part),
+            }
+        }
+        Some(file)
+    }
+
+    /// The pattern each content script and the background may read sites by.
+    pub fn host_permissions(&self) -> Vec<String> {
+        let mut patterns: Vec<String> = Vec::new();
+        let mut add = |value: &Value| {
+            for p in value.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if p == "<all_urls>" {
+                    patterns.push("*://*/*".into());
+                } else if p.contains("://") {
+                    patterns.push(p.to_string());
+                }
+            }
+        };
+        add(&self.manifest["host_permissions"]);
+        add(&self.manifest["permissions"]);
+        patterns.sort();
+        patterns.dedup();
+        patterns
+    }
+
+    pub fn permissions(&self) -> Vec<String> {
+        self.manifest["permissions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|p| !p.contains("://") && *p != "<all_urls>")
+            .map(str::to_string)
+            .collect()
+    }
+
+    /// Serves one of the extension's files to a page at `from`.
+    pub fn serve(&self, path: &str, from: &str) -> Option<Served> {
+        let path = path.split(['?', '#']).next().unwrap_or("").trim_start_matches('/').to_string();
+        let own = from.starts_with(&format!("{SCHEME}://{}/", self.installed.host));
+        let shared = self.web_accessible(&path);
+        // Sites may frame only the pages the extension offers them.
+        if !own && !shared && (path.ends_with(".html") || path.ends_with(".htm") || path.is_empty()) {
+            log::info!("blocked {from} from loading {path} of {}", self.name);
+            return None;
+        }
+        if path == scripts::BACKGROUND_PAGE {
+            return Some(Served { body: self.background_page().into_bytes(), mime: "text/html".into(), shared: false });
+        }
+        let file = self.file(&path)?;
+        let body = std::fs::read(&file).ok()?;
+        Some(Served { body, mime: mime_type(&path).into(), shared })
+    }
+
+    pub fn web_accessible(&self, path: &str) -> bool {
+        let entries = self.manifest["web_accessible_resources"].as_array().cloned().unwrap_or_default();
+        entries.iter().any(|entry| {
+            let resources = match entry {
+                Value::String(_) => vec![entry.clone()],
+                _ => entry["resources"].as_array().cloned().unwrap_or_default(),
+            };
+            resources.iter().filter_map(Value::as_str).any(|pattern| glob(pattern.trim_start_matches('/'), path))
+        })
+    }
+
+    /// The page the background scripts run in, when the manifest gives scripts.
+    fn background_page(&self) -> String {
+        let background = &self.manifest["background"];
+        let module = background["type"].as_str() == Some("module");
+        let mut scripts: Vec<String> =
+            background["scripts"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect();
+        if let Some(worker) = background["service_worker"].as_str() {
+            scripts.push(worker.to_string());
+        }
+        let tags: String = scripts
+            .iter()
+            .map(|s| format!("<script src=\"/{}\"{}></script>\n", s.trim_start_matches('/'), if module { " type=\"module\"" } else { "" }))
+            .collect();
+        format!("<!doctype html>\n<html><head><meta charset=\"utf-8\"></head><body>\n{tags}</body></html>\n")
+    }
+
+    /// The page the background runs in.
+    pub fn background_url(&self) -> Option<String> {
+        let background = self.manifest.get("background")?;
+        if let Some(page) = background["page"].as_str() {
+            return Some(self.url(page));
+        }
+        if background["scripts"].is_array() || background["service_worker"].is_string() {
+            return Some(self.url(scripts::BACKGROUND_PAGE));
+        }
+        None
+    }
+
+    pub fn options_page(&self) -> Option<String> {
+        let page = self.manifest["options_ui"]["page"].as_str().or(self.manifest["options_page"].as_str())?;
+        Some(self.url(page))
+    }
+
+    /// Its keyboard shortcuts: the command name and the keys, such as `Ctrl+Shift+Y`.
+    pub fn shortcuts(&self) -> Vec<(String, String)> {
+        let Some(commands) = self.manifest["commands"].as_object() else { return Vec::new() };
+        commands
+            .iter()
+            .filter_map(|(name, command)| {
+                let keys = &command["suggested_key"];
+                let key = keys["linux"].as_str().or(keys["default"].as_str())?;
+                Some((name.clone(), key.to_string()))
+            })
+            .collect()
+    }
+}
+
+pub fn decode_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgba8();
+    Some(bgra_image(image))
+}
+
+/// GPUI draws images from BGRA pixels.
+pub fn bgra_image(mut image: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in image.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(image)]))
+}
+
+/// Whether `url` matches an extension match pattern, such as
+/// `https://*.example.com/*` or `<all_urls>`.
+pub fn url_matches(pattern: &str, url: &str) -> bool {
+    if pattern == "<all_urls>" {
+        return url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://");
+    }
+    let (Some((p_scheme, p_rest)), Some((scheme, rest))) = (pattern.split_once("://"), url.split_once("://")) else {
+        return false;
+    };
+    let scheme_ok = if p_scheme == "*" { scheme == "http" || scheme == "https" } else { p_scheme == scheme };
+    let (p_host, p_path) = p_rest.split_once('/').unwrap_or((p_rest, ""));
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let host = host.split(':').next().unwrap_or(host);
+    let host_ok = match p_host.strip_prefix("*.") {
+        _ if p_host == "*" => true,
+        Some(domain) => host == domain || host.ends_with(&format!(".{domain}")),
+        None => p_host.split(':').next() == Some(host),
+    };
+    scheme_ok && host_ok && glob(p_path, path.split('#').next().unwrap_or(""))
+}
+
+/// Matches `*` wildcards, as tab title queries use them.
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    glob(pattern, text)
+}
+
+/// Matches `*` wildcards, as `web_accessible_resources` uses them.
+fn glob(pattern: &str, text: &str) -> bool {
+    match pattern.split_once('*') {
+        None => pattern == text,
+        Some((head, tail)) => {
+            let Some(rest) = text.strip_prefix(head) else { return false };
+            if tail.is_empty() {
+                return true;
+            }
+            (0..=rest.len()).filter(|&i| rest.is_char_boundary(i)).any(|i| glob(tail, &rest[i..]))
+        }
+    }
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16) {
+                out.push(byte);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn mime_type(path: &str) -> &'static str {
+    let extension = path.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    match extension.as_str() {
+        "html" | "htm" => "text/html",
+        "js" | "mjs" => "text/javascript",
+        "css" => "text/css",
+        "json" => "application/json",
+        "wasm" => "application/wasm",
+        "png" => "image/png",
+        "svg" => "image/svg+xml",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "woff" => "font/woff",
+        "woff2" => "font/woff2",
+        "ttf" => "font/ttf",
+        "otf" => "font/otf",
+        "csv" => "text/csv",
+        "txt" => "text/plain",
+        "xml" => "application/xml",
+        _ => "application/octet-stream",
+    }
+}
+
+/// The interface language, as `en-US`.
+pub fn ui_language() -> String {
+    let lang = std::env::var("LC_ALL")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .or_else(|| std::env::var("LC_MESSAGES").ok().filter(|v| !v.is_empty()))
+        .or_else(|| std::env::var("LANG").ok())
+        .unwrap_or_default();
+    let lang = lang.split(['.', '@']).next().unwrap_or("");
+    if lang.is_empty() || lang == "C" || lang == "POSIX" { "en-US".into() } else { lang.replace('_', "-") }
+}
+
+/// Reads `_locales`: the interface language over the extension's default.
+fn load_messages(dir: &Path, manifest: &Value) -> Map<String, Value> {
+    let mut messages = Map::new();
+    let read = |locale: &str| -> Option<Map<String, Value>> {
+        let bytes = std::fs::read(dir.join("_locales").join(locale).join("messages.json")).ok()?;
+        serde_json::from_slice::<Value>(&bytes).ok()?.as_object().cloned()
+    };
+    let lang = ui_language().replace('-', "_");
+    let short = lang.split('_').next().unwrap_or("").to_string();
+    let mut locales: Vec<String> = Vec::new();
+    if let Some(default) = manifest["default_locale"].as_str() {
+        locales.push(default.to_string());
+    }
+    locales.push(short);
+    locales.push(lang);
+    for locale in locales {
+        for (key, mut value) in read(&locale).unwrap_or_default() {
+            if let Some(placeholders) = value.get_mut("placeholders").and_then(Value::as_object_mut) {
+                let lowered: Map<String, Value> =
+                    std::mem::take(placeholders).into_iter().map(|(k, v)| (k.to_lowercase(), v)).collect();
+                *placeholders = lowered;
+            }
+            messages.insert(key.to_lowercase(), value);
+        }
+    }
+    messages
+}
+
+/// Fills `__MSG_name__` in the manifest's strings.
+fn localize(value: &mut Value, messages: &Map<String, Value>) {
+    match value {
+        Value::String(text) if text.contains("__MSG_") => {
+            let mut out = String::new();
+            let mut rest = text.as_str();
+            while let Some(start) = rest.find("__MSG_") {
+                out.push_str(&rest[..start]);
+                let after = &rest[start + 6..];
+                match after.find("__") {
+                    Some(end) => {
+                        let key = after[..end].to_lowercase();
+                        out.push_str(messages.get(&key).and_then(|m| m["message"].as_str()).unwrap_or(""));
+                        rest = &after[end + 2..];
+                    }
+                    None => {
+                        out.push_str(&rest[start..]);
+                        rest = "";
+                    }
+                }
+            }
+            out.push_str(rest);
+            *text = out;
+        }
+        Value::Array(items) => items.iter_mut().for_each(|v| localize(v, messages)),
+        Value::Object(map) => map.values_mut().for_each(|v| localize(v, messages)),
+        _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs() {
+        assert!(glob("assets/*.png", "assets/a.png"));
+        assert!(!glob("assets/*.png", "assets/a.svg"));
+        assert!(glob("*.wasm", "x/y.wasm"));
+        assert!(glob("dropdown.html", "dropdown.html"));
+    }
+
+    #[test]
+    fn matches_urls() {
+        assert!(url_matches("https://*/*", "https://example.com/a"));
+        assert!(url_matches("*://*.example.com/*", "http://a.example.com/"));
+        assert!(url_matches("*://*.example.com/*", "https://example.com/x"));
+        assert!(!url_matches("https://*/*", "http://example.com/"));
+        assert!(url_matches("<all_urls>", "http://x/"));
+        assert!(!url_matches("https://account.proton.me/*", "https://pass.proton.me/"));
+    }
+
+    #[test]
+    fn localizes() {
+        let mut messages = Map::new();
+        messages.insert("appname".into(), serde_json::json!({"message": "Pass"}));
+        let mut value = serde_json::json!({"name": "__MSG_appName__!"});
+        localize(&mut value, &messages);
+        assert_eq!(value["name"], "Pass!");
+    }
+
+    #[test]
+    fn decodes_paths() {
+        assert_eq!(percent_decode("a%20b"), "a b");
+        assert_eq!(percent_decode("100%"), "100%");
+    }
+}

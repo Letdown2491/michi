@@ -9,6 +9,8 @@ use gpui::{
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 
+mod extensions;
+
 use super::{LINE, MUTED, PANEL, SELECTED, TEXT, TEXT_STRONG};
 use std::rc::Rc;
 use std::time::Duration;
@@ -39,15 +41,17 @@ enum Section {
     General,
     Privacy,
     Sites,
+    Extensions,
     Appearance,
     About,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str, &'static str); 5] = [
+    const ALL: [(Section, &'static str, &'static str); 6] = [
         (Section::General, "General", "icons/sliders-horizontal.svg"),
         (Section::Privacy, "Privacy and security", "icons/shield.svg"),
         (Section::Sites, "Sites", "icons/globe.svg"),
+        (Section::Extensions, "Extensions", "icons/puzzle.svg"),
         (Section::Appearance, "Appearance", "icons/palette.svg"),
         (Section::About, "About", "icons/info.svg"),
     ];
@@ -61,7 +65,7 @@ const MINIMUM_FONT_SIZES: [u32; 8] = [0, 9, 10, 11, 12, 13, 14, 16];
 pub(super) struct SettingsPage {
     section: Section,
     /// The dropdown whose list is open.
-    open: Option<&'static str>,
+    open: Option<SharedString>,
     search_address: Entity<InputState>,
     about: About,
     profile: Rc<Profile>,
@@ -77,6 +81,7 @@ pub(super) struct SettingsPage {
     loading_sites: bool,
     /// What's typed in the settings search.
     query: Entity<InputState>,
+    extensions: extensions::ExtensionsState,
 }
 
 /// The choices in the Clear browsing data form.
@@ -150,6 +155,7 @@ impl SettingsPage {
             forgetting: false,
             loading_sites: false,
             query,
+            extensions: extensions::ExtensionsState::new(window, cx),
         }
     }
 
@@ -179,6 +185,7 @@ impl SettingsPage {
                 Section::Privacy => self.render_privacy(cx),
                 Section::Appearance => self.render_appearance(cx),
                 Section::About => self.render_about(),
+                Section::Extensions => self.render_extensions(cx),
                 Section::Sites => {
                     let link = div()
                         .id("search-sites")
@@ -315,17 +322,18 @@ impl SettingsPage {
     /// A dropdown showing `current`, which calls `pick` with the chosen key.
     fn select(
         &self,
-        id: &'static str,
+        id: impl Into<SharedString>,
         options: Options,
         current: SharedString,
         pick: impl Fn(&mut Self, &str, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let open = self.open == Some(id);
+        let id: SharedString = id.into();
+        let open = self.open.as_ref() == Some(&id);
         let label = options.iter().find(|(key, _)| *key == current).map(|(_, l)| l.clone()).unwrap_or(current.clone());
         let pick = std::rc::Rc::new(pick);
         let button = div()
-            .id(id)
+            .id(id.clone())
             .h(px(34.))
             .min_w(px(150.))
             .pl(px(12.))
@@ -343,10 +351,12 @@ impl SettingsPage {
             .text_color(rgb(TEXT_STRONG))
             .child(label)
             .child(svg().path("icons/chevron-down.svg").size(px(14.)).text_color(rgb(MUTED)))
-            .on_click(cx.listener(move |page, _, _, cx| {
-                page.open = if page.open == Some(id) { None } else { Some(id) };
+            .on_click(cx.listener({
+                let id = id.clone();
+                move |page, _, _, cx| {
+                page.open = if page.open.as_ref() == Some(&id) { None } else { Some(id.clone()) };
                 cx.notify();
-            }));
+            }}));
         let list = open.then(|| {
             let items = options.into_iter().map(|(key, label)| {
                 let chosen = key == current;
@@ -1030,6 +1040,7 @@ impl Render for SettingsPage {
                 Some(name) => (name.clone(), self.render_sites(cx)),
                 None => ("Sites".into(), self.render_sites(cx)),
             },
+            Section::Extensions => ("Extensions".into(), self.render_extensions(cx)),
             Section::Appearance => ("Appearance".into(), self.render_appearance(cx)),
             Section::About => ("About".into(), self.render_about()),
             };
@@ -1122,7 +1133,7 @@ impl Item {
 
 /// Part of a section: a card of settings, or anything else.
 enum Block {
-    Group { heading: &'static str, items: Vec<Item> },
+    Group { heading: SharedString, items: Vec<Item> },
     Note(AnyElement),
 }
 
@@ -1140,12 +1151,12 @@ fn matches(text: &str, query: &str) -> bool {
     query.split_whitespace().all(|word| text.contains(word))
 }
 
-fn group(heading: &'static str, items: Vec<Item>) -> Block {
-    Block::Group { heading, items }
+fn group(heading: impl Into<SharedString>, items: Vec<Item>) -> Block {
+    Block::Group { heading: heading.into(), items }
 }
 
 /// A titled card of rows, with a line between each.
-fn card(heading: &'static str, rows: Vec<AnyElement>) -> AnyElement {
+fn card(heading: SharedString, rows: Vec<AnyElement>) -> AnyElement {
     let count = rows.len();
     div()
         .flex()
@@ -1261,7 +1272,7 @@ fn row(name: &str, about: Option<&str>, control: AnyElement) -> Item {
     item(&words, element)
 }
 
-fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .h(px(34.))
@@ -1275,11 +1286,11 @@ fn button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
         .hover(|s| s.border_color(rgb(0x4a4843)).bg(rgb(0x262522)))
         .text_size(px(14.))
         .text_color(rgb(TEXT_STRONG))
-        .child(label)
+        .child(label.into())
 }
 
 /// A button for the one thing a form is for.
-fn primary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
+fn primary_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .h(px(34.))
@@ -1292,7 +1303,7 @@ fn primary_button(id: &'static str, label: &'static str) -> gpui::Stateful<gpui:
         .text_size(px(14.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(rgb(0x121211))
-        .child(label)
+        .child(label.into())
 }
 
 /// A tick box.
@@ -1311,7 +1322,7 @@ fn checkmark(on: bool) -> impl IntoElement {
 }
 
 /// An on/off switch.
-fn toggle(id: &'static str, on: bool, flip: impl Fn(&mut App) + 'static) -> AnyElement {
+fn toggle(id: impl Into<gpui::ElementId>, on: bool, flip: impl Fn(&mut App) + 'static) -> AnyElement {
     div()
         .id(id)
         .w(px(38.))

@@ -69,35 +69,29 @@ impl Profile {
     /// Whether pages are told the reader asks not to have their data sold or
     /// shared. Applies to pages loaded after the change.
     pub fn set_global_privacy_control(&self, enabled: bool) {
-        let mut script = self.gpc_script.borrow_mut();
-        if enabled == script.is_some() {
+        if enabled == self.gpc.get() {
             return;
         }
-        unsafe {
-            match script.take() {
-                Some(old) => {
-                    wk::webkit_user_content_manager_remove_script(self.content_manager, old);
-                    wk::webkit_user_script_unref(old);
-                }
-                None => {
-                    let new = wk::webkit_user_script_new(
-                        GPC_SCRIPT.as_ptr(),
-                        wk::WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-                        wk::WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START,
-                        std::ptr::null(),
-                        std::ptr::null(),
-                    );
-                    wk::webkit_user_content_manager_add_script(self.content_manager, new);
-                    *script = Some(new);
-                }
-            }
-        }
+        self.gpc.set(enabled);
+        let scripts = if enabled {
+            vec![crate::content::user_script(&crate::content::PageScript {
+                source: GPC_SCRIPT.to_string_lossy().into_owned(),
+                world: None,
+                all_frames: true,
+                at_start: true,
+                allow: Vec::new(),
+                block: Vec::new(),
+            })]
+        } else {
+            Vec::new()
+        };
+        self.content.borrow_mut().set_own_scripts(scripts);
         crate::wake();
     }
 
     /// Stops blocking content.
     pub fn clear_content_filter(&self) {
-        unsafe { wk::webkit_user_content_manager_remove_all_filters(self.content_manager) }
+        self.content.borrow_mut().set_filter(None);
         crate::wake();
     }
 

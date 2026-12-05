@@ -89,6 +89,9 @@ impl Tab {
             || uri != self.uri
             || loading != self.loading
             || (loading && (progress - self.progress).abs() > 0.02);
+        if loading != self.loading {
+            log::debug!("{} {uri} ({:.0}%)", if loading { "loading" } else { "loaded" }, progress * 100.);
+        }
         self.title = title;
         self.uri = uri;
         self.loading = loading;

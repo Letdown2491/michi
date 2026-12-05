@@ -23,6 +23,7 @@ use crate::sites::SiteStore;
 use crate::{blocklists, keys, niri, pump};
 
 mod downloads;
+mod extensions;
 mod find_bar;
 mod page_menu;
 mod permission_prompt;
@@ -102,6 +103,10 @@ enum PageEvent {
     /// A page copied this text.
     Copied(String),
     Permission { tab: u64, request: michi_engine::PermissionRequest },
+    /// A script message from an extension.
+    Extension { page: u64, channel: usize, message: String, reply: michi_engine::Reply },
+    /// The extension popup asked to close.
+    PopupClosed,
 }
 
 /// A tab being dragged to a new place in the list.
@@ -166,6 +171,7 @@ pub struct Browser {
     answers: Rc<RefCell<crate::sites::Answers>>,
     /// niri's answer to whether the window floats; `None` outside niri.
     niri_floating: Option<bool>,
+    ext: extensions::Extensions,
 }
 
 impl Browser {
@@ -186,6 +192,7 @@ impl Browser {
         .detach();
         let (profile, profile_dir) = open_profile()?;
         cx.set_global(SiteStore::load(&profile_dir));
+        cx.set_global(crate::extensions::ExtensionStore::load(&profile_dir));
         let profile = Rc::new(profile);
         let settings_profile = profile.clone();
 
@@ -234,7 +241,80 @@ impl Browser {
                 DispatchEventResult { propagate: false, default_prevented: true }
             })?;
         }
+
+        // Frames extensions put in pages show on surfaces of their own, over
+        // the page, so sites' policies can't block them.
+        let mut overlay_slots = Vec::new();
+        let mut below = surface.id();
+        for _ in 0..extensions::OVERLAY_SLOTS {
+            let slot_surface = Rc::new(composition.create_native_surface()?);
+            composition.place_above(slot_surface.id(), below).ok();
+            below = slot_surface.id();
+            let slot_handle = slot_surface.platform_surface()?.platform_handle()?;
+            let RawWindowHandle::Wayland(slot_handle) = *slot_handle
+                .downcast::<RawWindowHandle>()
+                .ok()
+                .context("an overlay surface has no window handle")?
+            else {
+                bail!("an overlay surface isn't a Wayland surface");
+            };
+            let slot_presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
+            unsafe { slot_presenter.borrow_mut().set_surface(slot_handle.surface.as_ptr())? };
+            slot_surface.platform_surface()?.set_visible(false).ok();
+            slot_presenter.borrow_mut().set_hidden(true);
+            let slot = extensions::OverlaySlot::new(slot_surface.clone(), slot_presenter);
+            let (slot_page, slot_bounds) = (slot.page.clone(), slot.bounds.clone());
+            composition.on_input(slot_surface.id(), move |input| {
+                if let Some(page) = slot_page.borrow().as_ref() {
+                    forward_pointer(page, slot_bounds.get(), input);
+                }
+                DispatchEventResult { propagate: false, default_prevented: true }
+            })?;
+            overlay_slots.push(slot);
+        }
+
+        // Extension popups show on a surface above the page and its frames.
+        let popup_surface = Rc::new(composition.create_native_surface()?);
+        composition.place_above(popup_surface.id(), below).ok();
+        let popup_handle = popup_surface.platform_surface()?.platform_handle()?;
+        let RawWindowHandle::Wayland(popup_handle) = *popup_handle
+            .downcast::<RawWindowHandle>()
+            .ok()
+            .context("the popup surface has no window handle")?
+        else {
+            bail!("the popup surface isn't a Wayland surface");
+        };
+        let popup_presenter = Rc::new(RefCell::new(unsafe { Presenter::new(display)? }));
+        unsafe { popup_presenter.borrow_mut().set_surface(popup_handle.surface.as_ptr())? };
+        popup_surface.platform_surface()?.set_visible(false).ok();
+        popup_presenter.borrow_mut().set_hidden(true);
+        let popup_page: Rc<RefCell<Option<Rc<Page>>>> = Rc::default();
+        let popup_bounds = Rc::new(Cell::new(Bounds::default()));
+        let popup_clicked = Rc::new(Cell::new(false));
+        {
+            let popup_page = popup_page.clone();
+            let popup_bounds = popup_bounds.clone();
+            let popup_clicked = popup_clicked.clone();
+            composition.on_input(popup_surface.id(), move |input| {
+                if let PlatformInput::MouseDown(_) = input {
+                    popup_clicked.set(true);
+                }
+                if let Some(page) = popup_page.borrow().as_ref() {
+                    forward_pointer(page, popup_bounds.get(), input);
+                }
+                DispatchEventResult { propagate: false, default_prevented: true }
+            })?;
+        }
         drop(composition);
+        let ext = extensions::Extensions::new(
+            popup_surface,
+            popup_presenter,
+            popup_page,
+            popup_bounds,
+            popup_clicked,
+            overlay_slots,
+            cx.focus_handle(),
+        );
 
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter address"));
         cx.subscribe_in(&address, window, |browser, _, event: &InputEvent, window, cx| match event {
@@ -285,6 +365,7 @@ impl Browser {
             blocklists_generation: Rc::default(),
             prompts: Vec::new(),
             answers: Rc::default(),
+            ext,
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -354,9 +435,12 @@ impl Browser {
         browser.engine.on_copy(move |text| events.borrow_mut().push(PageEvent::Copied(text)));
 
         // WebKit runs on GLib's main loop; see pump.rs.
+        browser.start_extensions(cx);
+        let mut presenters = vec![presenter, browser.ext.presenter()];
+        presenters.extend(browser.ext.overlay_presenters());
         let window_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            pump::run(presenter, cx, |cx| sync_after_dispatch(&this, window_handle, cx)).await;
+            pump::run(presenters, cx, |cx| sync_after_dispatch(&this, window_handle, cx)).await;
         })
         .detach();
 
@@ -651,6 +735,13 @@ impl Browser {
                 }
                 PageEvent::Copied(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
                 PageEvent::Permission { tab, request } => self.permission_requested(tab, request, cx),
+                PageEvent::Extension { page, channel, message, reply } => {
+                    self.extension_message(page, channel, message, reply, window, cx)
+                }
+                PageEvent::PopupClosed => {
+                    self.close_popup(cx);
+                    self.page_focus.focus(window, cx);
+                }
                 PageEvent::FindResult { tab, count } => {
                     if tab == self.active && self.find.open {
                         self.find.matches = Some(count);
@@ -664,8 +755,14 @@ impl Browser {
             changed |= tab.refresh();
         }
         self.drop_stale_prompts();
+        self.extension_tab_events();
+        self.prune_overlays();
         self.apply_zoom(cx);
+        if self.ext.popup_clicked.take() {
+            self.ext.focus_popup(window, cx);
+        }
         if self.page_clicked.take() {
+            self.close_popup(cx);
             self.page_focus.focus(window, cx);
             self.menu = None;
             self.page_menu = None;
@@ -924,6 +1021,7 @@ impl Render for Browser {
         let find_field = self.find.open.then(|| self.render_find_field(cx));
         let permission_prompt = self.render_permission_prompt(cx);
         let downloads_button = self.render_downloads_button(window, cx);
+        let extension_buttons = self.render_extension_buttons(cx);
         let width = f32::from(window.viewport_size().width);
         let narrow = settings::get(cx).collapse_when_narrow && width - SIDEBAR_WIDTH < READING_WIDTH;
         let collapsed = narrow || self.ui.sidebar_collapsed;
@@ -1037,6 +1135,7 @@ impl Render for Browser {
                         .child(format!("{:.0}%", level * 100.)),
                 )
             })
+            .children(extension_buttons)
             .children(downloads_button)
             .when(show_controls, |strip| strip.child(window_controls()));
 
@@ -1131,6 +1230,11 @@ impl Render for Browser {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
             .on_action(cx.listener(Self::open_settings))
+            .capture_key_down(cx.listener(|browser, event: &KeyDownEvent, window, cx| {
+                if browser.extension_shortcut(event, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .child(sidebar)
             .child(
                 div()
@@ -1143,6 +1247,10 @@ impl Render for Browser {
                     .child(page_area),
             );
 
+        root = root.children(self.render_overlays(window));
+        if let Some(popup) = self.render_popup(window, cx) {
+            root = root.child(popup);
+        }
         if let Some(menu) = self.render_page_menu(cx) {
             root = root.child(menu);
         }

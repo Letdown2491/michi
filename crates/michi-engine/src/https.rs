@@ -347,7 +347,7 @@ a.second {{ color: #e8e4da; border: 1px solid #3a3936; }}
     )
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 

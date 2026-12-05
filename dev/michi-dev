@@ -57,6 +57,10 @@ fi
 if [[ -S "$runtime/bus" ]]; then
     args+=(--volume "$runtime/bus:/tmp/xdg-runtime/bus" --env DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xdg-runtime/bus)
 fi
+# Sound, through PipeWire's PulseAudio socket.
+if [[ -S "$runtime/pulse/native" ]]; then
+    args+=(--volume "$runtime/pulse/native:/tmp/xdg-runtime/pulse/native" --env PULSE_SERVER=unix:/tmp/xdg-runtime/pulse/native)
+fi
 [[ -t 0 ]] && args+=(--tty)
 
 if [[ $# -eq 0 ]]; then
