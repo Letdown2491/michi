@@ -5,29 +5,31 @@
 //! long, hands that to a helper thread that blocks in `poll()`, and awaits the
 //! result. Nothing runs while nothing happens.
 //!
-//! The presenter's Wayland queue fills when GPUI reads the shared Wayland
-//! socket, which nothing announces. It only matters while a frame waits for
-//! the compositor's frame callback, so only then is it checked, every 4 ms.
+//! While a frame waits for the compositor's frame callback, the helper
+//! thread also waits on the Wayland socket GPUI shares with the presenters,
+//! taking part in libwayland's read protocol so it and GPUI can both read.
+//! So a page that animates wakes Michi once per frame, not on a timer.
 
 use std::cell::RefCell;
+use std::os::fd::AsRawFd;
 use std::os::raw::c_int;
-use std::pin::pin;
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::time::Duration;
 
-use futures::future::{Either, select};
 use glib_sys::{
     GPollFD, g_main_context_acquire, g_main_context_check, g_main_context_default, g_main_context_dispatch,
     g_main_context_prepare, g_main_context_query,
 };
 use gpui::AsyncApp;
+use wayland_client::Connection;
 
 use crate::presenter::Presenter;
 
 struct PollRequest {
     fds: Vec<(c_int, i16)>,
     timeout_ms: c_int,
+    /// The connections of presenters waiting for a frame callback.
+    wayland: Vec<Connection>,
 }
 
 /// Runs forever, calling `after_dispatch` after each GLib dispatch until it
@@ -51,7 +53,22 @@ pub async fn run(
             for request in request_rx {
                 let mut fds: Vec<libc::pollfd> =
                     request.fds.iter().map(|&(fd, events)| libc::pollfd { fd, events, revents: 0 }).collect();
-                let polled = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, request.timeout_ms) };
+                // A queue that already holds events can't prepare to read,
+                // and means there's work to do now.
+                let mut guards = Vec::new();
+                let mut queued = false;
+                for connection in &request.wayland {
+                    match connection.prepare_read() {
+                        Some(guard) => guards.push(guard),
+                        None => queued = true,
+                    }
+                }
+                if let Some(guard) = guards.first() {
+                    let fd = guard.connection_fd().as_raw_fd();
+                    fds.push(libc::pollfd { fd, events: libc::POLLIN, revents: 0 });
+                }
+                let timeout_ms = if queued { 0 } else { request.timeout_ms };
+                let polled = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout_ms) };
                 if polled < 0 {
                     let error = std::io::Error::last_os_error();
                     if error.kind() != std::io::ErrorKind::Interrupted {
@@ -60,6 +77,19 @@ pub async fn run(
                         std::thread::sleep(std::time::Duration::from_millis(50));
                     }
                 }
+                let readable = fds.get(request.fds.len()).is_some_and(|fd| fd.revents != 0);
+                if readable && let Some(last) = guards.pop() {
+                    // libwayland reads once every prepared reader has read or
+                    // cancelled, so cancel all but one (by dropping them) and
+                    // read with that. What's read lands in every queue,
+                    // GPUI's too.
+                    drop(guards);
+                    if let Err(error) = last.read() {
+                        log::debug!("reading Wayland events failed: {error}");
+                    }
+                }
+                // Any guards left cancel as they drop.
+                fds.truncate(request.fds.len());
                 if result_tx.send_blocking(fds.iter().map(|fd| fd.revents).collect()).is_err() {
                     break;
                 }
@@ -83,25 +113,14 @@ pub async fn run(
             fds.resize(needed as usize, GPollFD { fd: -1, events: 0, revents: 0 });
         }
 
-        let request = PollRequest { fds: fds.iter().map(|fd| (fd.fd, fd.events as i16)).collect(), timeout_ms };
+        let wayland =
+            presenters.iter().filter(|p| p.borrow().awaiting_compositor()).map(|p| p.borrow().connection()).collect();
+        let request =
+            PollRequest { fds: fds.iter().map(|fd| (fd.fd, fd.events as i16)).collect(), timeout_ms, wayland };
         if request_tx.send(request).is_err() {
             return;
         }
-
-        let revents = loop {
-            if !presenters.iter().any(|p| p.borrow().awaiting_compositor()) {
-                match result_rx.recv().await {
-                    Ok(revents) => break revents,
-                    Err(_) => return,
-                }
-            }
-            let tick = cx.background_executor().timer(Duration::from_millis(4));
-            match select(pin!(result_rx.recv()), pin!(tick)).await {
-                Either::Left((Ok(revents), _)) => break revents,
-                Either::Left((Err(_), _)) => return,
-                Either::Right(_) => presenters.iter().for_each(|p| p.borrow_mut().dispatch()),
-            }
-        };
+        let Ok(revents) = result_rx.recv().await else { return };
 
         for (fd, revents) in fds.iter_mut().zip(revents) {
             fd.revents = revents as u16;
@@ -111,7 +130,8 @@ pub async fn run(
             unsafe { g_main_context_dispatch(context) };
         }
         presenters.iter().for_each(|p| p.borrow_mut().dispatch());
-        if !after_dispatch(cx) {
+        // Waking only for a frame callback changes nothing the browser shows.
+        if ready != 0 && !after_dispatch(cx) {
             return;
         }
     }

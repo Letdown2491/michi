@@ -119,6 +119,9 @@ impl Presenter {
         self.state.surface = Some(surface);
         if let Some(frame) = self.state.waiting.take() {
             self.state.present(frame);
+            // Presented outside a GLib dispatch: have the pump wait for its
+            // frame callback.
+            michi_engine::wake();
         }
         Ok(())
     }
@@ -153,6 +156,11 @@ impl Presenter {
     /// only arrives through [`Presenter::dispatch`].
     pub fn awaiting_compositor(&self) -> bool {
         !self.state.awaiting.is_empty()
+    }
+
+    /// The Wayland connection, to wait on while a frame callback is due.
+    pub fn connection(&self) -> Connection {
+        self.state.conn.clone()
     }
 
     /// Call as the surface hides or shows. While it's hidden, WebKit is told
