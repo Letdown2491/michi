@@ -1,6 +1,7 @@
 //! HTTPS-only: plain HTTP addresses load over HTTPS instead. When a site has
 //! no working HTTPS, the page says so and offers to continue without it,
-//! which allows HTTP for that site until Michi closes.
+//! which allows HTTP for that site until Michi closes. Only that page can
+//! allow it: its link carries a one-time code, and must be clicked.
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -14,7 +15,8 @@ use wpe_webkit_sys as wk;
 
 use crate::profile::{Profile, connect};
 
-/// Links on the "no secure connection" page lead here to continue over HTTP.
+/// The "no secure connection" page's link leads here, with its code, to
+/// continue over HTTP.
 const ALLOW_SCHEME: &str = "michi-allow-http:";
 const PROFILE_KEY: &CStr = c"michi-https-only";
 const PAGE_KEY: &CStr = c"michi-https-page";
@@ -43,24 +45,13 @@ impl HttpsOnly {
 fn upgrade(uri: &str, allowed: &HashSet<String>) -> Option<String> {
     let rest = uri.strip_prefix("http://")?;
     let host = host(uri)?;
-    if is_local(host) || allowed.contains(host) {
+    if is_local(&host) || allowed.contains(&host) {
         return None;
     }
     Some(format!("https://{rest}"))
 }
 
-/// An address's host, without port or user.
-pub(crate) fn host(uri: &str) -> Option<&str> {
-    let rest = uri.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
-    let host = if authority.starts_with('[') {
-        authority.split_inclusive(']').next()?
-    } else {
-        authority.split(':').next()?
-    };
-    (!host.is_empty()).then_some(host)
-}
+use crate::url::host;
 
 /// Addresses on this machine or the local network, which rarely have HTTPS.
 fn is_local(host: &str) -> bool {
@@ -79,30 +70,40 @@ fn is_local(host: &str) -> bool {
 struct PageHttps {
     profile: Rc<HttpsOnly>,
     tried: RefCell<Option<String>>,
-    /// While the "no secure connection" page shows: the HTTPS address
-    /// WebKit shows it at, and the HTTP address it's really about.
-    warning: RefCell<Option<(String, String)>>,
+    /// While the "no secure connection" page shows: what it's about.
+    warning: RefCell<Option<Warning>>,
     /// The HTTP address of an upgraded load that hasn't been answered yet,
     /// and a count that tells its timer apart from earlier ones.
     pending: RefCell<Option<String>>,
     attempt: Cell<u64>,
 }
 
+struct Warning {
+    /// The HTTPS address WebKit shows the page at.
+    shown: String,
+    /// The HTTP address it's really about.
+    insecure: String,
+    /// The code its "continue" link carries.
+    code: String,
+}
+
 impl PageHttps {
     /// Notes that `insecure` is being loaded over HTTPS instead, and gives
     /// it [`PATIENCE_MS`] to answer.
     fn upgrading(&self, web_view: *mut wk::WebKitWebView, insecure: &str) {
-        *self.tried.borrow_mut() = host(insecure).map(str::to_string);
+        *self.tried.borrow_mut() = host(insecure);
         *self.pending.borrow_mut() = Some(insecure.to_string());
         self.attempt.set(self.attempt.get() + 1);
-        let timer = Box::new(Timer { web_view, attempt: self.attempt.get() });
+        // The timer holds the view weakly, so a tab closed meanwhile goes
+        // away at once rather than living on until the timer fires.
+        let timer = Box::into_raw(Box::new(Timer { view: unsafe { std::mem::zeroed() }, attempt: self.attempt.get() }));
         unsafe {
-            gobject_sys::g_object_ref(web_view.cast());
+            gobject_sys::g_weak_ref_init(&mut (*timer).view, web_view.cast());
             glib_sys::g_timeout_add_full(
                 glib_sys::G_PRIORITY_DEFAULT,
                 PATIENCE_MS,
                 Some(out_of_patience),
-                Box::into_raw(timer).cast(),
+                timer.cast(),
                 Some(free_timer),
             );
         }
@@ -110,25 +111,31 @@ impl PageHttps {
 }
 
 struct Timer {
-    web_view: *mut wk::WebKitWebView,
+    view: gobject_sys::GWeakRef,
     attempt: u64,
 }
 
 unsafe extern "C" fn out_of_patience(data: gpointer) -> gboolean {
-    let timer = unsafe { &*(data as *const Timer) };
-    if let Some(state) = page_state(timer.web_view)
-        && state.attempt.get() == timer.attempt
-        && let Some(insecure) = state.pending.borrow_mut().take()
-    {
-        unsafe { wk::webkit_web_view_stop_loading(timer.web_view) };
-        show_insecure_page(timer.web_view, &insecure);
+    let timer = data as *mut Timer;
+    let web_view = unsafe { gobject_sys::g_weak_ref_get(&mut (*timer).view) } as *mut wk::WebKitWebView;
+    if web_view.is_null() {
+        return GFALSE;
     }
+    let attempt = unsafe { (*timer).attempt };
+    let insecure = page_state(web_view)
+        .filter(|state| state.attempt.get() == attempt)
+        .and_then(|state| state.pending.borrow_mut().take());
+    if let Some(insecure) = insecure {
+        unsafe { wk::webkit_web_view_stop_loading(web_view) };
+        show_insecure_page(web_view, &insecure);
+    }
+    unsafe { gobject_sys::g_object_unref(web_view.cast()) };
     GFALSE
 }
 
 unsafe extern "C" fn free_timer(data: gpointer) {
-    let timer = unsafe { Box::from_raw(data as *mut Timer) };
-    unsafe { gobject_sys::g_object_unref(timer.web_view.cast()) };
+    let mut timer = unsafe { Box::from_raw(data as *mut Timer) };
+    unsafe { gobject_sys::g_weak_ref_clear(&mut timer.view) };
 }
 
 fn page_state<'a>(web_view: *mut wk::WebKitWebView) -> Option<&'a PageHttps> {
@@ -139,10 +146,9 @@ fn page_state<'a>(web_view: *mut wk::WebKitWebView) -> Option<&'a PageHttps> {
 /// shows, the HTTP address it's about, so the address bar says it isn't
 /// secure.
 pub(crate) fn shown_uri(web_view: *mut wk::WebKitWebView, uri: String) -> String {
-    match page_state(web_view).and_then(|state| state.warning.borrow().clone()) {
-        Some((shown, insecure)) if shown == uri => insecure,
-        _ => uri,
-    }
+    let insecure = page_state(web_view)
+        .and_then(|state| state.warning.borrow().as_ref().filter(|w| w.shown == uri).map(|w| w.insecure.clone()));
+    insecure.unwrap_or(uri)
 }
 
 impl Profile {
@@ -233,20 +239,34 @@ unsafe extern "C" fn navigation_policy(
     }
     let state = unsafe { &*(data as *const PageHttps) };
     let Some(uri) = (unsafe { request_uri(decision) }) else { return GFALSE };
-    if let Some(insecure) = uri.strip_prefix(ALLOW_SCHEME) {
+    let action = unsafe { wk::webkit_navigation_policy_decision_get_navigation_action(decision.cast()) };
+    if let Some(code) = uri.strip_prefix(ALLOW_SCHEME) {
         unsafe { wk::webkit_policy_decision_ignore(decision) };
-        if let Some(host) = host(insecure) {
-            state.profile.allowed.borrow_mut().insert(host.to_string());
+        // Only the warning page's own link, clicked: not a frame or script
+        // that made up the address.
+        let clicked = unsafe { wk::webkit_navigation_action_is_user_gesture(action) } != GFALSE;
+        let insecure = state
+            .warning
+            .borrow()
+            .as_ref()
+            .filter(|w| clicked && w.code == code && w.insecure.starts_with("http://"))
+            .map(|w| w.insecure.clone());
+        if let Some(insecure) = insecure {
+            if let Some(host) = host(&insecure) {
+                state.profile.allowed.borrow_mut().insert(host);
+            }
+            load(web_view, &insecure);
         }
-        load(web_view, insecure);
         return GTRUE;
     }
-    // Only clicks and form posts: other navigations may be in a frame, and
-    // reloading the whole page for one would be wrong. The main frame's
-    // other loads are caught as they start.
-    let action = unsafe { wk::webkit_navigation_policy_decision_get_navigation_action(decision.cast()) };
+    // Only clicks: other navigations may be in a frame, and reloading the
+    // whole page for one would be wrong. The main frame's other loads are
+    // caught as they start. Clicks that open a new tab are left to it.
     let kind = unsafe { wk::webkit_navigation_action_get_navigation_type(action) };
-    let clicked = kind == wk::WEBKIT_NAVIGATION_TYPE_LINK_CLICKED;
+    let (button, modifiers) = unsafe {
+        (wk::webkit_navigation_action_get_mouse_button(action), wk::webkit_navigation_action_get_modifiers(action))
+    };
+    let clicked = kind == wk::WEBKIT_NAVIGATION_TYPE_LINK_CLICKED && !crate::page::opens_new_tab(button, modifiers);
     if clicked && let Some(secure) = state.profile.upgrade(&uri) {
         unsafe { wk::webkit_policy_decision_ignore(decision) };
         state.upgrading(web_view, &uri);
@@ -261,8 +281,15 @@ unsafe extern "C" fn navigation_policy(
 unsafe extern "C" fn load_changed(web_view: *mut wk::WebKitWebView, event: wk::WebKitLoadEvent, data: gpointer) {
     let state = unsafe { &*(data as *const PageHttps) };
     if event == wk::WEBKIT_LOAD_COMMITTED {
-        // The site answered.
+        // The site answered. Later failures there aren't HTTPS's doing.
         state.pending.borrow_mut().take();
+        let uri = unsafe { wk::webkit_web_view_get_uri(web_view) };
+        let committed = (!uri.is_null()).then(|| unsafe { CStr::from_ptr(uri) }.to_string_lossy().into_owned());
+        let on_warning = state.warning.borrow().as_ref().is_some_and(|w| Some(&w.shown) == committed.as_ref());
+        if !on_warning {
+            state.warning.borrow_mut().take();
+            state.tried.borrow_mut().take();
+        }
         return;
     }
     if event != wk::WEBKIT_LOAD_STARTED && event != wk::WEBKIT_LOAD_REDIRECTED {
@@ -275,8 +302,7 @@ unsafe extern "C" fn load_changed(web_view: *mut wk::WebKitWebView, event: wk::W
     let uri = unsafe { CStr::from_ptr(uri) }.to_string_lossy().into_owned();
     let Some(secure) = state.profile.upgrade(&uri) else { return };
     unsafe { wk::webkit_web_view_stop_loading(web_view) };
-    let host = host(&uri).map(str::to_string);
-    if *state.tried.borrow() == host {
+    if *state.tried.borrow() == host(&uri) {
         // The HTTPS address sent us back to HTTP.
         state.pending.borrow_mut().take();
         show_insecure_page(web_view, &uri);
@@ -294,16 +320,12 @@ unsafe extern "C" fn load_failed(
     data: gpointer,
 ) -> gboolean {
     let state = unsafe { &*(data as *const PageHttps) };
-    let code = unsafe { error.as_ref() }.map_or(0, |e| e.code);
-    if failing_uri.is_null()
-        || code == wk::WEBKIT_NETWORK_ERROR_CANCELLED
-        || code == wk::WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE
-    {
+    if failing_uri.is_null() || !blames_https(unsafe { error.as_ref() }) {
         return GFALSE;
     }
     let failing = unsafe { CStr::from_ptr(failing_uri) }.to_string_lossy().into_owned();
     let Some(rest) = failing.strip_prefix("https://") else { return GFALSE };
-    if host(&failing).map(str::to_string) != *state.tried.borrow() {
+    if host(&failing) != *state.tried.borrow() {
         return GFALSE;
     }
     state.pending.borrow_mut().take();
@@ -311,22 +333,47 @@ unsafe extern "C" fn load_failed(
     GTRUE
 }
 
+/// Whether a failed upgraded load is likely the site's HTTPS rather than
+/// the network: a failed lookup, or no network at all, would have failed
+/// over HTTP too, so WebKit's own error page says it better.
+fn blames_https(error: Option<&GError>) -> bool {
+    let Some(error) = error else { return true };
+    let code = error.code;
+    if error.domain == unsafe { wk::webkit_network_error_quark() } && code == wk::WEBKIT_NETWORK_ERROR_CANCELLED
+        || error.domain == unsafe { wk::webkit_policy_error_quark() }
+            && code == wk::WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE
+    {
+        return false;
+    }
+    if error.domain == unsafe { gio_sys::g_resolver_error_quark() } {
+        return false;
+    }
+    !(error.domain == unsafe { gio_sys::g_io_error_quark() }
+        && matches!(code, gio_sys::G_IO_ERROR_NETWORK_UNREACHABLE | gio_sys::G_IO_ERROR_HOST_UNREACHABLE))
+}
+
 /// Explains that the site has no secure connection, with a way through.
 fn show_insecure_page(web_view: *mut wk::WebKitWebView, insecure: &str) {
-    let site = host(insecure).unwrap_or(insecure);
-    let html = insecure_page(site, insecure);
-    let html = CString::new(html).unwrap_or_default();
+    let site = host(insecure).unwrap_or_else(|| insecure.to_string());
+    let code = random_code();
+    let html = insecure_page(&site, &code);
+    let Ok(html) = CString::new(html) else { return };
     let shown = insecure.replacen("http://", "https://", 1);
+    let Ok(shown_at) = CString::new(shown.clone()) else { return };
     if let Some(state) = page_state(web_view) {
-        *state.warning.borrow_mut() = Some((shown.clone(), insecure.to_string()));
+        *state.warning.borrow_mut() = Some(Warning { shown, insecure: insecure.to_string(), code });
     }
-    let shown_at = CString::new(shown).unwrap_or_default();
     unsafe { wk::webkit_web_view_load_alternate_html(web_view, html.as_ptr(), shown_at.as_ptr(), ptr::null()) }
 }
 
-fn insecure_page(site: &str, insecure: &str) -> String {
+/// A code no page can guess, from GLib's random source.
+fn random_code() -> String {
+    (0..4).map(|_| format!("{:08x}", unsafe { glib_sys::g_random_int() })).collect()
+}
+
+fn insecure_page(site: &str, code: &str) -> String {
     let site = escape(site);
-    let continue_to = escape(&format!("{ALLOW_SCHEME}{insecure}"));
+    let continue_to = escape(&format!("{ALLOW_SCHEME}{code}"));
     format!(
         r#"<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="color-scheme" content="dark light"><title>{site} isn't secure</title>
@@ -373,15 +420,9 @@ mod tests {
     }
 
     #[test]
-    fn finds_hosts() {
-        assert_eq!(host("http://user:pw@example.org:80/x"), Some("example.org"));
-        assert_eq!(host("http://[::1]:3000/"), Some("[::1]"));
-        assert_eq!(host("about:blank"), None);
-    }
-
-    #[test]
     fn escapes_the_page() {
-        let page = insecure_page("a<b", "http://a<b/");
+        let page = insecure_page("a<b", "c0de");
         assert!(!page.contains("a<b"));
+        assert!(page.contains("michi-allow-http:c0de"));
     }
 }

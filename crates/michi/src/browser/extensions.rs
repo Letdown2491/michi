@@ -398,7 +398,7 @@ impl Browser {
             "documentLifecycle": "active",
             "envType": if caller.content { "content_child" } else { "addon_child" },
         });
-        if let Some(origin) = origin_of(&caller.url) {
+        if let Some(origin) = michi_engine::url::origin(&caller.url) {
             sender["origin"] = json!(origin);
         }
         if let Some(tab) = self.tab_for_page(caller.page) {
@@ -593,7 +593,7 @@ impl Browser {
                         host: caller.host.clone(),
                         owner: caller.id.clone(),
                         owner_page: caller.page,
-                        origin: origin_of(&caller.url).unwrap_or_default(),
+                        origin: michi_engine::url::origin(&caller.url).unwrap_or_default(),
                         page,
                         target,
                         rect: (0., 0., 0., 0.),
@@ -1156,8 +1156,8 @@ impl Browser {
             if extension.installed.all_sites {
                 return true;
             }
-            let host = origin.split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
-            !host.contains('*') && extension.installed.allowed_on(host)
+            let host = michi_engine::url::host(origin).unwrap_or_default();
+            !host.contains('*') && extension.installed.allowed_on(&host)
         });
         permissions_ok && origins_ok
     }
@@ -1497,11 +1497,10 @@ impl Browser {
     /// The site of the active tab, when it's a web page.
     fn active_site(&self) -> Option<String> {
         let uri = &self.tab(self.active)?.uri;
-        if !uri.starts_with("http://") && !uri.starts_with("https://") {
+        if !michi_engine::url::is_web(uri) {
             return None;
         }
-        let host = crate::tabs::host(uri)?;
-        Some(host.strip_prefix("www.").unwrap_or(host).to_string())
+        michi_engine::url::site_of(uri)
     }
 
     /// The extensions' buttons, for the toolbar.
@@ -1748,12 +1747,6 @@ fn resolve(url: &str, extension: &Extension) -> String {
     }
 }
 
-fn origin_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let host = rest.split(['/', '?', '#']).next()?;
-    Some(format!("{scheme}://{host}"))
-}
-
 /// A badge colour, as `#rrggbb` or `[r, g, b, a]`.
 fn color_of(value: &Value) -> Option<u32> {
     match value {
@@ -1853,10 +1846,5 @@ mod tests {
     #[test]
     fn decodes_base64() {
         assert_eq!(decode_base64("aGVsbG8="), Some(b"hello".to_vec()));
-    }
-
-    #[test]
-    fn finds_origins() {
-        assert_eq!(origin_of("https://a.example/x?y").as_deref(), Some("https://a.example"));
     }
 }

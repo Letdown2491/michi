@@ -6,6 +6,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui::{RenderImage, SharedString};
+use michi_engine::url::site_of;
 use michi_engine::{Frame, FrameSink, Page, Security};
 
 use crate::presenter::Presenter;
@@ -62,8 +63,8 @@ impl Tab {
         if !self.title.is_empty() {
             return self.title.clone();
         }
-        match host(&self.uri) {
-            Some(host) => host.to_string().into(),
+        match site_of(&self.uri) {
+            Some(site) => site.into(),
             None => "New tab".into(),
         }
     }
@@ -103,7 +104,7 @@ impl Tab {
     /// Picks up a new icon from the page. The old one stays while the tab is
     /// on the same site, so it doesn't flicker between pages.
     fn refresh_icon(&mut self, page: &Page) -> bool {
-        let site = host(&self.uri).unwrap_or_default();
+        let site = site_of(&self.uri).unwrap_or_default();
         let version = page.icons_version();
         if version != self.icons_version {
             self.icons_version = version;
@@ -123,15 +124,6 @@ impl Tab {
 
 fn same_page(a: &str, b: &str) -> bool {
     a.trim_end_matches('/') == b.trim_end_matches('/')
-}
-
-/// The host part of a URL, without a leading `www.`.
-pub fn host(uri: &str) -> Option<&str> {
-    let rest = uri.split_once("://")?.1;
-    let host = rest.split(['/', '?', '#']).next()?;
-    let host = host.rsplit('@').next()?;
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    (!host.is_empty()).then_some(host)
 }
 
 /// Sends a tab's frames to the screen while the tab is shown, and hands
@@ -240,13 +232,6 @@ mod tests {
         assert_eq!(address_for("  ", DDG), None);
         assert_eq!(address_for("tea", "https://kagi.com/search?q=%s").unwrap(), "https://kagi.com/search?q=tea");
         assert_eq!(address_for("michi:settings", DDG).unwrap(), "michi:settings");
-    }
-
-    #[test]
-    fn finds_hosts() {
-        assert_eq!(host("https://www.example.org/a?b"), Some("example.org"));
-        assert_eq!(host("https://user@host.net:8080/"), Some("host.net:8080"));
-        assert_eq!(host("about:blank"), None);
     }
 }
 

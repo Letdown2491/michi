@@ -18,7 +18,7 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 use crate::presenter::Presenter;
 use crate::settings::{self, PageColors, SettingsStore, Startup};
 use crate::sites::SiteStore;
-use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for, host};
+use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for};
 use crate::{blocklists, keys, niri, pump};
 
 mod downloads;
@@ -1056,7 +1056,8 @@ fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
 /// picked from its host.
 pub(super) fn site_tile(uri: &str, label: &str, size: f32) -> impl IntoElement {
     const COLORS: [u32; 8] = [0x5b6fa8, 0x4f8a6e, 0x8a5c9e, 0xb0803a, 0xa8503f, 0x3f7f8f, 0x5f6f3e, 0x3d5a80];
-    let key = host(uri).unwrap_or(label);
+    let site = michi_engine::url::site_of(uri);
+    let key = site.as_deref().unwrap_or(label);
     let hash = key.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
     let letter: String =
         key.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().collect()).unwrap_or_default();

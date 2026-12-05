@@ -7,7 +7,6 @@ use michi_engine::{Page, Permission, PermissionRequest};
 
 use super::{Browser, LINE, PageEvent, TEXT, TEXT_STRONG};
 use crate::sites::{self, Decision, permission_noun};
-use crate::tabs::host;
 
 /// A question waiting for an answer.
 pub(super) struct Prompt {
@@ -87,7 +86,9 @@ impl Browser {
     pub(super) fn drop_stale_prompts(&mut self) {
         let tabs = &self.tabs;
         self.prompts.retain(|prompt| {
-            tabs.iter().any(|tab| tab.id == prompt.tab && host(&tab.uri) == Some(prompt.request.site.as_str()))
+            tabs.iter().any(|tab| {
+                tab.id == prompt.tab && michi_engine::url::host(&tab.uri).as_ref() == Some(&prompt.request.site)
+            })
         });
     }
 

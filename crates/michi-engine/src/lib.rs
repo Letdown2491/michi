@@ -29,6 +29,7 @@ mod privacy;
 mod profile;
 pub mod rules;
 mod site_data;
+pub mod url;
 
 pub use appearance::webkit_version;
 pub use content::{PageScript, Reply, Served};
@@ -43,8 +44,6 @@ pub use platform::Engine;
 pub use privacy::{ClearData, CookiePolicy, forget_site_data};
 pub use profile::Profile;
 pub use site_data::SiteData;
-
-pub(crate) use https::host as host_of;
 
 /// Wakes GLib's main context.
 ///

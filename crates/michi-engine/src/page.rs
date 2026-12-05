@@ -654,7 +654,7 @@ const MIDDLE_BUTTON: u32 = 2;
 const LEFT_BUTTON: u32 = 1;
 
 /// Whether a click asks for a new tab rather than this one.
-fn opens_new_tab(button: u32, modifiers: u32) -> bool {
+pub(crate) fn opens_new_tab(button: u32, modifiers: u32) -> bool {
     button == MIDDLE_BUTTON || (button == LEFT_BUTTON && modifiers & ffi::WPE_MODIFIER_KEYBOARD_CONTROL != 0)
 }
 

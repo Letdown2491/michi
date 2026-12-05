@@ -3,7 +3,7 @@
 use gpui::{Context, Window};
 
 use super::{Browser, ZoomIn, ZoomOut, ZoomReset};
-use crate::tabs::host;
+use michi_engine::url::site_of;
 
 /// The zoom levels Ctrl+plus and Ctrl+minus step through.
 const LEVELS: [f64; 13] = [0.3, 0.5, 0.67, 0.8, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0];
@@ -23,17 +23,17 @@ impl Browser {
         let default = crate::settings::get(cx).default_zoom;
         for tab in &mut self.tabs {
             let Some(page) = &tab.page else { continue };
-            let site = host(&tab.uri).unwrap_or_default();
+            let site = site_of(&tab.uri).unwrap_or_default();
             if site != tab.zoom_site {
-                tab.zoom_site = site.to_string();
-                page.set_zoom(crate::sites::get(cx).zoom(site).unwrap_or(default));
+                page.set_zoom(crate::sites::get(cx).zoom(&site).unwrap_or(default));
+                tab.zoom_site = site;
             }
         }
     }
 
     /// The active site's own zoom, if it has one.
     pub(super) fn active_zoom(&self, cx: &gpui::App) -> Option<f64> {
-        crate::sites::get(cx).zoom(host(&self.tab(self.active)?.uri)?)
+        crate::sites::get(cx).zoom(&site_of(&self.tab(self.active)?.uri)?)
     }
 
     /// Gives every page its zoom again, after the default changed.
@@ -45,7 +45,7 @@ impl Browser {
     }
 
     fn set_active_zoom(&mut self, change: impl Fn(f64) -> f64, cx: &mut Context<Self>) {
-        let Some(site) = self.tab(self.active).and_then(|tab| host(&tab.uri)).map(str::to_string) else { return };
+        let Some(site) = self.tab(self.active).and_then(|tab| site_of(&tab.uri)) else { return };
         let default = crate::settings::get(cx).default_zoom;
         let level = change(crate::sites::get(cx).zoom(&site).unwrap_or(default));
         crate::sites::update(cx, |sites| sites.set_zoom(&site, level, default));

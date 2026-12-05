@@ -49,7 +49,7 @@ pub struct Installed {
 
 impl Installed {
     pub fn allowed_on(&self, host: &str) -> bool {
-        self.all_sites || self.sites.iter().any(|site| host == site || host.ends_with(&format!(".{site}")))
+        self.all_sites || self.sites.iter().any(|site| michi_engine::url::within(host, site))
     }
 }
 
@@ -440,22 +440,21 @@ pub fn bgra_image(mut image: image::RgbaImage) -> Arc<RenderImage> {
 /// Whether `url` matches an extension match pattern, such as
 /// `https://*.example.com/*` or `<all_urls>`.
 pub fn url_matches(pattern: &str, url: &str) -> bool {
+    let Some(parts) = michi_engine::url::parts(url) else { return false };
+    let web = parts.scheme == "http" || parts.scheme == "https";
     if pattern == "<all_urls>" {
-        return url.starts_with("http://") || url.starts_with("https://") || url.starts_with("file://");
+        return web;
     }
-    let (Some((p_scheme, p_rest)), Some((scheme, rest))) = (pattern.split_once("://"), url.split_once("://")) else {
-        return false;
-    };
-    let scheme_ok = if p_scheme == "*" { scheme == "http" || scheme == "https" } else { p_scheme == scheme };
-    let (p_host, p_path) = p_rest.split_once('/').unwrap_or((p_rest, ""));
-    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-    let host = host.split(':').next().unwrap_or(host);
+    let Some((p_scheme, p_rest)) = pattern.split_once("://") else { return false };
+    let scheme_ok = if p_scheme == "*" { web } else { p_scheme.eq_ignore_ascii_case(&parts.scheme) };
+    let (p_host, p_path) = p_rest.split_once('/').map_or((p_rest, "/"), |(h, _)| (h, &p_rest[h.len()..]));
+    let p_host = p_host.split(':').next().unwrap_or(p_host).to_ascii_lowercase();
     let host_ok = match p_host.strip_prefix("*.") {
         _ if p_host == "*" => true,
-        Some(domain) => host == domain || host.ends_with(&format!(".{domain}")),
-        None => p_host.split(':').next() == Some(host),
+        Some(domain) => michi_engine::url::within(&parts.host, domain),
+        None => p_host == parts.host,
     };
-    scheme_ok && host_ok && glob(p_path, path.split('#').next().unwrap_or(""))
+    scheme_ok && host_ok && glob(p_path, parts.path())
 }
 
 /// Matches `*` wildcards, as tab title queries use them.
@@ -622,6 +621,12 @@ mod tests {
         assert!(!url_matches("https://*/*", "http://example.com/"));
         assert!(url_matches("<all_urls>", "http://x/"));
         assert!(!url_matches("https://account.proton.me/*", "https://pass.proton.me/"));
+        assert!(!url_matches("*://*.example.com/*", "https://evil.com?.example.com"));
+        assert!(!url_matches("*://*.example.com/*", "https://evil.com#.example.com/"));
+        assert!(!url_matches("*://*.example.com/*", "https://badexample.com/"));
+        assert!(url_matches("https://example.com/a/*", "https://user@EXAMPLE.com:8443/a/b?c"));
+        assert!(!url_matches("<all_urls>", "file:///etc/passwd"));
+        assert!(url_matches("*://example.com/*", "https://example.com"));
     }
 
     #[test]

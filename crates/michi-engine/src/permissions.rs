@@ -142,7 +142,7 @@ unsafe extern "C" fn permission_requested(
         let Some(permissions) = classify(request) else { return GFALSE };
         let uri = wk::webkit_web_view_get_uri(web_view);
         let uri = if uri.is_null() { String::new() } else { CStr::from_ptr(uri).to_string_lossy().into_owned() };
-        let Some(site) = crate::host_of(&uri) else { return GFALSE };
+        let Some(site) = crate::url::host(&uri) else { return GFALSE };
         g_object_ref(request.cast());
         let handler = &*(handler as *const PermissionHandler);
         handler(PermissionRequest { raw: request, permissions, site: site.to_string() });
@@ -204,7 +204,7 @@ unsafe extern "C" fn show_notification(
         let title = text(wk::webkit_notification_get_title(notification));
         let mut body = text(wk::webkit_notification_get_body(notification));
         let uri = text(wk::webkit_web_view_get_uri(web_view));
-        if let Some(site) = crate::host_of(&uri) {
+        if let Some(site) = crate::url::host(&uri) {
             body = if body.is_empty() { site.to_string() } else { format!("{body}\n{site}") };
         }
         crate::desktop::notify(&title, &body);
