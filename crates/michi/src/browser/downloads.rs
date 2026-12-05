@@ -342,7 +342,7 @@ fn kind(path: &std::path::Path) -> Kind {
 }
 
 /// A size as people read it: "820 KB", "1.2 MB".
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     if bytes < 1000 {
         return format!("{bytes} bytes");

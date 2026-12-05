@@ -13,9 +13,10 @@ use super::{LINE, MUTED, PANEL, SELECTED, TEXT, TEXT_STRONG};
 use std::rc::Rc;
 use std::time::Duration;
 
-use michi_engine::{ClearData, Profile};
+use michi_engine::{ClearData, Permission, Profile, SiteData};
 
 use crate::settings::{self, Choice, Search, SettingsStore};
+use crate::sites::{self, Decision, Site, SiteStore, permission_title};
 
 /// The address of the settings tab.
 pub(super) const SETTINGS_URI: &str = "michi:settings";
@@ -37,14 +38,16 @@ pub(super) struct About {
 enum Section {
     General,
     Privacy,
+    Sites,
     Appearance,
     About,
 }
 
 impl Section {
-    const ALL: [(Section, &'static str, &'static str); 4] = [
+    const ALL: [(Section, &'static str, &'static str); 5] = [
         (Section::General, "General", "icons/sliders-horizontal.svg"),
         (Section::Privacy, "Privacy and security", "icons/shield.svg"),
+        (Section::Sites, "Sites", "icons/globe.svg"),
         (Section::Appearance, "Appearance", "icons/palette.svg"),
         (Section::About, "About", "icons/info.svg"),
     ];
@@ -64,6 +67,14 @@ pub(super) struct SettingsPage {
     profile: Rc<Profile>,
     /// The Clear browsing data form, while it's open.
     clearing: Option<Clearing>,
+    /// What sites have stored, once WebKit has said.
+    site_data: Option<Vec<SiteData>>,
+    site_filter: Entity<InputState>,
+    /// The site being looked at, by name.
+    site: Option<String>,
+    /// Whether "Forget this site" is waiting for a second click.
+    forgetting: bool,
+    loading_sites: bool,
 }
 
 /// The choices in the Clear browsing data form.
@@ -109,7 +120,50 @@ impl SettingsPage {
         })
         .detach();
         cx.observe_global::<SettingsStore>(|_, cx| cx.notify()).detach();
-        Self { section: Section::General, open: None, search_address, about, profile, clearing: None }
+        cx.observe_global::<SiteStore>(|_, cx| cx.notify()).detach();
+        let site_filter = cx.new(|cx| InputState::new(window, cx).placeholder("Search sites"));
+        cx.subscribe(&site_filter, |_, _, event: &InputEvent, cx| {
+            if let InputEvent::Change = event {
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            section: Section::General,
+            open: None,
+            search_address,
+            about,
+            profile,
+            clearing: None,
+            site_data: None,
+            site_filter,
+            site: None,
+            forgetting: false,
+            loading_sites: false,
+        }
+    }
+
+    /// Asks WebKit what sites have stored.
+    fn load_sites(&mut self, cx: &mut Context<Self>) {
+        if self.loading_sites {
+            return;
+        }
+        self.loading_sites = true;
+        let (tx, rx) = async_channel::bounded(1);
+        self.profile.site_data(move |data| {
+            tx.try_send(data).ok();
+        });
+        cx.spawn(async move |page, cx| {
+            if let Ok(data) = rx.recv().await {
+                page.update(cx, |page, cx| {
+                    page.site_data = Some(data);
+                    page.loading_sites = false;
+                    cx.notify();
+                })
+                .ok();
+            }
+        })
+        .detach();
     }
 
     fn render_nav(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -143,6 +197,8 @@ impl SettingsPage {
                     .on_click(cx.listener(move |page, _, _, cx| {
                         page.section = section;
                         page.open = None;
+                        page.site = None;
+                        page.forgetting = false;
                         cx.notify();
                     }))
             }))
@@ -549,11 +605,227 @@ impl SettingsPage {
                 if let Some(clearing) = &mut page.clearing {
                     clearing.state = if ok { ClearState::Done } else { ClearState::Failed };
                 }
+                page.site_data = None;
                 cx.notify();
             })
             .ok();
         })
         .detach();
+        cx.notify();
+    }
+
+    fn render_sites(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(data) = &self.site_data else {
+            return vec![div().pl(px(2.)).child(description("Loading…")).into_any_element()];
+        };
+        let all = sites::get(cx).sites(data);
+        if let Some(name) = &self.site
+            && let Some(site) = all.iter().find(|s| &s.name == name)
+        {
+            return self.render_site(site, cx);
+        }
+        let filter = self.site_filter.read(cx).value().trim().to_lowercase();
+        let shown: Vec<&Site> = all
+            .iter()
+            .filter(|s| filter.is_empty() || s.name.contains(&filter) || s.hosts.iter().any(|h| h.contains(&filter)))
+            .collect();
+        let summaries: Vec<String> = shown.iter().map(|site| summary(sites::get(cx), site)).collect();
+        let rows: Vec<AnyElement> = shown
+            .iter()
+            .zip(summaries)
+            .map(|(site, summary)| {
+                let name = site.name.clone();
+                div()
+                    .id(SharedString::from(format!("site-{name}")))
+                    .px(px(16.))
+                    .py(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .hover(|s| s.bg(rgb(0x1d1c1a)))
+                    .child(super::site_tile(&format!("https://{name}/"), &name, 24.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(title(&site.name))
+                            .child(description(&summary)),
+                    )
+                    .child(svg().path("icons/chevron-right.svg").size(px(16.)).text_color(rgb(MUTED)))
+                    .on_click(cx.listener(move |page, _, _, cx| {
+                        page.site = Some(name.clone());
+                        page.forgetting = false;
+                        page.open = None;
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let search = div()
+            .h(px(36.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .rounded(px(8.))
+            .bg(rgb(FIELD))
+            .border_1()
+            .border_color(rgb(FIELD_LINE))
+            .text_size(px(14.))
+            .child(svg().path("icons/search.svg").size(px(14.)).text_color(rgb(MUTED)))
+            .child(div().flex_1().child(Input::new(&self.site_filter).appearance(false)))
+            .into_any_element();
+        let empty = if all.is_empty() {
+            "Sites you visit will show up here once they store something, or once you zoom them or answer a permission question."
+        } else {
+            "No sites match."
+        };
+        let list = if rows.is_empty() {
+            div().pl(px(2.)).child(description(empty)).into_any_element()
+        } else {
+            group_without_heading(rows)
+        };
+        vec![
+            div().text_size(px(14.)).text_color(rgb(SOFT)).child("Zoom, permissions and stored data for each site.").into_any_element(),
+            search,
+            list,
+        ]
+    }
+
+    fn render_site(&self, site: &Site, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let decisions: Vec<_> = Permission::ALL.iter().map(|p| sites::get(cx).site_decision(site, *p)).collect();
+        let site_zoom = sites::get(cx).site_zoom(site);
+        let permissions = Permission::ALL
+            .iter()
+            .zip(decisions)
+            .map(|(&permission, decision)| {
+                let current = match decision {
+                    None => "ask",
+                    Some(Decision::Allow) => "allow",
+                    Some(Decision::Block) => "block",
+                };
+                let site = site.clone();
+                let id: &'static str = match permission {
+                    Permission::Camera => "site-camera",
+                    Permission::Microphone => "site-microphone",
+                    Permission::Location => "site-location",
+                    Permission::Notifications => "site-notifications",
+                };
+                row(
+                    permission_title(permission),
+                    None,
+                    self.select(
+                        id,
+                        vec![("ask".into(), "Ask".into()), ("allow".into(), "Allow".into()), ("block".into(), "Block".into())],
+                        current.into(),
+                        move |_, key, cx| {
+                            let decision = match key {
+                                "allow" => Some(Decision::Allow),
+                                "block" => Some(Decision::Block),
+                                _ => None,
+                            };
+                            sites::update(cx, |store| store.set_site_decision(&site, permission, decision));
+                        },
+                        cx,
+                    ),
+                )
+            })
+            .collect();
+        let default_zoom = settings::get(cx).default_zoom;
+        let zoom_value = site_zoom.map(|z| z.to_string()).unwrap_or_else(|| "default".into());
+        let mut zoom_options: Options = vec![("default".into(), format!("Default ({})", percent(default_zoom)).into())];
+        zoom_options.extend(ZOOMS.iter().map(|z| (SharedString::from(z.to_string()), SharedString::from(percent(*z)))));
+        let zoom_site = site.clone();
+        let zoom = row(
+            "Zoom",
+            None,
+            self.select(
+                "site-zoom",
+                zoom_options,
+                zoom_value.into(),
+                move |_, key, cx| {
+                    let level = key.parse().ok();
+                    sites::update(cx, |store| store.set_site_zoom(&zoom_site, level));
+                },
+                cx,
+            ),
+        );
+        let stored = match &site.data {
+            Some(data) => stored_summary(data),
+            None => "Nothing stored".into(),
+        };
+        let forget = if self.forgetting {
+            div()
+                .px(px(16.))
+                .py(px(14.))
+                .flex()
+                .flex_col()
+                .gap(px(12.))
+                .child(title(&format!("Forget {}?", site.name)))
+                .child(description(
+                    "This deletes its cookies and stored data, which signs you out of it, and resets its permissions and zoom.",
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(8.))
+                        .child(button("forget-cancel", "Cancel").on_click(cx.listener(|page, _, _, cx| {
+                            page.forgetting = false;
+                            cx.notify();
+                        })))
+                        .child(primary_button("forget-confirm", "Forget").on_click({
+                            let site = site.clone();
+                            cx.listener(move |page, _, _, cx| page.forget(&site, cx))
+                        })),
+                )
+                .into_any_element()
+        } else {
+            row(
+                "Stored data",
+                Some(&stored),
+                button("forget-open", "Forget this site…")
+                    .on_click(cx.listener(|page, _, _, cx| {
+                        page.forgetting = true;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
+        };
+        let mut groups = vec![group("Permissions", permissions), group("Zoom", vec![zoom]), group("Stored data", vec![forget])];
+        if !site.hosts.is_empty() {
+            groups.push(
+                div()
+                    .pl(px(2.))
+                    .child(description(&format!("Also covers {}.", site.hosts.join(", "))))
+                    .into_any_element(),
+            );
+        }
+        groups
+    }
+
+    fn forget(&mut self, site: &Site, cx: &mut Context<Self>) {
+        sites::update(cx, |store| store.forget(site));
+        self.forgetting = false;
+        self.site = None;
+        if site.data.is_some() {
+            let (tx, rx) = async_channel::bounded(1);
+            self.profile.forget_site(&site.name, move |ok| {
+                tx.try_send(ok).ok();
+            });
+            cx.spawn(async move |page, cx| {
+                rx.recv().await.ok();
+                page.update(cx, |page, cx| {
+                    page.site_data = None;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -628,11 +900,18 @@ impl SettingsPage {
 
 impl Render for SettingsPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.section == Section::Sites && self.site_data.is_none() {
+            self.load_sites(cx);
+        }
         let (heading, groups) = match self.section {
-            Section::General => ("General", self.render_general(cx)),
-            Section::Privacy => ("Privacy and security", self.render_privacy(cx)),
-            Section::Appearance => ("Appearance", self.render_appearance(cx)),
-            Section::About => ("About", self.render_about()),
+            Section::General => ("General".to_string(), self.render_general(cx)),
+            Section::Privacy => ("Privacy and security".into(), self.render_privacy(cx)),
+            Section::Sites => match &self.site {
+                Some(name) => (name.clone(), self.render_sites(cx)),
+                None => ("Sites".into(), self.render_sites(cx)),
+            },
+            Section::Appearance => ("Appearance".into(), self.render_appearance(cx)),
+            Section::About => ("About".into(), self.render_about()),
         };
         div()
             .size_full()
@@ -652,7 +931,40 @@ impl Render for SettingsPage {
                         .flex()
                         .flex_col()
                         .gap(px(28.))
-                        .child(div().text_size(px(22.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(rgb(TEXT_STRONG)).child(heading))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .when(self.section == Section::Sites && self.site.is_some(), |head| {
+                                    head.child(
+                                        div()
+                                            .id("sites-back")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(4.))
+                                            .ml(px(-4.))
+                                            .text_size(px(13.))
+                                            .text_color(rgb(SOFT))
+                                            .hover(|s| s.text_color(rgb(TEXT_STRONG)))
+                                            .child(svg().path("icons/chevron-left.svg").size(px(14.)).text_color(rgb(MUTED)))
+                                            .child("All sites")
+                                            .on_click(cx.listener(|page, _, _, cx| {
+                                                page.site = None;
+                                                page.forgetting = false;
+                                                page.open = None;
+                                                cx.notify();
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_size(px(22.))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(TEXT_STRONG))
+                                        .child(heading),
+                                ),
+                        )
                         .children(groups),
                 ),
             )
@@ -688,6 +1000,72 @@ fn group(heading: &'static str, rows: Vec<AnyElement>) -> AnyElement {
                 })),
         )
         .into_any_element()
+}
+
+/// A card of rows with no heading above it.
+fn group_without_heading(rows: Vec<AnyElement>) -> AnyElement {
+    let count = rows.len();
+    div()
+        .flex()
+        .flex_col()
+        .rounded(px(10.))
+        .overflow_hidden()
+        .bg(rgb(PANEL))
+        .border_1()
+        .border_color(rgb(LINE))
+        .children(rows.into_iter().enumerate().map(move |(i, r)| div().when(i + 1 < count, |d| d.border_b_1().border_color(rgb(LINE))).child(r)))
+        .into_any_element()
+}
+
+/// One line about a site for the list: what it stores and what it's allowed.
+fn summary(store: &SiteStore, site: &Site) -> String {
+    let mut parts = Vec::new();
+    if let Some(data) = &site.data {
+        parts.push(stored_kinds(data));
+    }
+    for permission in Permission::ALL {
+        match store.site_decision(site, permission) {
+            Some(Decision::Allow) => parts.push(format!("{} allowed", permission_title(permission))),
+            Some(Decision::Block) => parts.push(format!("{} blocked", permission_title(permission))),
+            None => {}
+        }
+    }
+    if let Some(zoom) = store.site_zoom(site) {
+        parts.push(format!("Zoom {}", percent(zoom)));
+    }
+    parts.join(" · ")
+}
+
+/// What a site stores, in a sentence.
+fn stored_summary(data: &SiteData) -> String {
+    let mut text = stored_kinds(data);
+    if data.bytes > 0 {
+        text.push_str(&format!(" ({} cached)", super::downloads::size(data.bytes)));
+    }
+    text
+}
+
+/// The kinds of data a site stores: "Cookies and cached files".
+fn stored_kinds(data: &SiteData) -> String {
+    let mut kinds = Vec::new();
+    if data.cookies {
+        kinds.push("cookies");
+    }
+    if data.storage {
+        kinds.push("site storage");
+    }
+    if data.cache {
+        kinds.push("cached files");
+    }
+    let mut text = match kinds.as_slice() {
+        [] => "Some data".to_string(),
+        [one] => one.to_string(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    };
+    if let Some(first) = text.get(..1) {
+        text = first.to_uppercase() + &text[1..];
+    }
+    text
 }
 
 /// A setting: its title and description on the left, its control on the right.

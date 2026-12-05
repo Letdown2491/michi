@@ -12,6 +12,7 @@
 
 mod appearance;
 mod clipboard;
+mod desktop;
 mod context_menu;
 mod downloads;
 mod frame;
@@ -22,7 +23,9 @@ mod https;
 mod privacy;
 mod filters;
 mod page;
+mod permissions;
 mod profile;
+mod site_data;
 pub mod rules;
 
 pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
@@ -34,7 +37,11 @@ pub use downloads::DownloadEvent;
 pub use favicon::Icon;
 pub use filters::{ContentFilter, FilterStore};
 pub use privacy::{ClearData, CookiePolicy, forget_site_data};
+pub use permissions::{Permission, PermissionRequest};
 pub use profile::Profile;
+pub use site_data::SiteData;
+
+pub(crate) use https::host as host_of;
 
 
 /// Wakes GLib's main context.

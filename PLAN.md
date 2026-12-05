@@ -79,7 +79,8 @@ Progress:
 - **Done:** a downloads button beside the address, with a ring that fills as downloads progress and stays full until you look. Its list shows thumbnails or file-type icons, sizes and progress; a click opens a file, and a folder button shows it, both through the desktop portal.
 - **Done:** a settings page in its own tab (the gear at the bottom of the tab list, Ctrl+comma or `michi:settings`), drawn with Michi's own controls and saved in `settings.json`. General covers startup, the search engine, the downloads folder and default zoom; Appearance covers page colours, font sizes and the narrow-window tab list; About shows versions and licences.
 - **Done:** Privacy and security settings: ad blocking with optional lists (malware, cookie notices, annoyances), the cookie policy, tracking prevention, Global Privacy Control (the JavaScript signal only; the `Sec-GPC` header needs the web process extension), HTTPS-only with a warning page and a 5 second limit for sites that don't answer over HTTPS, deleting site data when Michi closes, and Clear browsing data.
-- **Next:** a Sites section with per-site zoom, permissions and stored data. Restoring each tab's back and forward history is on hold.
+- **Done:** a Sites section listing every site with stored data, zoom or permission answers, each with its own page for permissions, zoom and Forget this site. Sites asking for the camera, microphone, location or notifications get a prompt under the address bar, and the answer is remembered in `permissions.json`. Allowed notifications show on the desktop. Screen sharing waits for the desktop portal.
+- **Next:** to be decided. Restoring each tab's back and forward history is on hold.
 
 ## After that
 

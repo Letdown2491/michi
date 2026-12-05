@@ -19,11 +19,13 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 use crate::presenter::Presenter;
 use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for, host};
 use crate::settings::{self, PageColors, SettingsStore, Startup};
+use crate::sites::SiteStore;
 use crate::{blocklists, keys, niri, pump};
 
 mod downloads;
 mod find_bar;
 mod page_menu;
+mod permission_prompt;
 mod settings_page;
 mod zoom;
 
@@ -31,7 +33,6 @@ use downloads::Downloads;
 use find_bar::FindState;
 use page_menu::PageMenu;
 use settings_page::{About, SETTINGS_URI, SettingsPage};
-use zoom::ZoomStore;
 
 actions!(
     michi,
@@ -100,6 +101,7 @@ enum PageEvent {
     Download(michi_engine::DownloadEvent),
     /// A page copied this text.
     Copied(String),
+    Permission { tab: u64, request: michi_engine::PermissionRequest },
 }
 
 /// A tab being dragged to a new place in the list.
@@ -155,11 +157,13 @@ pub struct Browser {
     right_click_at: Rc<Cell<Point<Pixels>>>,
     find_input: Entity<InputState>,
     find: FindState,
-    zoom: ZoomStore,
     settings_page: Entity<SettingsPage>,
     /// The ad blocking lists in use, and a count of changes to them.
     blocklists: Option<Vec<&'static str>>,
     blocklists_generation: Rc<Cell<u64>>,
+    prompts: Vec<permission_prompt::Prompt>,
+    /// The permission answers, for pages checking them.
+    answers: Rc<RefCell<crate::sites::Answers>>,
     /// niri's answer to whether the window floats; `None` outside niri.
     niri_floating: Option<bool>,
 }
@@ -181,6 +185,7 @@ impl Browser {
         })
         .detach();
         let (profile, profile_dir) = open_profile()?;
+        cx.set_global(SiteStore::load(&profile_dir));
         let profile = Rc::new(profile);
         let settings_profile = profile.clone();
 
@@ -269,7 +274,6 @@ impl Browser {
             right_click_at,
             find_input: Self::find_input(window, cx),
             find: FindState::default(),
-            zoom: ZoomStore::load(&profile_dir),
             settings_page: cx.new(|cx| SettingsPage::new(About {
                 webkit: michi_engine::webkit_version(),
                 blocklists: std::fs::read_to_string(glib::user_cache_dir().join("michi/blocklists/release"))
@@ -279,6 +283,8 @@ impl Browser {
             niri_floating: niri::present().then_some(false),
             blocklists: None,
             blocklists_generation: Rc::default(),
+            prompts: Vec::new(),
+            answers: Rc::default(),
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -324,6 +330,8 @@ impl Browser {
         cx.observe_global_in::<SettingsStore>(window, |browser, window, cx| browser.apply_settings(window, cx))
             .detach();
         cx.observe_window_appearance(window, |browser, window, cx| browser.apply_settings(window, cx)).detach();
+        browser.apply_sites(cx);
+        cx.observe_global::<SiteStore>(|browser, cx| browser.apply_sites(cx)).detach();
 
         if let Some(floating) = niri::watch_floating() {
             cx.spawn(async move |this, cx| {
@@ -412,6 +420,7 @@ impl Browser {
             }
         });
         self.connect_find(id, page);
+        self.connect_permissions(id, page);
         let events = self.events.clone();
         page.on_context_menu(move |target| events.borrow_mut().push(PageEvent::Menu { tab: id, target }));
         let events = self.events.clone();
@@ -641,6 +650,7 @@ impl Browser {
                     cx.notify();
                 }
                 PageEvent::Copied(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
+                PageEvent::Permission { tab, request } => self.permission_requested(tab, request, cx),
                 PageEvent::FindResult { tab, count } => {
                     if tab == self.active && self.find.open {
                         self.find.matches = Some(count);
@@ -653,6 +663,7 @@ impl Browser {
         for tab in &mut self.tabs {
             changed |= tab.refresh();
         }
+        self.drop_stale_prompts();
         self.apply_zoom(cx);
         if self.page_clicked.take() {
             self.page_focus.focus(window, cx);
@@ -873,7 +884,7 @@ fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
 
 /// A square standing in for a site's icon: its first letter on a colour
 /// picked from its host.
-fn site_tile(uri: &str, label: &str, size: f32) -> impl IntoElement {
+pub(super) fn site_tile(uri: &str, label: &str, size: f32) -> impl IntoElement {
     const COLORS: [u32; 8] = [0x5b6fa8, 0x4f8a6e, 0x8a5c9e, 0xb0803a, 0xa8503f, 0x3f7f8f, 0x5f6f3e, 0x3d5a80];
     let key = host(uri).unwrap_or(label);
     let hash = key.bytes().fold(5381u32, |h, b| h.wrapping_mul(33) ^ b as u32);
@@ -911,6 +922,7 @@ impl Render for Browser {
         // session file current. It's only written when something changed.
         self.session_store.save(&self.tabs, self.active);
         let find_field = self.find.open.then(|| self.render_find_field(cx));
+        let permission_prompt = self.render_permission_prompt(cx);
         let downloads_button = self.render_downloads_button(window, cx);
         let width = f32::from(window.viewport_size().width);
         let narrow = settings::get(cx).collapse_when_narrow && width - SIDEBAR_WIDTH < READING_WIDTH;
@@ -1000,13 +1012,15 @@ impl Render for Browser {
                     .items_center()
                     .rounded(px(6.))
                     .bg(rgb(0x201f1d))
+                    .relative()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(permission_prompt)
                     .when_some(find_field, |field, find| field.child(find))
                     .when(!self.find.open, |field| {
                         field.child(security_badge(security)).child(Input::new(&self.address).appearance(false))
                     }),
             )
-            .when_some(self.active_zoom(), |strip, level| {
+            .when_some(self.active_zoom(cx), |strip, level| {
                 strip.child(
                     div()
                         .id("zoom")

@@ -69,7 +69,9 @@ impl Page {
             ffi::wpe_view_map(view);
             ffi::wpe_view_focus_in(view);
 
-            Ok(Self { web_view, view, toplevel })
+            let page = Self { web_view, view, toplevel };
+            page.enable_permissions();
+            Ok(page)
         }
     }
 

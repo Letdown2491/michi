@@ -50,7 +50,7 @@ fn upgrade(uri: &str, allowed: &HashSet<String>) -> Option<String> {
 }
 
 /// An address's host, without port or user.
-fn host(uri: &str) -> Option<&str> {
+pub(crate) fn host(uri: &str) -> Option<&str> {
     let rest = uri.split_once("://")?.1;
     let authority = rest.split(['/', '?', '#']).next()?;
     let authority = authority.rsplit_once('@').map_or(authority, |(_, a)| a);
