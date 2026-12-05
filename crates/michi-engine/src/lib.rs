@@ -13,10 +13,12 @@
 mod frame;
 mod platform;
 mod page;
+mod profile;
 
 pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
 pub use page::{Button, Modifiers, Page, ScrollDelta};
 pub use platform::Engine;
+pub use profile::Profile;
 
 
 /// Wakes GLib's main context.

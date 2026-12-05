@@ -16,7 +16,7 @@ use gpui::{
     WindowCompositionSurface, WindowOptions, anchored, canvas, deferred, div, point, prelude::*,
     px, rgb, size,
 };
-use michi_engine::{Button, Engine, Modifiers, Page};
+use michi_engine::{Button, Engine, Modifiers, Page, Profile};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 use presenter::{Presenter, PresenterSink};
@@ -25,6 +25,7 @@ const STRIP_HEIGHT: f32 = 44.;
 
 struct Browser {
     _engine: Engine,
+    _profile: Profile,
     page: Rc<Page>,
     surface: Rc<WindowCompositionSurface>,
     /// Where the page sits in the window, in logical pixels.
@@ -38,6 +39,7 @@ struct Browser {
 impl Browser {
     fn new(uri: &str, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
         let engine = Engine::new()?;
+        let profile = open_profile()?;
 
         let display = match window
             .display_handle()
@@ -61,7 +63,7 @@ impl Browser {
         };
         unsafe { presenter.borrow_mut().set_surface(handle.surface.as_ptr())? };
 
-        let page = Rc::new(Page::new(&engine, 1280, 800, Box::new(PresenterSink(presenter.clone())))?);
+        let page = Rc::new(Page::new(&engine, &profile, 1280, 800, Box::new(PresenterSink(presenter.clone())))?);
         page.set_scale(window.scale_factor() as f64);
         page.load_uri(uri);
 
@@ -99,6 +101,7 @@ impl Browser {
 
         Ok(Self {
             _engine: engine,
+            _profile: profile,
             page,
             surface,
             page_bounds,
@@ -108,6 +111,18 @@ impl Browser {
             title: SharedString::default(),
         })
     }
+}
+
+/// The default profile, in the usual XDG places:
+/// `~/.local/share/michi/default`, `~/.cache/michi/default`, and the user's
+/// downloads folder.
+fn open_profile() -> Result<Profile> {
+    let data = glib::user_data_dir().join("michi").join("default");
+    let cache = glib::user_cache_dir().join("michi").join("default");
+    let downloads = glib::user_special_dir(glib::UserDirectory::Downloads)
+        .unwrap_or_else(|| glib::home_dir().join("Downloads"));
+    log::info!("profile at {}, downloads to {}", data.display(), downloads.display());
+    Profile::persistent(&data, &cache, &downloads)
 }
 
 fn modifiers(m: &gpui::Modifiers) -> Modifiers {

@@ -9,6 +9,7 @@ use wpe_platform_sys as ffi;
 use wpe_webkit_sys as wk;
 
 use crate::platform::{view_state, Engine};
+use crate::profile::{connect, decide_policy, Profile};
 use crate::FrameSink;
 
 pub struct Page {
@@ -18,16 +19,25 @@ pub struct Page {
 }
 
 impl Page {
-    /// Creates a page of `width` × `height` logical pixels whose frames go to
-    /// `sink`.
-    pub fn new(engine: &Engine, width: i32, height: i32, sink: Box<dyn FrameSink>) -> Result<Self> {
+    /// Creates a page of `width` × `height` logical pixels in `profile`, whose
+    /// frames go to `sink`.
+    pub fn new(
+        engine: &Engine,
+        profile: &Profile,
+        width: i32,
+        height: i32,
+        sink: Box<dyn FrameSink>,
+    ) -> Result<Self> {
         unsafe {
             let web_view = g_object_new(
                 wk::webkit_web_view_get_type(),
                 c"display".as_ptr(),
                 engine.display,
+                c"network-session".as_ptr(),
+                profile.session,
                 ptr::null::<c_char>(),
             ) as *mut wk::WebKitWebView;
+            connect(web_view.cast(), c"decide-policy", decide_policy as *const (), ptr::null_mut(), None);
             let view = wk::webkit_web_view_get_wpe_view(web_view) as *mut ffi::WPEView;
             anyhow::ensure!(!view.is_null(), "WebKit created no WPE view");
             view_state(view).sink = Some(sink);

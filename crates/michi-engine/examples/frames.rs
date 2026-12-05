@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use michi_engine::{Engine, Frame, FrameSink, Page};
+use michi_engine::{Engine, Frame, FrameSink, Page, Profile};
 
 struct LogSink {
     previous: Option<Frame>,
@@ -58,7 +58,8 @@ fn main() -> anyhow::Result<()> {
     let engine = Engine::new()?;
     let count = Rc::new(Cell::new(0));
     let sink = LogSink { previous: None, count: count.clone(), started: Instant::now() };
-    let page = Page::new(&engine, 1280, 800, Box::new(sink))?;
+    let profile = Profile::ephemeral(&std::env::temp_dir().join("michi-frames-downloads"))?;
+    let page = Page::new(&engine, &profile, 1280, 800, Box::new(sink))?;
     page.load_uri(&uri);
     log::info!("loading {uri}");
 

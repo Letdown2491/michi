@@ -20,6 +20,10 @@ if ! podman image exists "$image"; then
     podman build -t "$image" -f "$repo/dev/Containerfile" "$repo/dev"
 fi
 
+# Michi's profile and the downloads folder live on the host, so they survive
+# between runs.
+mkdir -p "$HOME/.local/share/michi" "$HOME/.cache/michi" "$HOME/Downloads"
+
 wayland="${WAYLAND_DISPLAY:-wayland-0}"
 runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
@@ -31,6 +35,9 @@ args=(
     --volume "$repo:/src"
     --volume "$HOME/.cargo:/root/.cargo"
     --volume "$HOME/.rustup:/root/.rustup"
+    --volume "$HOME/.local/share/michi:/root/.local/share/michi"
+    --volume "$HOME/.cache/michi:/root/.cache/michi"
+    --volume "$HOME/Downloads:/root/Downloads"
     --volume "$runtime/$wayland:/tmp/xdg-runtime/$wayland"
     --env WAYLAND_DISPLAY="$wayland"
     --env RUST_LOG="${RUST_LOG:-info}"

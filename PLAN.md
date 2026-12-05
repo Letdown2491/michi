@@ -69,6 +69,11 @@ Something you can browse with for an afternoon without reaching for Zen:
 
 Not in the MVP: extensions, history and bookmarks, settings, session restore, IME and packaging.
 
+Progress:
+
+- **Done:** the persistent profile (cookies in SQLite, site data and cache under `~/.local/share/michi/default` and `~/.cache/michi/default`, with tracking prevention on and third-party cookies refused) and downloads (saved to the XDG downloads folder, never overwriting an existing file; responses WebKit can't display are downloaded instead of ignored).
+- **Next:** ad blocking, then the UX research, then the address bar, tabs and window controls to the agreed design.
+
 ## After that
 
 1. **History, bookmarks, sessions and settings.**
