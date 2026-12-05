@@ -77,7 +77,8 @@ Progress:
 - **Done:** the address bar, tabs and window controls, to the design agreed after the UX research. Tabs sit on the left: pinned ones in an icon grid, open ones newest first, with the sites' own icons. The list can be collapsed by hand (Ctrl+Alt+Z) and collapses by itself when the page would get narrower than 600 pixels. Tabs can be dragged to reorder, pin or unpin them. The address bar shows a padlock, or "Not secure" for plain HTTP and certificate errors.
 - **Done:** links open in new tabs with a middle-click or Ctrl+click; find in page lives in the address field; zoom is remembered per site; right-click menus cover links, images, video, text fields and selected text; the clipboard is bridged between pages and the system; open tabs come back after a restart, loading each page when its tab is first shown.
 - **Done:** a downloads button beside the address, with a ring that fills as downloads progress and stays full until you look. Its list shows thumbnails or file-type icons, sizes and progress; a click opens a file, and a folder button shows it, both through the desktop portal.
-- **Next:** restoring each tab's back and forward history too (WebKit's session state).
+- **Done:** a settings page in its own tab (the gear at the bottom of the tab list, Ctrl+comma or `michi:settings`), drawn with Michi's own controls and saved in `settings.json`. General covers startup, the search engine, the downloads folder and default zoom; Appearance covers page colours, font sizes and the narrow-window tab list; About shows versions and licences.
+- **Next:** Privacy and security settings, then a Sites section with permissions and stored data. Restoring each tab's back and forward history is on hold.
 
 ## After that
 

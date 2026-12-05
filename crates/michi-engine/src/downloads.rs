@@ -24,7 +24,7 @@ pub enum DownloadEvent {
 }
 
 pub(crate) struct Downloads {
-    dir: PathBuf,
+    dir: RefCell<PathBuf>,
     next_id: Cell<u64>,
     listener: RefCell<Option<Rc<dyn Fn(DownloadEvent)>>>,
     /// Downloads in progress, each holding a reference.
@@ -43,7 +43,7 @@ struct Tracked {
 impl Downloads {
     pub(crate) fn new(session: *mut wk::WebKitNetworkSession, dir: PathBuf) -> Rc<Self> {
         let downloads =
-            Rc::new(Self { dir, next_id: Cell::new(1), listener: RefCell::default(), running: RefCell::default() });
+            Rc::new(Self { dir: RefCell::new(dir), next_id: Cell::new(1), listener: RefCell::default(), running: RefCell::default() });
         unsafe {
             connect(
                 session.cast(),
@@ -68,6 +68,14 @@ impl Profile {
     /// Calls `listener` with news of every download in this profile.
     pub fn on_download(&self, listener: impl Fn(DownloadEvent) + 'static) {
         *self.downloads.listener.borrow_mut() = Some(Rc::new(listener));
+    }
+
+    /// Where new downloads are saved.
+    pub fn set_downloads_dir(&self, dir: PathBuf) {
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            log::warn!("couldn't create {}: {error}", dir.display());
+        }
+        *self.downloads.dir.borrow_mut() = dir;
     }
 
     /// Stops a download. It then fails as cancelled.
@@ -120,7 +128,7 @@ unsafe extern "C" fn decide_destination(
     let tracked = unsafe { &*(data as *const Tracked) };
     let suggested =
         if suggested.is_null() { String::new() } else { unsafe { CStr::from_ptr(suggested) }.to_string_lossy().into_owned() };
-    let path = free_destination(&tracked.downloads.dir, &suggested);
+    let path = free_destination(&tracked.downloads.dir.borrow(), &suggested);
     log::info!("downloading to {}", path.display());
     if let Ok(c_path) = path_cstring(&path) {
         unsafe { wk::webkit_download_set_destination(download, c_path.as_ptr()) };

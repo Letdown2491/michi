@@ -52,6 +52,11 @@ impl Tab {
         }
     }
 
+    /// Whether this is the settings tab rather than a web page.
+    pub fn is_settings(&self) -> bool {
+        self.uri == "michi:settings"
+    }
+
     /// The title to show: the page's, or failing that its host.
     pub fn label(&self) -> SharedString {
         if !self.title.is_empty() {
@@ -180,15 +185,16 @@ impl PinnedStore {
 }
 
 /// What to load for text typed into the address bar: an address as is, a
-/// bare domain over HTTPS, anything else as a search.
-pub fn address_for(input: &str) -> Option<String> {
+/// bare domain over HTTPS, anything else as a search through `search`, an
+/// address with `%s` where the words go.
+pub fn address_for(input: &str, search: &str) -> Option<String> {
     let input = input.trim();
     if input.is_empty() {
         return None;
     }
     let looks_like_scheme = input
         .split_once(':')
-        .is_some_and(|(scheme, _)| matches!(scheme, "http" | "https" | "file" | "about" | "data"));
+        .is_some_and(|(scheme, _)| matches!(scheme, "http" | "https" | "file" | "about" | "data" | "michi"));
     if looks_like_scheme {
         return Some(input.to_string());
     }
@@ -200,7 +206,7 @@ pub fn address_for(input: &str) -> Option<String> {
     if is_host {
         return Some(format!("https://{input}"));
     }
-    Some(format!("https://duckduckgo.com/?q={}", percent_encode(input)))
+    Some(search.replacen("%s", &percent_encode(input), 1))
 }
 
 /// Encodes everything but unreserved characters, for a query string.
@@ -220,15 +226,19 @@ fn percent_encode(text: &str) -> String {
 mod tests {
     use super::*;
 
+    const DDG: &str = "https://duckduckgo.com/?q=%s";
+
     #[test]
     fn reads_addresses_and_searches() {
-        assert_eq!(address_for("https://a.org/x").unwrap(), "https://a.org/x");
-        assert_eq!(address_for("wikipedia.org").unwrap(), "https://wikipedia.org");
-        assert_eq!(address_for("localhost:8080/x").unwrap(), "https://localhost:8080/x");
-        assert_eq!(address_for("about:blank").unwrap(), "about:blank");
-        assert_eq!(address_for("rust borrow checker").unwrap(), "https://duckduckgo.com/?q=rust%20borrow%20checker");
-        assert_eq!(address_for("a.b c").unwrap(), "https://duckduckgo.com/?q=a.b%20c");
-        assert_eq!(address_for("  "), None);
+        assert_eq!(address_for("https://a.org/x", DDG).unwrap(), "https://a.org/x");
+        assert_eq!(address_for("wikipedia.org", DDG).unwrap(), "https://wikipedia.org");
+        assert_eq!(address_for("localhost:8080/x", DDG).unwrap(), "https://localhost:8080/x");
+        assert_eq!(address_for("about:blank", DDG).unwrap(), "about:blank");
+        assert_eq!(address_for("rust borrow checker", DDG).unwrap(), "https://duckduckgo.com/?q=rust%20borrow%20checker");
+        assert_eq!(address_for("a.b c", DDG).unwrap(), "https://duckduckgo.com/?q=a.b%20c");
+        assert_eq!(address_for("  ", DDG), None);
+        assert_eq!(address_for("tea", "https://kagi.com/search?q=%s").unwrap(), "https://kagi.com/search?q=tea");
+        assert_eq!(address_for("michi:settings", DDG).unwrap(), "michi:settings");
     }
 
     #[test]

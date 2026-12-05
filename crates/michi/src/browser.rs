@@ -18,23 +18,26 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::presenter::Presenter;
 use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for, host};
+use crate::settings::{self, PageColors, SettingsStore, Startup};
 use crate::{blocklists, keys, niri, pump};
 
 mod downloads;
 mod find_bar;
 mod page_menu;
+mod settings_page;
 mod zoom;
 
 use downloads::Downloads;
 use find_bar::FindState;
 use page_menu::PageMenu;
+use settings_page::{About, SETTINGS_URI, SettingsPage};
 use zoom::ZoomStore;
 
 actions!(
     michi,
     [
         NewTab, CloseTab, NextTab, PreviousTab, FocusAddress, Reload, Back, Forward, ToggleSidebar, Find, FindNext,
-        FindPrevious, CloseFind, ZoomIn, ZoomOut, ZoomReset
+        FindPrevious, CloseFind, ZoomIn, ZoomOut, ZoomReset, OpenSettings
     ]
 );
 
@@ -65,6 +68,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-shift-=", ZoomIn, None),
         KeyBinding::new("ctrl--", ZoomOut, None),
         KeyBinding::new("ctrl-0", ZoomReset, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
     ]
 }
 
@@ -152,6 +156,7 @@ pub struct Browser {
     find_input: Entity<InputState>,
     find: FindState,
     zoom: ZoomStore,
+    settings_page: Entity<SettingsPage>,
     /// niri's answer to whether the window floats; `None` outside niri.
     niri_floating: Option<bool>,
 }
@@ -160,6 +165,7 @@ impl Browser {
     pub fn new(uri: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
         let engine = Rc::new(Engine::new()?);
         let (profile, profile_dir) = open_profile()?;
+        cx.set_global(SettingsStore::load(&profile_dir));
         let profile = Rc::new(profile);
 
         let display = match window
@@ -254,6 +260,12 @@ impl Browser {
             find_input: Self::find_input(window, cx),
             find: FindState::default(),
             zoom: ZoomStore::load(&profile_dir),
+            settings_page: cx.new(|cx| SettingsPage::new(About {
+                webkit: michi_engine::webkit_version(),
+                blocklists: std::fs::read_to_string(glib::user_cache_dir().join("michi/blocklists/release"))
+                    .ok()
+                    .and_then(|stamp| stamp.split(" converter").next().map(|r| r.trim().to_string())),
+            }, window, cx)),
             niri_floating: niri::present().then_some(false),
         };
 
@@ -266,7 +278,10 @@ impl Browser {
         }
         // Last time's open tabs come back without their pages, which load
         // when each tab is first shown.
-        let session = browser.session_store.load();
+        let mut session = browser.session_store.load();
+        if settings::get(cx).startup == Startup::Fresh {
+            session = Default::default();
+        }
         let pinned_ids: Vec<u64> = browser.tabs.iter().map(|tab| tab.id).collect();
         let mut open_ids = Vec::new();
         for (url, title) in session.open {
@@ -282,8 +297,9 @@ impl Browser {
             Active::None => None,
         };
         match uri {
+            Some(uri) if uri == SETTINGS_URI => browser.open_settings(&OpenSettings, window, cx),
             Some(uri) => {
-                let id = browser.open_tab(Some(&uri))?;
+                let id = browser.open_tab(Some(&uri), cx)?;
                 browser.activate(id, window, cx);
             }
             None => match restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
@@ -291,6 +307,11 @@ impl Browser {
                 None => browser.new_tab(&NewTab, window, cx),
             },
         }
+
+        browser.apply_settings(window, cx);
+        cx.observe_global_in::<SettingsStore>(window, |browser, window, cx| browser.apply_settings(window, cx))
+            .detach();
+        cx.observe_window_appearance(window, |browser, window, cx| browser.apply_settings(window, cx)).detach();
 
         if let Some(floating) = niri::watch_floating() {
             cx.spawn(async move |this, cx| {
@@ -349,11 +370,13 @@ impl Browser {
     }
 
     /// A page for a tab, with its frames going through `shown`.
-    fn create_page(&self, shown: &Rc<Cell<bool>>) -> Result<Rc<Page>> {
+    fn create_page(&self, shown: &Rc<Cell<bool>>, cx: &gpui::App) -> Result<Rc<Page>> {
         let (width, height) = self.page_size.get();
         let sink = TabSink { presenter: self.presenter.clone(), shown: shown.clone() };
         let page = Page::new(&self.engine, &self.profile, width, height, Box::new(sink))?;
         page.set_scale(self.scale.get());
+        let settings = settings::get(cx);
+        page.set_font_sizes(settings.font_size, settings.minimum_font_size);
         Ok(Rc::new(page))
     }
 
@@ -388,9 +411,9 @@ impl Browser {
     }
 
     /// Opens a tab at the top of the open tabs. Doesn't switch to it.
-    fn open_tab(&mut self, uri: Option<&str>) -> Result<u64> {
+    fn open_tab(&mut self, uri: Option<&str>, cx: &gpui::App) -> Result<u64> {
         let mut tab = Tab::new(self.take_id());
-        let page = self.create_page(&tab.shown)?;
+        let page = self.create_page(&tab.shown, cx)?;
         self.connect_page(tab.id, &page);
         if let Some(uri) = uri {
             page.load_uri(uri);
@@ -426,9 +449,9 @@ impl Browser {
             }
         }
         // A pinned tab opens its page the first time it's shown.
-        if self.tab(id).is_some_and(|tab| tab.page.is_none()) {
+        if self.tab(id).is_some_and(|tab| tab.page.is_none() && !tab.is_settings()) {
             let shown = self.tab(id).map(|tab| tab.shown.clone()).unwrap_or_default();
-            match self.create_page(&shown) {
+            match self.create_page(&shown, cx) {
                 Ok(page) => {
                     self.connect_page(id, &page);
                     let tab = self.tab_mut(id).expect("checked above");
@@ -443,10 +466,13 @@ impl Browser {
         tab.shown.set(true);
         let page = tab.page.clone();
         self.active = id;
-        if let Some(page) = &page {
-            let (width, height) = self.page_size.get();
-            page.resize(width, height);
-            page.set_visible(true);
+        match &page {
+            Some(page) => {
+                let (width, height) = self.page_size.get();
+                page.resize(width, height);
+                page.set_visible(true);
+            }
+            None => self.presenter.borrow_mut().clear(),
         }
         *self.current.borrow_mut() = page;
         self.show_address(window, cx);
@@ -467,9 +493,20 @@ impl Browser {
 
     fn go_to_typed_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.address.read(cx).value().to_string();
-        let Some(uri) = address_for(&typed) else { return };
+        let Some(uri) = address_for(&typed, settings::get(cx).search_template()) else { return };
+        if uri == SETTINGS_URI {
+            self.address_shown.clear();
+            return self.open_settings(&OpenSettings, window, cx);
+        }
         if let Some(page) = self.active_page() {
             page.load_uri(&uri);
+        } else if self.tab(self.active).is_some_and(Tab::is_settings) {
+            // The settings tab becomes a web page.
+            if let Some(tab) = self.tab_mut(self.active) {
+                tab.uri = uri.clone();
+                tab.title = SharedString::default();
+            }
+            self.activate(self.active, window, cx);
         }
         if let Some(tab) = self.tab_mut(self.active) {
             tab.uri = uri;
@@ -570,7 +607,7 @@ impl Browser {
                     self.activate(id, window, cx);
                 }
                 PageEvent::CloseRequested(id) => self.close(id, window, cx),
-                PageEvent::OpenLink { uri, opener, switch } => match self.open_tab(Some(&uri)) {
+                PageEvent::OpenLink { uri, opener, switch } => match self.open_tab(Some(&uri), cx) {
                     Ok(id) => {
                         self.place_next_to(id, opener);
                         if switch {
@@ -604,7 +641,7 @@ impl Browser {
         for tab in &mut self.tabs {
             changed |= tab.refresh();
         }
-        self.apply_zoom();
+        self.apply_zoom(cx);
         if self.page_clicked.take() {
             self.page_focus.focus(window, cx);
             self.menu = None;
@@ -643,6 +680,42 @@ impl Browser {
         cx.notify();
     }
 
+    /// Switches to the settings tab, opening one if there isn't one.
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match self.tabs.iter().find(|tab| tab.is_settings()) {
+            Some(tab) => tab.id,
+            None => {
+                let mut tab = Tab::new(self.take_id());
+                tab.uri = SETTINGS_URI.into();
+                tab.title = "Settings".into();
+                let id = tab.id;
+                let at = self.pinned_count();
+                self.tabs.insert(at, tab);
+                id
+            }
+        };
+        self.activate(id, window, cx);
+    }
+
+    /// Brings every part of Michi in line with the settings.
+    fn apply_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let settings = settings::get(cx).clone();
+        let dark = match settings.page_colors {
+            PageColors::System => {
+                matches!(window.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
+            }
+            PageColors::Dark => true,
+            PageColors::Light => false,
+        };
+        self.engine.set_dark_pages(dark);
+        for page in self.tabs.iter().filter_map(|tab| tab.page.as_ref()) {
+            page.set_font_sizes(settings.font_size, settings.minimum_font_size);
+        }
+        self.profile.set_downloads_dir(settings.downloads_dir.clone().unwrap_or_else(settings_page::default_downloads_dir));
+        self.reapply_zoom(cx);
+        cx.notify();
+    }
+
     fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
         self.ui.sidebar_collapsed = !self.ui.sidebar_collapsed;
         self.ui.save();
@@ -650,7 +723,7 @@ impl Browser {
     }
 
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        match self.open_tab(None) {
+        match self.open_tab(None, cx) {
             Ok(id) => {
                 self.activate(id, window, cx);
                 self.focus_address(&FocusAddress, window, cx);
@@ -742,6 +815,9 @@ fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
 
 /// A tab's icon: the site's own, or a letter tile standing in for it.
 fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
+    if tab.is_settings() {
+        return svg().path("icons/settings.svg").size(px(size * 0.85)).flex_shrink_0().text_color(rgb(0xc9c4b8)).into_any_element();
+    }
     match &tab.icon {
         Some(icon) => gpui::img(icon.clone()).size(px(size)).flex_shrink_0().into_any_element(),
         None => {
@@ -793,7 +869,7 @@ impl Render for Browser {
         let find_field = self.find.open.then(|| self.render_find_field(cx));
         let downloads_button = self.render_downloads_button(window, cx);
         let width = f32::from(window.viewport_size().width);
-        let narrow = width - SIDEBAR_WIDTH < READING_WIDTH;
+        let narrow = settings::get(cx).collapse_when_narrow && width - SIDEBAR_WIDTH < READING_WIDTH;
         let collapsed = narrow || self.ui.sidebar_collapsed;
         let decorations = window.window_decorations();
         let show_controls = match self.niri_floating {
@@ -940,6 +1016,12 @@ impl Render for Browser {
         .flex_1()
         .size_full();
 
+        let showing_settings = self.tab(self.active).is_some_and(Tab::is_settings);
+        // The page's surface sits above GPUI's base layer and takes the
+        // pointer wherever it's placed, so it steps aside for the settings.
+        if let Ok(platform) = self.surface.platform_surface() {
+            platform.set_visible(!showing_settings).ok();
+        }
         let key_page = self.current.clone();
         let key_up_page = self.current.clone();
         let key_engine = self.engine.clone();
@@ -965,7 +1047,8 @@ impl Render for Browser {
                     page.key(false, 0, keyval, modifiers(&event.keystroke.modifiers));
                 }
             })
-            .child(host);
+            .when(!showing_settings, |area| area.child(host))
+            .when(showing_settings, |area| area.child(self.settings_page.clone()));
 
         let mut root = div()
             .size_full()
@@ -989,6 +1072,7 @@ impl Render for Browser {
             .on_action(cx.listener(Self::zoom_in))
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
+            .on_action(cx.listener(Self::open_settings))
             .child(sidebar)
             .child(
                 div()
@@ -1180,6 +1264,12 @@ impl Browser {
             .child(top)
             .when(self.pinned_count() > 0, |s| s.child(pinned))
             .child(div().flex_1().min_h_0().flex().flex_col().gap(px(4.)).child(open_header).child(open))
+            .child(
+                div().pl(px(2.)).child(
+                    icon_button("settings", "icons/settings.svg", "Settings (Ctrl+,)")
+                        .on_click(cx.listener(|b, _, w, cx| b.open_settings(&OpenSettings, w, cx))),
+                ),
+            )
     }
 
     fn render_collapsed_sidebar(&self, can_expand: bool, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1258,6 +1348,10 @@ impl Browser {
                             .child(svg().path("icons/plus.svg").size(px(14.)).text_color(rgb(0xb9b4a8)))
                             .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
                     ),
+            )
+            .child(
+                icon_button("settings", "icons/settings.svg", "Settings (Ctrl+,)")
+                    .on_click(cx.listener(|b, _, w, cx| b.open_settings(&OpenSettings, w, cx))),
             )
     }
 

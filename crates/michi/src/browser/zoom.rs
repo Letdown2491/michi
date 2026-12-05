@@ -24,12 +24,14 @@ impl ZoomStore {
         Self { path, levels }
     }
 
-    pub fn level(&self, site: &str) -> f64 {
-        self.levels.get(site).copied().unwrap_or(1.0)
+    /// The site's own zoom, if it has one.
+    pub fn level(&self, site: &str) -> Option<f64> {
+        self.levels.get(site).copied()
     }
 
-    fn set(&mut self, site: &str, level: f64) {
-        if (level - 1.0).abs() < 1e-6 {
+    /// Sets a site's zoom; at `default` it no longer needs its own.
+    fn set(&mut self, site: &str, level: f64, default: f64) {
+        if (level - default).abs() < 1e-6 {
             self.levels.remove(site);
         } else {
             self.levels.insert(site.to_string(), level);
@@ -56,28 +58,36 @@ fn step(level: f64, up: bool) -> f64 {
 
 impl Browser {
     /// Gives each page its site's zoom when it moves to a new site.
-    pub(super) fn apply_zoom(&mut self) {
+    pub(super) fn apply_zoom(&mut self, cx: &gpui::App) {
+        let default = crate::settings::get(cx).default_zoom;
         for tab in &mut self.tabs {
             let Some(page) = &tab.page else { continue };
             let site = host(&tab.uri).unwrap_or_default();
             if site != tab.zoom_site {
                 tab.zoom_site = site.to_string();
-                page.set_zoom(self.zoom.level(site));
+                page.set_zoom(self.zoom.level(site).unwrap_or(default));
             }
         }
     }
 
-    /// The active page's zoom, if it isn't normal size.
+    /// The active site's own zoom, if it has one.
     pub(super) fn active_zoom(&self) -> Option<f64> {
-        let site = host(&self.tab(self.active)?.uri)?;
-        let level = self.zoom.level(site);
-        ((level - 1.0).abs() > 1e-6).then_some(level)
+        self.zoom.level(host(&self.tab(self.active)?.uri)?)
+    }
+
+    /// Gives every page its zoom again, after the default changed.
+    pub(super) fn reapply_zoom(&mut self, cx: &gpui::App) {
+        for tab in &mut self.tabs {
+            tab.zoom_site.clear();
+        }
+        self.apply_zoom(cx);
     }
 
     fn set_active_zoom(&mut self, change: impl Fn(f64) -> f64, cx: &mut Context<Self>) {
         let Some(site) = self.tab(self.active).and_then(|tab| host(&tab.uri)).map(str::to_string) else { return };
-        let level = change(self.zoom.level(&site));
-        self.zoom.set(&site, level);
+        let default = crate::settings::get(cx).default_zoom;
+        let level = change(self.zoom.level(&site).unwrap_or(default));
+        self.zoom.set(&site, level, default);
         for tab in self.tabs.iter().filter(|tab| tab.zoom_site == site) {
             if let Some(page) = &tab.page {
                 page.set_zoom(level);
@@ -95,7 +105,8 @@ impl Browser {
     }
 
     pub(super) fn zoom_reset(&mut self, _: &ZoomReset, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_active_zoom(|_| 1.0, cx);
+        let default = crate::settings::get(cx).default_zoom;
+        self.set_active_zoom(move |_| default, cx);
     }
 }
 

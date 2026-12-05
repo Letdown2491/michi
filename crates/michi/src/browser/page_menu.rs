@@ -71,7 +71,7 @@ impl Browser {
         let Some(menu) = self.page_menu.take() else { return };
         let page = self.tab(menu.tab).and_then(|tab| tab.page.clone());
         match command {
-            Command::OpenInNewTab(uri) => match self.open_tab(Some(&uri)) {
+            Command::OpenInNewTab(uri) => match self.open_tab(Some(&uri), cx) {
                 Ok(id) => self.place_next_to(id, menu.tab),
                 Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
             },

@@ -1,0 +1,204 @@
+//! Michi's settings, kept in the profile as `settings.json`.
+//!
+//! They live in a GPUI global, so the settings page reads and changes them
+//! directly, and the browser applies each change as it happens.
+
+use std::path::{Path, PathBuf};
+
+use gpui::{App, BorrowAppContext, Global};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub startup: Startup,
+    pub search: Search,
+    /// A search address with `%s` where the words go, for [`Search::Custom`].
+    pub custom_search: String,
+    /// Where downloads go; `None` for the usual Downloads folder.
+    pub downloads_dir: Option<PathBuf>,
+    /// The zoom for sites without one of their own, where 1 is normal size.
+    pub default_zoom: f64,
+    pub page_colors: PageColors,
+    /// Pages' normal font size, in CSS pixels.
+    pub font_size: u32,
+    /// The smallest text pages may use, in CSS pixels; 0 for no limit.
+    pub minimum_font_size: u32,
+    /// Whether the tab list shrinks to icons when the page would get narrow.
+    pub collapse_when_narrow: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            startup: Startup::Restore,
+            search: Search::DuckDuckGo,
+            custom_search: String::new(),
+            downloads_dir: None,
+            default_zoom: 1.0,
+            page_colors: PageColors::System,
+            font_size: 16,
+            minimum_font_size: 0,
+            collapse_when_narrow: true,
+        }
+    }
+}
+
+/// A setting with a fixed set of choices, shown as a dropdown.
+pub trait Choice: Sized + Copy + PartialEq + 'static {
+    /// Each choice with its key, for storing, and its label, for showing.
+    const ALL: &'static [(Self, &'static str, &'static str)];
+
+    fn key(self) -> &'static str {
+        Self::ALL.iter().find(|(c, ..)| *c == self).map(|(_, key, _)| *key).unwrap_or_default()
+    }
+
+    fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.iter().find(|(_, k, _)| *k == key).map(|(c, ..)| *c)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Startup {
+    Restore,
+    Fresh,
+}
+
+impl Choice for Startup {
+    const ALL: &'static [(Self, &'static str, &'static str)] =
+        &[(Startup::Restore, "restore", "Open the tabs from last time"), (Startup::Fresh, "fresh", "Start with a new tab")];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Search {
+    DuckDuckGo,
+    Startpage,
+    Brave,
+    Kagi,
+    Ecosia,
+    Custom,
+}
+
+impl Choice for Search {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (Search::DuckDuckGo, "duckduckgo", "DuckDuckGo"),
+        (Search::Startpage, "startpage", "Startpage"),
+        (Search::Brave, "brave", "Brave Search"),
+        (Search::Kagi, "kagi", "Kagi"),
+        (Search::Ecosia, "ecosia", "Ecosia"),
+        (Search::Custom, "custom", "Another search engine"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageColors {
+    System,
+    Dark,
+    Light,
+}
+
+impl Choice for PageColors {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (PageColors::System, "system", "Same as the system"),
+        (PageColors::Dark, "dark", "Dark"),
+        (PageColors::Light, "light", "Light"),
+    ];
+}
+
+impl Settings {
+    /// The search address, with `%s` where the words go.
+    pub fn search_template(&self) -> &str {
+        match self.search {
+            Search::DuckDuckGo => "https://duckduckgo.com/?q=%s",
+            Search::Startpage => "https://www.startpage.com/do/search?q=%s",
+            Search::Brave => "https://search.brave.com/search?q=%s",
+            Search::Kagi => "https://kagi.com/search?q=%s",
+            Search::Ecosia => "https://www.ecosia.org/search?q=%s",
+            Search::Custom if valid_search(&self.custom_search) => &self.custom_search,
+            Search::Custom => "https://duckduckgo.com/?q=%s",
+        }
+    }
+}
+
+/// Whether a custom search address can be used: a web address with `%s`.
+pub fn valid_search(template: &str) -> bool {
+    (template.starts_with("https://") || template.starts_with("http://")) && template.contains("%s")
+}
+
+/// The settings, with where they're saved.
+pub struct SettingsStore {
+    path: PathBuf,
+    pub settings: Settings,
+}
+
+impl Global for SettingsStore {}
+
+impl SettingsStore {
+    pub fn load(profile_dir: &Path) -> Self {
+        let path = profile_dir.join("settings.json");
+        let settings = match std::fs::read_to_string(&path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
+                log::warn!("couldn't read {}: {error}", path.display());
+                Settings::default()
+            }),
+            Err(_) => Settings::default(),
+        };
+        Self { path, settings }
+    }
+
+    fn save(&self) {
+        let text = serde_json::to_string_pretty(&self.settings).expect("settings always serialize");
+        let temporary = self.path.with_extension("json.new");
+        if let Err(error) = std::fs::write(&temporary, text).and_then(|()| std::fs::rename(&temporary, &self.path)) {
+            log::warn!("couldn't save settings: {error}");
+        }
+    }
+}
+
+/// The current settings.
+pub fn get(cx: &App) -> &Settings {
+    &cx.global::<SettingsStore>().settings
+}
+
+/// Changes the settings and saves them. Anything observing the store, such
+/// as the browser, hears about it.
+pub fn update(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    cx.update_global::<SettingsStore, _>(|store, _| {
+        let before = store.settings.clone();
+        change(&mut store.settings);
+        if store.settings != before {
+            store.save();
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_partial_and_old_files() {
+        let settings: Settings = serde_json::from_str(r#"{"search": "kagi", "font_size": 18}"#).unwrap();
+        assert_eq!(settings.search, Search::Kagi);
+        assert_eq!(settings.font_size, 18);
+        assert_eq!(settings.startup, Startup::Restore);
+    }
+
+    #[test]
+    fn picks_a_search_address() {
+        let mut settings = Settings { search: Search::Custom, custom_search: "nonsense".into(), ..Default::default() };
+        assert_eq!(settings.search_template(), "https://duckduckgo.com/?q=%s");
+        settings.custom_search = "https://example.org/find?q=%s".into();
+        assert_eq!(settings.search_template(), "https://example.org/find?q=%s");
+    }
+
+    #[test]
+    fn maps_choices_to_keys() {
+        assert_eq!(Search::Brave.key(), "brave");
+        assert_eq!(PageColors::from_key("dark"), Some(PageColors::Dark));
+        assert_eq!(Startup::from_key("nope"), None);
+    }
+}

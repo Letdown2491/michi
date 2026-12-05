@@ -10,6 +10,7 @@
 //! Everything here runs on the thread that owns GLib's default main context,
 //! which must be iterated for WebKit to make progress.
 
+mod appearance;
 mod clipboard;
 mod context_menu;
 mod downloads;
@@ -25,6 +26,7 @@ pub mod rules;
 pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
 pub use page::{Button, Modifiers, NewPage, Page, ScrollDelta, Security};
 pub use platform::Engine;
+pub use appearance::webkit_version;
 pub use context_menu::{Edit, MenuTarget};
 pub use downloads::DownloadEvent;
 pub use favicon::Icon;

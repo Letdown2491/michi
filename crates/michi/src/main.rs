@@ -6,6 +6,7 @@ mod browser;
 mod keys;
 mod niri;
 mod presenter;
+mod settings;
 mod pump;
 mod tabs;
 

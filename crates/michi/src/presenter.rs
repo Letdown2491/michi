@@ -100,6 +100,17 @@ impl Presenter {
         self.state.present(frame);
     }
 
+    /// Shows nothing on the page's surface, for tabs that aren't web pages.
+    /// The next frame presented shows again.
+    pub fn clear(&mut self) {
+        let Some(surface) = &self.state.surface else { return };
+        surface.attach(None, 0, 0);
+        surface.commit();
+        if let Err(error) = self.state.conn.flush() {
+            log::warn!("Wayland flush failed: {error}");
+        }
+    }
+
     /// Whether a frame is waiting for the compositor's frame callback, which
     /// only arrives through [`Presenter::dispatch`].
     pub fn awaiting_compositor(&self) -> bool {
