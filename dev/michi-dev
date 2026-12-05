@@ -33,6 +33,9 @@ runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 
 args=(
     --rm --interactive
+    # A small init as process 1, so Michi gets signals such as SIGTERM: the
+    # first process in a PID namespace ignores those unless it handles them.
+    --init
     # SELinux would otherwise block the container from the Wayland socket.
     --security-opt label=disable
     --device /dev/dri
