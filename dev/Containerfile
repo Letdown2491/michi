@@ -3,7 +3,15 @@
 # Fedora doesn't package WPE WebKit, so this uses Debian sid, which ships
 # WPE WebKit 2.54 with WPEPlatform. The Rust toolchain comes from the host's
 # ~/.cargo and ~/.rustup, mounted by dev/michi-dev.
-FROM docker.io/library/debian:sid
+#
+# The base image is pinned, so a rebuild gets the same system. To move to a
+# newer sid, run `podman pull docker.io/library/debian:sid`, put the digest
+# from `podman image inspect docker.io/library/debian:sid --format
+# '{{.Digest}}'` below, and run `dev/michi-dev build`.
+#
+# No GStreamer "bad" or "ugly" plugins: they bring GPL code, and Michi is
+# MIT. Base and good cover Opus, Vorbis, VP8, VP9 and AV1.
+FROM docker.io/library/debian:sid@sha256:cf37f6d96046c3478f10bfaa54e79acfad87431c7d571e3d319e42acb910f274
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential clang cmake pkg-config git ca-certificates curl \
@@ -16,7 +24,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libssl-dev libzstd-dev libasound2-dev libsqlite3-dev \
         libdrm-dev libgbm-dev \
         dbus \
-        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-gl gstreamer1.0-pulseaudio \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-gl gstreamer1.0-pulseaudio \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PATH=/root/.cargo/bin:$PATH \

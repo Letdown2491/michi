@@ -5,8 +5,12 @@
 #   dev/michi-dev cargo run      run any command inside the container
 #   dev/michi-dev                open a shell inside the container
 #
-# The repo is mounted at /src, the host's Rust toolchain at /root/.cargo and
-# /root/.rustup, and the host's Wayland socket and GPU are passed through.
+# The repo is mounted at /src. The host's Rust toolchain is mounted read-only,
+# so nothing built or run here can change it; only the crate downloads are
+# shared and writable. The host's Wayland socket, GPU and sound are passed
+# through. The session bus isn't, so in here Michi can't show notifications
+# or open downloaded files, and nothing in the container can reach the
+# desktop's other services.
 set -euo pipefail
 
 image=localhost/michi-dev:latest
@@ -33,8 +37,11 @@ args=(
     --security-opt label=disable
     --device /dev/dri
     --volume "$repo:/src"
-    --volume "$HOME/.cargo:/root/.cargo"
-    --volume "$HOME/.rustup:/root/.rustup"
+    --tmpfs /root/.cargo
+    --volume "$HOME/.cargo/bin:/root/.cargo/bin:ro"
+    --volume "$HOME/.cargo/registry:/root/.cargo/registry"
+    --volume "$HOME/.cargo/git:/root/.cargo/git"
+    --volume "$HOME/.rustup:/root/.rustup:ro"
     --volume "$HOME/.local/share/michi:/root/.local/share/michi"
     --volume "$HOME/.cache/michi:/root/.cache/michi"
     --volume "$HOME/Downloads:/root/Downloads"
@@ -47,16 +54,6 @@ args=(
     --env WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1
     --shm-size 1g
 )
-# On niri, Michi asks niri whether its window floats. It finds its window by
-# process ID, so the container shares the host's process IDs.
-if [[ -n "${NIRI_SOCKET:-}" && -S "$NIRI_SOCKET" ]]; then
-    args+=(--pid host --volume "$NIRI_SOCKET:/tmp/xdg-runtime/niri.sock" --env NIRI_SOCKET=/tmp/xdg-runtime/niri.sock)
-fi
-# The session bus, so Michi can reach the desktop portals, which open
-# downloaded files and show them in their folder.
-if [[ -S "$runtime/bus" ]]; then
-    args+=(--volume "$runtime/bus:/tmp/xdg-runtime/bus" --env DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/xdg-runtime/bus)
-fi
 # Sound, through PipeWire's PulseAudio socket.
 if [[ -S "$runtime/pulse/native" ]]; then
     args+=(--volume "$runtime/pulse/native:/tmp/xdg-runtime/pulse/native" --env PULSE_SERVER=unix:/tmp/xdg-runtime/pulse/native)

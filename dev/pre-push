@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Checks the tree before it's pushed: formatting, lints and tests, in the
+# development container. Install it once with:
+#
+#   ln -sf ../../dev/pre-push .git/hooks/pre-push
+#
+# To push anyway, which should be rare: git push --no-verify
+set -euo pipefail
+
+repo="$(git rev-parse --show-toplevel)"
+dev="$repo/dev/michi-dev"
+
+echo "pre-push: checking formatting"
+"$dev" cargo fmt --check
+echo "pre-push: running clippy"
+"$dev" cargo clippy -q --all-targets -- -D warnings
+echo "pre-push: running the tests"
+"$dev" cargo test -q
+echo "pre-push: all good"
