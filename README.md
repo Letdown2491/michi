@@ -35,9 +35,11 @@ git clone https://github.com/Letdown2491/michi.git
 cd michi
 packaging/vendor.sh
 flatpak run --command=flatpak-builder org.flatpak.Builder \
-  --user --install --force-clean --jobs=6 \
+  --force-clean --jobs=6 --repo=packaging/repo \
   --state-dir=.flatpak-builder packaging/build \
   packaging/io.github.Letdown2491.michi.yml
+flatpak --user remote-add --if-not-exists --no-gpg-verify michi-local packaging/repo
+flatpak --user install -y --reinstall michi-local io.github.Letdown2491.michi
 ```
 
 `packaging/vendor.sh` uses the development container described below. Then start Michi from your app launcher, or run `flatpak run io.github.Letdown2491.michi`. More detail, including what each permission is for, is in [packaging/README.md](packaging/README.md).

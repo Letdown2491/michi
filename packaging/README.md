@@ -23,12 +23,16 @@ From the repo root:
 
 ```
 flatpak run --command=flatpak-builder org.flatpak.Builder \
-  --user --install --force-clean --jobs=6 \
+  --force-clean --jobs=6 --repo=packaging/repo \
   --state-dir=.flatpak-builder packaging/build \
   packaging/io.github.Letdown2491.michi.yml
+flatpak --user remote-add --if-not-exists --no-gpg-verify michi-local packaging/repo
+flatpak --user install -y --reinstall michi-local io.github.Letdown2491.michi
 
 flatpak run io.github.Letdown2491.michi
 ```
+
+Install with your own `flatpak`, as above, rather than flatpak-builder's `--install`: flatpak-builder runs inside its own Flatpak, and the launcher entry it installs points at a `flatpak` that only exists in there, so Michi won't start from the app menu.
 
 The first build compiles WebKit and takes two to three hours. flatpak-builder keeps finished modules in `.flatpak-builder/`, so later builds only rebuild Michi. With 16 GB of memory or less, keep `--jobs` around 6: each WebKit compile job can take 1 to 2 GB.
 

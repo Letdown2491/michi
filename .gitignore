@@ -9,3 +9,4 @@
 # flatpak-builder's work area and repo.
 /packaging/build/
 /.flatpak-builder/
+/packaging/repo/
