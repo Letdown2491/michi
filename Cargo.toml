@@ -6,6 +6,7 @@ members = ["crates/michi-engine", "crates/michi"]
 edition = "2024"
 license = "MIT"
 version = "0.1.0"
+repository = "https://github.com/Letdown2491/michi"
 
 [workspace.dependencies]
 glib = "0.22"

@@ -1,36 +1,81 @@
+<p align="center"><img src="packaging/io.github.Letdown2491.michi.svg" width="128" alt=""></p>
+
 # Michi
 
-A Linux web browser written in Rust, with a GPUI interface and the WPE WebKit engine. See `PLAN.md` for the goals, decisions and milestones.
+Michi (道, "the way") is a light web browser for Linux. It's built on WPE WebKit, a version of the engine behind Safari, with a native interface written in Rust. It aims to use as little memory, power and disk as it can, without giving up the things you rely on, such as extensions.
 
-## Running it
+Michi is young. It's used every day by its author, but expect rough edges.
 
-Development happens in a podman container, because Fedora doesn't package WPE WebKit. The container uses your Rust toolchain from `~/.cargo` and `~/.rustup`, and your Wayland session and GPU.
+## Features
+
+- **Light on resources.** Tabs you haven't looked at in a while are put away and reload when you return. Hidden tabs slow their timers and pause animations, and extensions sleep when they have nothing to do.
+- **Ad and tracker blocking built in,** using the same lists as uBlock Origin Lite, with optional lists for malware, cookie notices and annoyances.
+- **Extensions** from Firefox Add-ons. Each one gets access only to the sites you allow.
+- **Privacy settings** that are easy to find: tracking prevention, third-party cookies blocked, HTTPS-only mode, Global Privacy Control, and clearing site data when Michi closes.
+- **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away when the window gets narrow.
+- **Per-site settings** for zoom, permissions and stored data, each with a one-click Forget this site.
+- Find in page, downloads with progress, desktop notifications, and tabs restored after a restart.
+
+## Requirements
+
+- Linux with a Wayland desktop. X11 isn't supported.
+- A GPU with Vulkan drivers.
+
+## Install
+
+Michi is packaged as a Flatpak. There are no published builds yet, so for now you build it yourself. You'll need [Flatpak](https://flatpak.org/setup/) and the Flathub remote, and the first build takes two to three hours, as it compiles WebKit.
 
 ```sh
-dev/michi-dev build                                 # build the container image (once)
+flatpak install -y flathub org.flatpak.Builder \
+  org.freedesktop.Sdk//26.08 \
+  org.freedesktop.Sdk.Extension.rust-stable//26.08 \
+  org.freedesktop.Sdk.Extension.llvm23//26.08
+
+git clone https://github.com/Letdown2491/michi.git
+cd michi
+packaging/vendor.sh
+flatpak run --command=flatpak-builder org.flatpak.Builder \
+  --user --install --force-clean --jobs=6 \
+  --state-dir=.flatpak-builder packaging/build \
+  packaging/io.github.Letdown2491.michi.yml
+```
+
+`packaging/vendor.sh` uses the development container described below. Then start Michi from your app launcher, or run `flatpak run io.github.Letdown2491.michi`. More detail, including what each permission is for, is in [packaging/README.md](packaging/README.md).
+
+## Shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+T | New tab |
+| Ctrl+W | Close tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab |
+| Ctrl+L | Go to the address bar |
+| Alt+Left, Alt+Right | Back or forward |
+| Ctrl+R | Reload |
+| Ctrl+F | Find in page |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, out or back to normal |
+| Ctrl+Alt+Z | Fold or unfold the tab list |
+| Ctrl+, | Settings |
+
+## Development
+
+Michi is developed in a podman container, because not every distribution packages WPE WebKit. The container uses the Rust toolchain from your home folder, and your Wayland session and GPU.
+
+```sh
+dev/michi-dev build                                  # build the container (once)
 dev/michi-dev cargo run -p michi -- https://example.org
-dev/michi-dev                                       # a shell inside the container
+dev/michi-dev                                        # a shell inside the container
 ```
 
-The engine can also be tested on its own, without a window. This loads a page and logs the frames WebKit renders:
-
-```sh
-dev/michi-dev cargo run -p michi-engine --example frames -- https://example.org
-```
-
-## Layout
-
-- `crates/michi-engine`: the WPE WebKit integration. It registers Michi's WPEPlatform classes and hands rendered frames to the app.
-- `crates/michi`: the browser itself, built on GPUI.
-- `dev/`: the development container, the pre-push checks, and `notices.py`, which writes the third-party notices.
+The code is in two crates: `crates/michi-engine` connects to WPE WebKit and hands each rendered page frame to the app, and `crates/michi` is the browser itself, built on GPUI. `dev/pre-push` runs formatting, clippy and the tests. The design decisions and roadmap are in [PLAN.md](PLAN.md).
 
 ## Licence
 
-Michi is MIT licensed, and nothing in it may be GPL. The crates it's built with, their licences and their notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Where a crate offers a choice, Michi takes the licence named there: self_cell, for one, is offered as Apache-2.0 or GPL-2.0, and Michi takes Apache-2.0. To bring the file up to date after changing dependencies:
+Michi is MIT licensed, and it uses no GPL code. The crates it's built with and their licences are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). After changing dependencies, update that file with:
 
 ```sh
 dev/michi-dev cargo metadata --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu > /tmp/meta.json
 python3 -I dev/notices.py /tmp/meta.json > THIRD-PARTY-NOTICES.md
 ```
 
-The script stops if a crate can only be had under a licence Michi doesn't accept.
+The Flatpak also ships WPE WebKit, which is LGPL 2.1 and BSD licensed.

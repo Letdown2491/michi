@@ -3,6 +3,7 @@ name = "michi-engine"
 description = "Michi's WPE WebKit integration: a WPEPlatform display that hands page frames to the embedder."
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 version.workspace = true
 
 [dependencies]
