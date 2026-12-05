@@ -101,6 +101,7 @@ impl Page {
                 let settings = wk::webkit_web_view_get_settings(web_view);
                 wk::webkit_settings_set_enable_write_console_messages_to_stdout(settings, 1);
             }
+            save_power(web_view);
             // Clicks are noted first, as HTTPS-only may take a click over.
             let gesture: *mut crate::profile::LastGesture = Box::into_raw(Box::default());
             gobject_sys::g_object_set_data_full(
@@ -845,6 +846,30 @@ unsafe extern "C" fn free_open_link_handler(data: gpointer, _: *mut gobject_sys:
 
 unsafe extern "C" fn free_close_handler(data: gpointer, _: *mut gobject_sys::GClosure) {
     drop(unsafe { Box::from_raw(data as *mut CloseHandler) });
+}
+
+/// Hidden pages wake less: their timers slow down the longer they stay
+/// hidden, and their CSS animations pause, as in Safari. WPE leaves these
+/// off.
+unsafe fn save_power(web_view: *mut wk::WebKitWebView) {
+    const FEATURES: [&std::ffi::CStr; 3] = [
+        c"HiddenPageDOMTimerThrottling",
+        c"HiddenPageDOMTimerThrottlingAutoIncreases",
+        c"HiddenPageCSSAnimationSuspension",
+    ];
+    unsafe {
+        let settings = wk::webkit_web_view_get_settings(web_view);
+        let list = wk::webkit_settings_get_all_features();
+        for id in FEATURES {
+            let feature = wk::webkit_feature_list_find(list, id.as_ptr());
+            if feature.is_null() {
+                log::warn!("WebKit has no {id:?} feature");
+                continue;
+            }
+            wk::webkit_settings_set_feature_enabled(settings, feature, glib_sys::GTRUE);
+        }
+        wk::webkit_feature_list_unref(list);
+    }
 }
 
 #[cfg(test)]
