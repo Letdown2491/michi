@@ -551,6 +551,8 @@ impl Browser {
         })
         .detach();
 
+        browser.show_kept_icons(cx);
+
         // Sites that delete their data on close, closed when Michi last quit.
         let marked: Vec<String> = sites::get(cx).deleted_on_close().map(String::from).collect();
         for site in marked {
@@ -858,6 +860,32 @@ impl Browser {
         self.show_address(window, cx);
         self.page_focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Gives tabs that came back without their pages the icons WebKit kept
+    /// from their last visit, so the list isn't a row of blanks.
+    fn show_kept_icons(&self, cx: &mut Context<Self>) {
+        for tab in self.tabs.iter().filter(|tab| tab.icon.is_none() && michi_engine::url::is_web(&tab.uri)) {
+            let (id, uri) = (tab.id, tab.uri.clone());
+            let (tx, rx) = async_channel::bounded(1);
+            self.profile.page_icon(&uri, move |icon| {
+                tx.try_send(icon).ok();
+            });
+            cx.spawn(async move |browser, cx| {
+                let Ok(Some(icon)) = rx.recv().await else { return };
+                browser
+                    .update(cx, |browser, cx| {
+                        // The page may have loaded and brought its own.
+                        if let Some(tab) = browser.tab_mut(id).filter(|tab| tab.icon.is_none() && tab.uri == uri)
+                            && tab.take_icon(icon)
+                        {
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
     }
 
     /// Reads the next steps each page links to, once it has loaded.

@@ -276,19 +276,26 @@ impl Tab {
 
     /// Picks up a new icon from the page. The old one stays while the tab is
     /// on the same site, so it doesn't flicker between pages.
+    /// Shows `icon` for the tab's site. Gives whether it could.
+    pub fn take_icon(&mut self, icon: michi_engine::Icon) -> bool {
+        let dark = too_dark(&icon.bgra);
+        let Some(icon) = render_image(icon) else { return false };
+        self.icon_dark = dark;
+        if let Some(old) = self.icon.replace(icon) {
+            retire(old);
+        }
+        self.icon_site = site_of(&self.uri).unwrap_or_default();
+        true
+    }
+
     fn refresh_icon(&mut self, page: &Page) -> bool {
         let site = site_of(&self.uri).unwrap_or_default();
         let version = page.icons_version();
         if version != self.icons_version {
             self.icons_version = version;
-            let icon = page.icon();
-            let dark = icon.as_ref().is_some_and(|icon| too_dark(&icon.bgra));
-            if let Some(icon) = icon.and_then(render_image) {
-                self.icon_dark = dark;
-                if let Some(old) = self.icon.replace(icon) {
-                    retire(old);
-                }
-                self.icon_site = site.to_string();
+            if let Some(icon) = page.icon()
+                && self.take_icon(icon)
+            {
                 return true;
             }
         }

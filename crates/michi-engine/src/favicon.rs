@@ -1,8 +1,11 @@
 //! Site icons, as WebKit finds them in each page.
 
+use glib_sys::gpointer;
+use gobject_sys::GObject;
 use wpe_webkit_sys as wk;
 
 use crate::page::Page;
+use crate::profile::Profile;
 
 /// A site icon: `width` × `height` pixels, BGRA with straight alpha.
 #[derive(Clone)]
@@ -28,6 +31,48 @@ impl Page {
         }
         unsafe { best_icon(list) }
     }
+}
+
+type IconFound = Box<dyn FnOnce(Option<Icon>)>;
+
+impl Profile {
+    /// The icon WebKit kept from the last visit to `uri`, without loading
+    /// the page: for tabs that come back without their pages.
+    pub fn page_icon(&self, uri: &str, done: impl FnOnce(Option<Icon>) + 'static) {
+        let uri = crate::c_string(uri);
+        let done: Box<IconFound> = Box::new(Box::new(done));
+        unsafe {
+            let manager = wk::webkit_network_session_get_website_data_manager(self.session);
+            let database = wk::webkit_website_data_manager_get_favicon_database(manager);
+            if database.is_null() {
+                return done(None);
+            }
+            wk::webkit_favicon_database_get_page_icons(
+                database,
+                uri.as_ptr(),
+                std::ptr::null_mut(),
+                Some(icon_found),
+                Box::into_raw(done).cast(),
+            );
+        }
+        crate::wake();
+    }
+}
+
+unsafe extern "C" fn icon_found(source: *mut GObject, result: *mut gio_sys::GAsyncResult, data: gpointer) {
+    let done = unsafe { Box::from_raw(data as *mut IconFound) };
+    let mut error = std::ptr::null_mut();
+    let list = unsafe { wk::webkit_favicon_database_get_page_icons_finish(source.cast(), result, &mut error) };
+    if !error.is_null() {
+        // Most often there's simply no icon kept for the page.
+        unsafe { glib_sys::g_error_free(error) };
+    }
+    if list.is_null() {
+        return done(None);
+    }
+    let icon = unsafe { best_icon(list) };
+    unsafe { gobject_sys::g_object_unref(list.cast()) };
+    done(icon);
 }
 
 /// The smallest icon at least 32 pixels wide, or else the largest.
