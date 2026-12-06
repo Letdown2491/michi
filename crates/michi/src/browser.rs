@@ -41,6 +41,8 @@ actions!(
         CloseTab,
         NextTab,
         PreviousTab,
+        LastTab,
+        ReopenTab,
         FocusAddress,
         Reload,
         Back,
@@ -57,6 +59,11 @@ actions!(
     ]
 );
 
+/// Shows the tab at this place in the list, counting from 0.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = michi, no_json)]
+pub struct SelectTab(pub usize);
+
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     use gpui::KeyBinding;
     vec![
@@ -66,6 +73,16 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-pagedown", NextTab, None),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
         KeyBinding::new("ctrl-pageup", PreviousTab, None),
+        KeyBinding::new("ctrl-1", SelectTab(0), None),
+        KeyBinding::new("ctrl-2", SelectTab(1), None),
+        KeyBinding::new("ctrl-3", SelectTab(2), None),
+        KeyBinding::new("ctrl-4", SelectTab(3), None),
+        KeyBinding::new("ctrl-5", SelectTab(4), None),
+        KeyBinding::new("ctrl-6", SelectTab(5), None),
+        KeyBinding::new("ctrl-7", SelectTab(6), None),
+        KeyBinding::new("ctrl-8", SelectTab(7), None),
+        KeyBinding::new("ctrl-9", LastTab, None),
+        KeyBinding::new("ctrl-shift-t", ReopenTab, None),
         KeyBinding::new("ctrl-l", FocusAddress, None),
         KeyBinding::new("alt-d", FocusAddress, None),
         KeyBinding::new("ctrl-r", Reload, None),
@@ -236,7 +253,21 @@ pub struct Browser {
     /// niri's answer to whether the window floats; `None` outside niri.
     niri_floating: Option<bool>,
     ext: extensions::Extensions,
+    /// Tabs closed lately, the last closed last, for reopening.
+    closed: Vec<ClosedTab>,
 }
+
+/// A tab closed lately: enough to bring it back as it was.
+struct ClosedTab {
+    uri: String,
+    title: SharedString,
+    history: Option<Vec<u8>>,
+    /// Where it was in the list.
+    index: usize,
+}
+
+/// How many closed tabs can be reopened.
+const MOST_CLOSED: usize = 20;
 
 impl Browser {
     /// Opens Michi's window. Addresses given on the command line open as
@@ -401,6 +432,7 @@ impl Browser {
             prompts: Vec::new(),
             answers: Rc::default(),
             ext,
+            closed: Vec::new(),
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -773,6 +805,20 @@ impl Browser {
         self.activate(id, window, cx);
     }
 
+    /// Brings back the tab closed last, where it was, with its history.
+    fn reopen_tab(&mut self, _: &ReopenTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(closed) = self.closed.pop() else { return };
+        let mut tab = Tab::new(self.take_id());
+        tab.uri = closed.uri;
+        tab.title = closed.title;
+        tab.set_saved_history(closed.history.as_deref().map(|bytes| crate::base64::encode(bytes).into()));
+        tab.history = closed.history;
+        let id = tab.id;
+        let at = closed.index.clamp(self.pinned_count(), self.tabs.len());
+        self.tabs.insert(at, tab);
+        self.activate(id, window, cx);
+    }
+
     fn close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         let was_active = id == self.active;
@@ -786,7 +832,22 @@ impl Browser {
                 tab.uri = pinned;
             }
         } else {
-            self.tabs.remove(index);
+            let mut tab = self.tabs.remove(index);
+            if !tab.uri.is_empty() {
+                let history = match &tab.page {
+                    Some(page) => page.history(),
+                    None => tab.history.take(),
+                };
+                if self.closed.len() == MOST_CLOSED {
+                    self.closed.remove(0);
+                }
+                self.closed.push(ClosedTab {
+                    uri: std::mem::take(&mut tab.uri),
+                    title: tab.title.clone(),
+                    history,
+                    index,
+                });
+            }
         }
         // Its web process would otherwise linger in WebKit's cache.
         self.profile.end_idle_processes();
@@ -1397,6 +1458,10 @@ impl Render for Browser {
                 if let Some((keyval, _)) = keys::keyval(&event.keystroke)
                     && let Some(page) = key_page.borrow().as_ref()
                 {
+                    // Escape stops a page loading, and the page still hears it.
+                    if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() && page.is_loading() {
+                        page.stop_loading();
+                    }
                     page.key(true, 0, keyval, modifiers(&event.keystroke.modifiers));
                 }
             })
@@ -1422,6 +1487,17 @@ impl Render for Browser {
             .on_action(cx.listener(|b, _: &CloseTab, w, cx| b.close(b.active, w, cx)))
             .on_action(cx.listener(|b, _: &NextTab, w, cx| b.step(1, w, cx)))
             .on_action(cx.listener(|b, _: &PreviousTab, w, cx| b.step(-1, w, cx)))
+            .on_action(cx.listener(|b, action: &SelectTab, w, cx| {
+                if let Some(id) = b.tabs.get(action.0).map(|tab| tab.id) {
+                    b.activate(id, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|b, _: &LastTab, w, cx| {
+                if let Some(id) = b.tabs.last().map(|tab| tab.id) {
+                    b.activate(id, w, cx);
+                }
+            }))
+            .on_action(cx.listener(Self::reopen_tab))
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::back))
             .on_action(cx.listener(Self::forward))

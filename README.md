@@ -53,9 +53,13 @@ flatpak --user install -y --reinstall michi-local io.github.Letdown2491.michi
 | Ctrl+T | New tab |
 | Ctrl+W | Close tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab |
+| Ctrl+1 to Ctrl+8 | Go to that tab |
+| Ctrl+9 | Go to the last tab |
+| Ctrl+Shift+T | Reopen the tab closed last |
 | Ctrl+L | Go to the address bar |
 | Alt+Left, Alt+Right | Back or forward |
 | Ctrl+R | Reload |
+| Escape | Stop loading |
 | Ctrl+F | Find in page |
 | Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, out or back to normal |
 | Ctrl+Alt+Z | Fold or unfold the tab list |
