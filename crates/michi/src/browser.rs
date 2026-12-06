@@ -11,7 +11,7 @@ use gpui::{
     Pixels, PlatformInput, Point, Render, ScrollDelta, SharedString, StatefulInteractiveElement, Styled, Window,
     WindowCompositionSurface, actions, anchored, canvas, deferred, div, prelude::*, px, rgb, svg,
 };
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use michi_engine::{Button, CookiePolicy, Engine, Modifiers, NewPage, Page, Profile, Security};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
@@ -21,6 +21,7 @@ use crate::sites::{self, SiteStore};
 use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for};
 use crate::{blocklists, keys, niri, pump};
 
+mod address;
 mod downloads;
 mod extensions;
 mod find_bar;
@@ -258,6 +259,8 @@ pub struct Browser {
     closed: Vec<ClosedTab>,
     /// The privacy and site data panel, while it's open.
     privacy: Option<privacy::Privacy>,
+    /// Whether the address panel is open over the page.
+    address_open: bool,
 }
 
 /// A tab closed lately: enough to bring it back as it was.
@@ -442,6 +445,7 @@ impl Browser {
             ext,
             closed: Vec::new(),
             privacy: None,
+            address_open: false,
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -702,6 +706,7 @@ impl Browser {
     fn activate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.page_menu = None;
+        self.address_open = false;
         if id != self.active {
             self.close_find(&CloseFind, window, cx);
         }
@@ -810,6 +815,7 @@ impl Browser {
     }
 
     fn go_to_typed_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.address_open = false;
         let typed = self.address.read(cx).value().to_string();
         // The address shown, unchanged: load it exactly, not as decoded.
         let unchanged =
@@ -847,6 +853,39 @@ impl Browser {
         self.show_address(window, cx);
         self.page_focus.focus(window, cx);
         cx.notify();
+    }
+
+    /// Reads the next steps each page links to, once it has loaded.
+    fn read_page_links(&mut self, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            let Some(page) = tab.page.clone() else { continue };
+            if tab.loading || tab.links_for == tab.uri {
+                continue;
+            }
+            tab.links_for = tab.uri.clone();
+            tab.links = Default::default();
+            if !michi_engine::url::is_web(&tab.uri) {
+                continue;
+            }
+            let (id, uri) = (tab.id, tab.uri.clone());
+            let (tx, rx) = async_channel::bounded(1);
+            page.evaluate(crate::tabs::LINKS_SCRIPT, Some("michi-links"), false, move |result| {
+                tx.try_send(result).ok();
+            });
+            cx.spawn(async move |browser, cx| {
+                let Ok(Ok(json)) = rx.recv().await else { return };
+                let Ok(links) = serde_json::from_str::<crate::tabs::PageLinks>(&json) else { return };
+                browser
+                    .update(cx, |browser, cx| {
+                        if let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri) {
+                            tab.links = links;
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+            })
+            .detach();
+        }
     }
 
     /// The tabs in the order Ctrl+Tab visits them: pinned, then open.
@@ -1025,6 +1064,7 @@ impl Browser {
         for tab in &mut self.tabs {
             changed |= tab.refresh();
         }
+        self.read_page_links(cx);
         self.drop_stale_prompts();
         self.extension_tab_events();
         self.wake_backgrounds();
@@ -1155,6 +1195,8 @@ impl Browser {
 
     fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
         self.close_find(&CloseFind, window, cx);
+        self.address_open = true;
+        cx.notify();
         self.address.update(cx, |input, cx| {
             input.focus(window, cx);
             input.select_all(window, cx);
@@ -1444,9 +1486,10 @@ impl Render for Browser {
                                 cx.listener(|b, _: &gpui::ClickEvent, window, cx| b.toggle_privacy(window, cx)),
                             )
                         };
-                        field.child(badge).child(Input::new(&self.address).appearance(false))
+                        field.child(badge).child(self.render_address_path(cx))
                     }),
             )
+            .children(self.render_page_actions(cx))
             .when_some(self.active_zoom(cx), |strip, level| {
                 strip.child(
                     div()
@@ -1600,6 +1643,9 @@ impl Render for Browser {
         }
         if let Some(menu) = self.render_page_menu(cx) {
             root = root.child(menu);
+        }
+        if let Some(panel) = self.render_address_panel(cx) {
+            root = root.child(panel);
         }
         if let Some((id, position)) = self.menu
             && let Some(tab) = self.tab(id)

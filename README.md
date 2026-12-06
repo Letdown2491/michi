@@ -17,6 +17,7 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away when the window gets narrow.
 - **Privacy and site data** beside the page, from the padlock: how the page reached you, what was blocked on it, what the site stores, and whether its data goes when you close its tab.
 - **Per-site settings** for zoom, permissions and stored data, each with a one-click Forget this site.
+- **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them.
 - Find in page, downloads with progress, desktop notifications, and tabs restored after a restart.
 
 ## Requirements
@@ -57,7 +58,7 @@ flatpak --user install -y --reinstall michi-local io.github.Letdown2491.michi
 | Ctrl+1 to Ctrl+8 | Go to that tab |
 | Ctrl+9 | Go to the last tab |
 | Ctrl+Shift+T | Reopen the tab closed last |
-| Ctrl+L | Go to the address bar |
+| Ctrl+L | Type an address |
 | Alt+Left, Alt+Right | Back or forward |
 | Ctrl+R | Reload |
 | Escape | Stop loading |

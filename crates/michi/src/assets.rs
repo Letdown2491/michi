@@ -26,6 +26,7 @@ icons!(
     "panel-left-open",
     "lock",
     "lock-open",
+    "rss",
     "chevron-up",
     "chevron-down",
     "search",

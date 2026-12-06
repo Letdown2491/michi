@@ -51,6 +51,10 @@ pub struct Tab {
     pub site_since: Option<(String, SystemTime)>,
     /// What the content blocker stopped on the page, by host.
     pub blocked: Blocked,
+    /// The next steps the page links to.
+    pub links: PageLinks,
+    /// The address `links` were read from.
+    pub links_for: String,
 }
 
 /// What the content blocker stopped on a page, by host, most first.
@@ -82,6 +86,64 @@ impl Blocked {
     }
 }
 
+/// The next steps a page offers in its own links: `rel="next"` and the
+/// like, feeds, and the same page in other languages.
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct PageLinks {
+    pub next: Option<Link>,
+    pub prev: Option<Link>,
+    pub up: Option<Link>,
+    pub feeds: Vec<Link>,
+    pub languages: Vec<Link>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
+#[serde(default)]
+pub struct Link {
+    pub url: String,
+    /// The link's title or text, if it has one.
+    pub title: String,
+    /// For a feed, its kind: "atom" or "rss"; for a language, its code.
+    pub kind: String,
+}
+
+impl PageLinks {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// Finds a page's links. It runs in a world of Michi's own, so the page
+/// can't interfere.
+pub const LINKS_SCRIPT: &str = r#"(() => {
+  const abs = (h) => { try { return new URL(h, document.baseURI).href; } catch { return null; } };
+  const ok = (u) => u && /^https?:/.test(u);
+  const text = (e) => (e.getAttribute("title") || e.textContent || "").trim().replace(/\s+/g, " ").slice(0, 80);
+  const one = (rel) => {
+    for (const e of document.querySelectorAll(`link[rel~="${rel}" i][href], a[rel~="${rel}" i][href]`)) {
+      const url = abs(e.getAttribute("href"));
+      if (ok(url) && url !== location.href) return { url, title: text(e), kind: "" };
+    }
+    return null;
+  };
+  const feeds = [], languages = [], seen = new Set();
+  for (const e of document.querySelectorAll('link[rel~="alternate" i][href]')) {
+    const url = abs(e.getAttribute("href"));
+    if (!ok(url) || seen.has(url)) continue;
+    const type = (e.getAttribute("type") || "").toLowerCase();
+    const lang = (e.getAttribute("hreflang") || "").trim();
+    const kind = type.includes("atom") ? "atom" : type.includes("rss") ? "rss" : "";
+    if (kind) { seen.add(url); feeds.push({ url, title: (e.getAttribute("title") || "").trim(), kind }); }
+    else if (lang && lang !== "x-default" && url !== location.href) {
+      const own = (document.documentElement.lang || "").toLowerCase();
+      if (own && lang.toLowerCase().split("-")[0] === own.split("-")[0]) continue;
+      seen.add(url); languages.push({ url, title: "", kind: lang });
+    }
+  }
+  return { next: one("next"), prev: one("prev") || one("previous"), up: one("up"), feeds: feeds.slice(0, 4), languages: languages.slice(0, 8) };
+})()"#;
+
 fn without_fragment(uri: &str) -> &str {
     uri.split_once('#').map_or(uri, |(page, _)| page)
 }
@@ -109,6 +171,8 @@ impl Tab {
             history_version: 0,
             site_since: None,
             blocked: Blocked::default(),
+            links: PageLinks::default(),
+            links_for: String::new(),
         }
     }
 
