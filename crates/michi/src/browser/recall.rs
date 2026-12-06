@@ -148,7 +148,7 @@ impl Browser {
                 title: format!("All history for “{typed}”"),
                 url: String::new(),
                 address: String::new(),
-                when: Some("michi:history".into()),
+                when: Some(super::history_page::HISTORY_URI.into()),
                 kept: false,
                 target: Target::AllHistory(typed.to_string()),
             });
@@ -225,8 +225,8 @@ impl Browser {
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(6.))
-                        .when(chosen, |row| row.bg(rgb(0x24231f)))
-                        .hover(|s| s.bg(rgb(0x24231f)))
+                        .when(chosen, |row| row.bg(rgb(POPOVER_ROW)))
+                        .hover(|s| s.bg(rgb(POPOVER_ROW)))
                         .child(icon)
                         .child(
                             div()

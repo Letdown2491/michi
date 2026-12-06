@@ -550,7 +550,7 @@ fn problem(problem: CertificateProblem) -> &'static str {
 
 /// How long until a certificate runs out: "61 days", or "expired".
 fn days_left(until: i64) -> String {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    let now = crate::history::now();
     match (until - now).div_euclid(86_400) {
         days if days < 0 => "expired".into(),
         0 => "less than a day".into(),

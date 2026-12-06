@@ -82,20 +82,21 @@ fn describe(links: &PageLinks) -> Vec<(String, String, &Link)> {
     };
     let mut all = Vec::new();
     if let Some(link) = &links.next {
-        all.push((titled("Next", link), "next".to_string(), link));
+        all.push((titled("Next", link), "next page".to_string(), link));
     }
     if let Some(link) = &links.prev {
-        all.push((titled("Previous", link), "prev".to_string(), link));
+        all.push((titled("Previous", link), "previous page".to_string(), link));
     }
     if let Some(link) = &links.up {
-        all.push((titled("Up", link), "up".to_string(), link));
+        all.push((titled("Up", link), "page above".to_string(), link));
     }
     for link in &links.feeds {
         let label = if link.title.is_empty() { "Feed".to_string() } else { format!("Feed: {}", link.title) };
-        all.push((label, format!("alternate · {}", link.kind), link));
+        let kind = if link.kind == "atom" { "Atom feed" } else { "RSS feed" };
+        all.push((label, kind.to_string(), link));
     }
     for link in &links.languages {
-        all.push((format!("Read in {}", language(&link.kind)), format!("alternate · {}", link.kind), link));
+        all.push((format!("Read in {}", language(&link.kind)), link.kind.to_ascii_lowercase(), link));
     }
     all
 }
@@ -171,7 +172,7 @@ impl Browser {
             let url = url.to_string();
             div()
                 .id(id)
-                .tooltip(super::tooltip::tip(label))
+                .tooltip(super::tooltip::plain(label))
                 .h(px(32.))
                 .min_w(px(32.))
                 .flex()
@@ -262,7 +263,7 @@ impl Browser {
                         .gap(px(12.))
                         .p(px(10.))
                         .rounded(px(6.))
-                        .hover(|s| s.bg(rgb(0x24231f)))
+                        .hover(|s| s.bg(rgb(POPOVER_ROW)))
                         .child(div().min_w_0().truncate().child(label))
                         .child(
                             div()
@@ -295,7 +296,7 @@ impl Browser {
                 .px(px(10.))
                 .py(px(6.))
                 .rounded(px(6.))
-                .bg(rgb(0x24231f))
+                .bg(rgb(POPOVER_ROW))
                 .hover(|s| s.bg(rgb(SELECTED)))
                 .child(uri)
                 .on_click(cx.listener(move |b, _, window, cx| {
@@ -318,7 +319,11 @@ impl Browser {
             .child(screen("screen-bookmarks", super::history_page::BOOKMARKS_URI))
             .child(screen("screen-settings", SETTINGS_URI))
             .when(on_web, |footer| footer.child(screen("screen-privacy", PRIVACY_URI)))
-            .child(div().ml_auto().py(px(6.)).text_color(rgb(MUTED)).child("Enter opens · Ctrl+D bookmarks this page"));
+            .child(div().ml_auto().py(px(6.)).text_color(rgb(MUTED)).child(if on_web {
+                "Enter opens · Ctrl+D bookmarks this page"
+            } else {
+                "Enter opens"
+            }));
 
         let panel = div()
             .id("address-panel")
@@ -352,7 +357,7 @@ impl Browser {
                         .items_start()
                         .px(px(24.))
                         .py(px(56.))
-                        .bg(rgba(0x0c0c0bb8))
+                        .bg(rgba(SCRIM))
                         .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
                             let key = event.keystroke.key.as_str();
                             if key == "escape" {
@@ -417,10 +422,10 @@ mod tests {
         assert_eq!(
             described,
             [
-                ("Next: The soft overcomes the hard".to_string(), "next".to_string()),
-                ("Up".to_string(), "up".to_string()),
-                ("Feed".to_string(), "alternate · atom".to_string()),
-                ("Read in Japanese".to_string(), "alternate · ja".to_string()),
+                ("Next: The soft overcomes the hard".to_string(), "next page".to_string()),
+                ("Up".to_string(), "page above".to_string()),
+                ("Feed".to_string(), "Atom feed".to_string()),
+                ("Read in Japanese".to_string(), "ja".to_string()),
             ]
         );
     }

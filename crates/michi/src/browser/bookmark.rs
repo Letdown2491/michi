@@ -17,6 +17,10 @@ pub(super) struct BookmarkEditor {
     entry: i64,
     name: Entity<InputState>,
     tag: Entity<InputState>,
+    /// The bookmark's tags, and every tag in use, most used first: read
+    /// when they change rather than each time the window is drawn.
+    tags: Vec<String>,
+    all_tags: Vec<String>,
 }
 
 impl Browser {
@@ -26,11 +30,16 @@ impl Browser {
         if self.bookmark_editor.is_some() {
             return self.close_bookmark(window, cx);
         }
-        let entry = match tab.bookmark {
+        // While a page loads, the bookmark known is still the last page's.
+        let known = if tab.loading { self.history.bookmark_for(&tab.uri) } else { tab.bookmark };
+        // It would open under a screen, out of sight.
+        self.close_screen(window, cx);
+        let Some(tab) = self.tab(self.active) else { return };
+        let entry = match known {
             Some(entry) => entry,
             None => match self.history.bookmark(&tab.uri, &tab.title, crate::history::now()) {
                 Ok(entry) => entry,
-                Err(error) => return log::warn!("couldn't bookmark the page: {error}"),
+                Err(error) => return crate::store::tell(format!("Michi couldn't bookmark the page: {error}")),
             },
         };
         if let Some(tab) = self.tab_mut(self.active) {
@@ -42,14 +51,11 @@ impl Browser {
             input.set_value(current, window, cx);
             input
         });
-        cx.subscribe_in(&name, window, |browser, input, event: &InputEvent, window, cx| match event {
-            InputEvent::Change => {
-                if let Some(editor) = &browser.bookmark_editor {
-                    browser.history.set_name(editor.entry, &input.read(cx).value()).ok();
-                }
+        // The name is kept as the popover closes, not with every key.
+        cx.subscribe_in(&name, window, |browser, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                browser.close_bookmark(window, cx);
             }
-            InputEvent::PressEnter { .. } => browser.close_bookmark(window, cx),
-            _ => {}
         })
         .detach();
         let tag = cx.new(|cx| InputState::new(window, cx).placeholder("Add a tag"));
@@ -74,20 +80,40 @@ impl Browser {
         })
         .detach();
         tag.update(cx, |input, cx| input.focus(window, cx));
-        self.bookmark_editor = Some(BookmarkEditor { entry, name, tag });
+        self.bookmark_editor = Some(BookmarkEditor { entry, name, tag, tags: Vec::new(), all_tags: Vec::new() });
+        self.read_bookmark_tags();
         cx.notify();
+    }
+
+    fn read_bookmark_tags(&mut self) {
+        let Some(editor) = &mut self.bookmark_editor else { return };
+        editor.tags = self.history.entry(editor.entry).map(|entry| entry.tags).unwrap_or_default();
+        editor.all_tags = self.history.tags().into_iter().map(|(tag, _)| tag).collect();
+    }
+
+    /// Keeps the name typed.
+    pub(super) fn keep_bookmark_name(&self, cx: &Context<Self>) {
+        let Some(editor) = &self.bookmark_editor else { return };
+        let name = editor.name.read(cx).value();
+        if let Err(error) = self.history.set_name(editor.entry, &name) {
+            crate::store::tell(format!("Michi couldn't name the bookmark: {error}"));
+        }
     }
 
     fn add_tags(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = &self.bookmark_editor else { return };
         for tag in typed.split(',') {
-            self.history.add_tag(editor.entry, tag).ok();
+            if let Err(error) = self.history.add_tag(editor.entry, tag) {
+                crate::store::tell(format!("Michi couldn't tag the bookmark: {error}"));
+            }
         }
         editor.tag.update(cx, |input, cx| input.set_value("", window, cx));
+        self.read_bookmark_tags();
         cx.notify();
     }
 
     pub(super) fn close_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.keep_bookmark_name(cx);
         if self.bookmark_editor.take().is_some() {
             self.page_focus.focus(window, cx);
             self.refresh_history_page(cx);
@@ -98,7 +124,7 @@ impl Browser {
     fn remove_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.bookmark_editor.take() else { return };
         if let Err(error) = self.history.unbookmark(editor.entry) {
-            log::warn!("couldn't remove the bookmark: {error}");
+            crate::store::tell(format!("Michi couldn't remove the bookmark: {error}"));
         }
         for tab in &mut self.tabs {
             if tab.bookmark == Some(editor.entry) {
@@ -113,7 +139,8 @@ impl Browser {
     /// The bookmark in the address bar: filled when the page is bookmarked.
     pub(super) fn render_bookmark_button(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let tab = self.tab(self.active).filter(|tab| michi_engine::url::is_web(&tab.uri))?;
-        let kept = tab.bookmark.is_some();
+        // While a page loads, the bookmark known is still the last page's.
+        let kept = if tab.loading { self.history.bookmark_for(&tab.uri).is_some() } else { tab.bookmark.is_some() };
         Some(
             div()
                 .id("bookmark-page")
@@ -142,15 +169,13 @@ impl Browser {
 
     pub(super) fn render_bookmark_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = self.bookmark_editor.as_ref()?;
-        let entry = self.history.entry(editor.entry)?;
         let typed = editor.tag.read(cx).value().trim().to_lowercase();
-        let suggestions: Vec<String> = self
-            .history
-            .tags()
-            .into_iter()
-            .map(|(tag, _)| tag)
-            .filter(|tag| !entry.tags.contains(tag) && (typed.is_empty() || tag.contains(&typed)))
+        let suggestions: Vec<String> = editor
+            .all_tags
+            .iter()
+            .filter(|tag| !editor.tags.contains(tag) && (typed.is_empty() || tag.contains(&typed)))
             .take(8)
+            .cloned()
             .collect();
         let page = self.page_bounds.get();
         let beside = if self.privacy.is_some() { px(super::privacy::WIDTH) } else { px(0.) };
@@ -171,7 +196,7 @@ impl Browser {
                 .text_size(px(14.))
                 .child(Input::new(input).appearance(false))
         };
-        let tags = entry.tags.iter().map(|tag| {
+        let tags = editor.tags.iter().map(|tag| {
             let removed = tag.clone();
             div()
                 .id(("bookmark-tag", tag_id(tag)))
@@ -189,9 +214,12 @@ impl Browser {
                 .child(svg().path("icons/close.svg").size(px(11.)).text_color(rgb(MUTED)))
                 .cursor_pointer()
                 .on_click(cx.listener(move |b, _, _, cx| {
-                    if let Some(editor) = &b.bookmark_editor {
-                        b.history.remove_tag(editor.entry, &removed).ok();
+                    if let Some(editor) = &b.bookmark_editor
+                        && let Err(error) = b.history.remove_tag(editor.entry, &removed)
+                    {
+                        crate::store::tell(format!("Michi couldn't remove the tag: {error}"));
                     }
+                    b.read_bookmark_tags();
                     cx.notify();
                 }))
         });
@@ -283,7 +311,7 @@ impl Browser {
                         .items_start()
                         .pt(px(8.))
                         .pr(px(12.))
-                        .bg(rgba(0x0c0c0b66))
+                        .bg(rgba(SCRIM_LIGHT))
                         .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
                             if event.keystroke.key == "escape" {
                                 b.close_bookmark(window, cx);

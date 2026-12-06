@@ -1154,7 +1154,7 @@ impl Browser {
                 let Some(id) = id else { return err(reply, "No tab with that id") };
                 let details = arg(args, 1);
                 if details["active"].as_bool() == Some(true) || details["selected"].as_bool() == Some(true) {
-                    self.activate(id, window, cx);
+                    self.activate_behind(id, window, cx);
                 }
                 if let Some(url) = details["url"].as_str() {
                     let url = match openable(url, &extension) {
@@ -1624,7 +1624,7 @@ impl Browser {
         self.place_next_to(id, self.active);
         if active {
             self.close_popup(cx);
-            self.activate(id, window, cx);
+            self.activate_behind(id, window, cx);
         }
         cx.notify();
         Some(id)
@@ -1910,7 +1910,7 @@ impl Browser {
                 let click_host = host.clone();
                 div()
                     .id(gpui::SharedString::from(format!("extension-{host}")))
-                    .when(!open, |b| b.tooltip(super::tooltip::tip(extension.name.clone())))
+                    .when(!open, |b| b.tooltip(super::tooltip::plain(extension.name.clone())))
                     .relative()
                     .size(px(32.))
                     .flex()

@@ -32,6 +32,7 @@ impl Browser {
     pub(super) fn show_screen(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
         self.close_find(&super::CloseFind, window, cx);
         self.address_open = false;
+        self.keep_bookmark_name(cx);
         self.bookmark_editor = None;
         self.menu = None;
         self.page_menu = None;
@@ -89,7 +90,7 @@ impl Browser {
             .rounded(px(12.))
             .border_1()
             .overflow_hidden();
-        let scrim = div().justify_center().bg(rgba(0x0c0c0bb8));
+        let scrim = div().justify_center().bg(rgba(SCRIM));
         let panel = panel
             .id("screen-panel")
             .relative()

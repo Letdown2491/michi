@@ -1,4 +1,4 @@
-//! The settings page, shown in its own tab at `michi:settings`.
+//! The settings screen, shown over the page at `michi:settings`.
 //!
 //! It's drawn with Michi's own controls rather than gpui-kit's settings
 //! component, so its type and controls match the rest of the browser.
@@ -21,7 +21,7 @@ use crate::history::History;
 use crate::settings::{self, Choice, Search, SettingsStore};
 use crate::sites::{self, Decision, Site, SiteStore, permission_title};
 
-/// The address of the settings tab.
+/// The settings screen's address.
 pub(super) const SETTINGS_URI: &str = "michi:settings";
 
 /// Facts for the About page, gathered when Michi starts.

@@ -529,7 +529,18 @@ impl Browser {
         }
         let pinned_ids: Vec<u64> = browser.tabs.iter().map(|tab| tab.id).collect();
         let mut open_ids = Vec::new();
-        // Screens were tabs before they were shown over the page.
+        // Screens were tabs before they were shown over the page. They're
+        // dropped, and the tab that was shown is counted without them.
+        let active = match session.active {
+            Active::Open(index) => {
+                let screens_before = session.open.iter().take(index).filter(|saved| is_screen_uri(&saved.url)).count();
+                match session.open.get(index) {
+                    Some(saved) if is_screen_uri(&saved.url) => Active::None,
+                    _ => Active::Open(index - screens_before),
+                }
+            }
+            other => other,
+        };
         for saved in session.open.into_iter().filter(|saved| !is_screen_uri(&saved.url)) {
             let mut tab = Tab::new(browser.take_id());
             tab.uri = saved.url;
@@ -544,7 +555,7 @@ impl Browser {
             open_ids.push(tab.id);
             browser.tabs.push(tab);
         }
-        let restored = match session.active {
+        let restored = match active {
             Active::Pinned(index) => pinned_ids.get(index).copied(),
             Active::Open(index) => open_ids.get(index).copied(),
             Active::None => None,
@@ -564,10 +575,8 @@ impl Browser {
                 Some(id) => browser.activate(id, window, cx),
                 None => browser.new_tab(&NewTab, window, cx),
             }
-            if uris.iter().any(|uri| uri == SETTINGS_URI) {
-                browser.open_settings(&OpenSettings, window, cx);
-            } else if let Some(view) = uris.iter().find_map(|uri| screen_view(uri)) {
-                browser.open_history_view(view, window, cx);
+            if let Some(uri) = uris.iter().find(|uri| is_screen_uri(uri)) {
+                browser.show_michi_address(uri, window, cx);
             }
         }
 
@@ -785,10 +794,32 @@ impl Browser {
         self.tabs.insert(at, tab);
     }
 
+    /// Shows one of Michi's own addresses: a screen, or the privacy panel,
+    /// which is about the page shown, whatever site it names.
+    fn show_michi_address(&mut self, uri: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if uri == SETTINGS_URI {
+            self.open_settings(&OpenSettings, window, cx);
+        } else if let Some(view) = screen_view(uri) {
+            self.open_history_view(view, window, cx);
+        } else if is_privacy_uri(uri) {
+            self.show_address(window, cx);
+            self.open_privacy(window, cx);
+        }
+    }
+
+    /// Switches to a tab that a page or an extension opened, leaving a
+    /// screen that's open where it is: the reader didn't ask to leave it.
+    pub(super) fn activate_behind(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let screen = self.screen;
+        self.activate(id, window, cx);
+        self.screen = screen;
+    }
+
     fn activate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.page_menu = None;
         self.address_open = false;
+        self.keep_bookmark_name(cx);
         self.bookmark_editor = None;
         self.screen = None;
         if id != self.active {
@@ -909,19 +940,9 @@ impl Browser {
             address_for(&typed, settings::get(cx).search_template())
         };
         let Some(uri) = uri else { return };
-        if uri == SETTINGS_URI {
+        if is_screen_uri(&uri) {
             self.address_shown.clear();
-            return self.open_settings(&OpenSettings, window, cx);
-        }
-        if let Some(view) = screen_view(&uri) {
-            self.address_shown.clear();
-            return self.open_history_view(view, window, cx);
-        }
-        if uri == privacy::PRIVACY_URI || uri.starts_with(&format!("{}?", privacy::PRIVACY_URI)) {
-            // The panel is about the page shown, whatever site it names.
-            self.address_shown.clear();
-            self.show_address(window, cx);
-            return self.open_privacy(window, cx);
+            return self.show_michi_address(&uri, window, cx);
         }
         if let Some(page) = self.active_page() {
             page.load_uri(&uri);
@@ -929,7 +950,7 @@ impl Browser {
                 tab.uri = uri;
             }
         } else {
-            // An empty tab, or the settings tab, becomes a web page.
+            // An empty tab becomes a web page.
             if let Some(tab) = self.tab_mut(self.active) {
                 tab.uri = uri;
                 tab.title = SharedString::default();
@@ -1135,7 +1156,7 @@ impl Browser {
                         _ => self.pinned_count(),
                     };
                     self.tabs.insert(at, tab);
-                    self.activate(id, window, cx);
+                    self.activate_behind(id, window, cx);
                 }
                 PageEvent::CloseRequested(id) => self.close(id, window, cx),
                 PageEvent::OpenLink { uri, opener, switch } => match self.open_tab(Some(&uri), cx) {
@@ -1383,6 +1404,8 @@ impl Browser {
     }
 
     fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
+        // It would open under a screen, out of sight.
+        self.close_screen(window, cx);
         self.close_find(&CloseFind, window, cx);
         self.address_open = true;
         self.recall = Default::default();
@@ -1495,16 +1518,27 @@ fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
     }
 }
 
-/// A tab's icon: the site's own, or a letter tile standing in for it.
 /// The dot on a pinned tab whose page counts something unread in its title.
 fn unread_dot(right: f32) -> gpui::Div {
     div().absolute().top(px(6.)).right(px(right)).size(px(6.)).rounded(px(3.)).bg(rgb(WARNING))
 }
 
 fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
-    match &tab.icon {
-        // A dark icon on a light tile, so it shows on the dark tab list.
-        Some(icon) if tab.icon_dark => div()
+    let uri = if tab.uri.is_empty() { tab.pinned.as_deref().unwrap_or_default() } else { &tab.uri };
+    site_icon(tab.icon.clone().map(|icon| (icon, tab.icon_dark)), uri, &tab.label(), size)
+}
+
+/// A site's icon, given it and whether it's dark, or a letter tile
+/// standing in for it.
+fn site_icon(
+    icon: Option<(std::sync::Arc<gpui::RenderImage>, bool)>,
+    uri: &str,
+    title: &str,
+    size: f32,
+) -> gpui::AnyElement {
+    match icon {
+        // A dark icon on a light tile, so it shows on Michi's dark colours.
+        Some((icon, true)) => div()
             .size(px(size))
             .flex_shrink_0()
             .flex()
@@ -1512,19 +1546,21 @@ fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
             .justify_center()
             .rounded(px(size * 0.22))
             .bg(rgb(ICON_TILE))
-            .child(gpui::img(icon.clone()).size(px(size * 0.8)))
+            .child(gpui::img(icon).size(px(size * 0.8)))
             .into_any_element(),
-        Some(icon) => gpui::img(icon.clone()).size(px(size)).flex_shrink_0().into_any_element(),
-        None => {
-            let uri = if tab.uri.is_empty() { tab.pinned.as_deref().unwrap_or_default() } else { &tab.uri };
-            site_tile(uri, &tab.label(), size).into_any_element()
-        }
+        Some((icon, false)) => gpui::img(icon).size(px(size)).flex_shrink_0().into_any_element(),
+        None => site_tile(uri, title, size).into_any_element(),
     }
 }
 
-/// Whether an address is one of Michi's own screens.
+/// Whether an address is one of Michi's own, shown over the page rather
+/// than loaded in a tab.
 fn is_screen_uri(uri: &str) -> bool {
-    uri == SETTINGS_URI || screen_view(uri).is_some()
+    uri == SETTINGS_URI || screen_view(uri).is_some() || is_privacy_uri(uri)
+}
+
+fn is_privacy_uri(uri: &str) -> bool {
+    uri == privacy::PRIVACY_URI || uri.starts_with(&format!("{}?", privacy::PRIVACY_URI))
 }
 
 /// The view of the History screen an address asks for.
@@ -1616,7 +1652,7 @@ impl Render for Browser {
                 )
             })
             .child(if loading {
-                icon_button("reload", "icons/close.svg", "Stop").on_click(cx.listener(|b, _, _, cx| {
+                icon_button("reload", "icons/close.svg", "Stop (Esc)").on_click(cx.listener(|b, _, _, cx| {
                     if let Some(page) = b.active_page() {
                         page.stop_loading();
                     }
@@ -1688,7 +1724,7 @@ impl Render for Browser {
                                 .rounded(px(5.))
                                 .pr(px(4.))
                                 .hover(|s| s.bg(rgb(SELECTED)))
-                                .tooltip(tooltip::tip("Site info and privacy"))
+                                .tooltip(tooltip::tip("Privacy and site data"))
                                 .on_click(
                                     cx.listener(|b, _: &gpui::ClickEvent, window, cx| b.toggle_privacy(window, cx)),
                                 )
@@ -1792,70 +1828,75 @@ impl Render for Browser {
             })
             .child(host);
 
-        let mut root = div()
-            .size_full()
-            .flex()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
-            .text_size(px(13.))
-            .font_family(FONT)
-            // Escape puts away a screen over the page, wherever the focus is.
-            .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && b.screen.is_some() {
-                    // An open dropdown closes first.
-                    if !b.settings_page.update(cx, |page, cx| page.close_menu(cx)) {
-                        b.close_screen(window, cx);
+        let mut root =
+            div()
+                .size_full()
+                .flex()
+                .bg(rgb(BG))
+                .text_color(rgb(TEXT))
+                .text_size(px(13.))
+                .font_family(FONT)
+                // Escape puts away a screen over the page, wherever the focus is.
+                .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && b.screen.is_some() {
+                        // An open dropdown closes first.
+                        if !b.settings_page.update(cx, |page, cx| page.close_menu(cx)) {
+                            b.close_screen(window, cx);
+                        }
+                        cx.stop_propagation();
                     }
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(Self::new_tab))
-            .on_action(cx.listener(Self::focus_address))
-            .on_action(cx.listener(|b, _: &CloseTab, w, cx| b.close(b.active, w, cx)))
-            .on_action(cx.listener(|b, _: &NextTab, w, cx| b.step(1, w, cx)))
-            .on_action(cx.listener(|b, _: &PreviousTab, w, cx| b.step(-1, w, cx)))
-            .on_action(cx.listener(|b, action: &SelectTab, w, cx| {
-                if let Some(id) = b.tabs.get(action.0).map(|tab| tab.id) {
-                    b.activate(id, w, cx);
-                }
-            }))
-            .on_action(cx.listener(|b, _: &LastTab, w, cx| {
-                if let Some(id) = b.tabs.last().map(|tab| tab.id) {
-                    b.activate(id, w, cx);
-                }
-            }))
-            .on_action(cx.listener(Self::reopen_tab))
-            .on_action(cx.listener(Self::reload))
-            .on_action(cx.listener(Self::back))
-            .on_action(cx.listener(Self::forward))
-            .on_action(cx.listener(Self::toggle_sidebar))
-            .on_action(cx.listener(Self::open_find))
-            .on_action(cx.listener(Self::find_next))
-            .on_action(cx.listener(Self::find_previous))
-            .on_action(cx.listener(Self::zoom_in))
-            .on_action(cx.listener(Self::zoom_out))
-            .on_action(cx.listener(Self::zoom_reset))
-            .on_action(cx.listener(Self::open_settings))
-            .on_action(cx.listener(Self::open_history))
-            .on_action(cx.listener(Self::open_bookmarks))
-            .on_action(cx.listener(Self::bookmark_page))
-            .capture_key_down(cx.listener(|browser, event: &KeyDownEvent, window, cx| {
-                if browser.extension_shortcut(event, window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-            .child(sidebar)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(strip)
-                    .child(progress_bar)
-                    .children(render_save_problem(cx))
-                    .child(div().flex_1().min_h_0().flex().child(page_area).children(privacy)),
-            );
+                }))
+                .on_action(cx.listener(Self::new_tab))
+                .on_action(cx.listener(Self::focus_address))
+                // With a screen over the page, Ctrl+W puts the screen away, as
+                // it did when screens were tabs.
+                .on_action(cx.listener(|b, _: &CloseTab, w, cx| {
+                    if b.screen.is_some() { b.close_screen(w, cx) } else { b.close(b.active, w, cx) }
+                }))
+                .on_action(cx.listener(|b, _: &NextTab, w, cx| b.step(1, w, cx)))
+                .on_action(cx.listener(|b, _: &PreviousTab, w, cx| b.step(-1, w, cx)))
+                .on_action(cx.listener(|b, action: &SelectTab, w, cx| {
+                    if let Some(id) = b.tabs.get(action.0).map(|tab| tab.id) {
+                        b.activate(id, w, cx);
+                    }
+                }))
+                .on_action(cx.listener(|b, _: &LastTab, w, cx| {
+                    if let Some(id) = b.tabs.last().map(|tab| tab.id) {
+                        b.activate(id, w, cx);
+                    }
+                }))
+                .on_action(cx.listener(Self::reopen_tab))
+                .on_action(cx.listener(Self::reload))
+                .on_action(cx.listener(Self::back))
+                .on_action(cx.listener(Self::forward))
+                .on_action(cx.listener(Self::toggle_sidebar))
+                .on_action(cx.listener(Self::open_find))
+                .on_action(cx.listener(Self::find_next))
+                .on_action(cx.listener(Self::find_previous))
+                .on_action(cx.listener(Self::zoom_in))
+                .on_action(cx.listener(Self::zoom_out))
+                .on_action(cx.listener(Self::zoom_reset))
+                .on_action(cx.listener(Self::open_settings))
+                .on_action(cx.listener(Self::open_history))
+                .on_action(cx.listener(Self::open_bookmarks))
+                .on_action(cx.listener(Self::bookmark_page))
+                .capture_key_down(cx.listener(|browser, event: &KeyDownEvent, window, cx| {
+                    if browser.extension_shortcut(event, window, cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(sidebar)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(strip)
+                        .child(progress_bar)
+                        .children(render_save_problem(cx))
+                        .child(div().flex_1().min_h_0().flex().child(page_area).children(privacy)),
+                );
 
         root = root.children(self.render_overlays(window));
         if let Some(popup) = self.render_popup(window, cx) {
@@ -2135,7 +2176,7 @@ impl Browser {
         let pinned = self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
             let id = tab.id;
             cell(("pinned", id).into(), id == self.active)
-                .tooltip(tooltip::tip(tab_tip(tab)))
+                .tooltip(tooltip::plain(tab_tip(tab)))
                 .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
                 .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)))
@@ -2155,7 +2196,7 @@ impl Browser {
             let active = id == self.active;
             let aged = !active && crate::tabs::age(tab.seen, now).is_some();
             cell(("tab", id).into(), active)
-                .tooltip(tooltip::tip(tab_tip(tab)))
+                .tooltip(tooltip::plain(tab_tip(tab)))
                 .relative()
                 .when(active, |c| {
                     c.child(

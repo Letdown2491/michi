@@ -38,13 +38,20 @@ impl Render for Tip {
     }
 }
 
-/// A tooltip saying `text`. A key in brackets at its end, as in
-/// "Back (Alt+Left)", is shown apart, in the key's own type.
-pub(super) fn tip(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+/// A tooltip saying `text`, which a page or an extension named: brackets
+/// in it, as in "Inbox (3)", are its own, not a key.
+pub(super) fn plain(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text: SharedString = text.into();
+    move |_, cx| cx.new(|_| Tip { text: text.clone(), key: None }).into()
+}
+
+/// A tooltip for one of Michi's own buttons, saying `text`. A key in
+/// brackets at its end, as in "Back (Alt+Left)", is shown apart, in the
+/// key's own type.
+pub(super) fn tip(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let (text, key) = match text.strip_suffix(')').and_then(|rest| rest.rsplit_once(" (")) {
         Some((name, key)) => (SharedString::from(name.to_string()), Some(SharedString::from(key.to_string()))),
-        None => (text, None),
+        None => (SharedString::from(text), None),
     };
     move |_, cx| cx.new(|_| Tip { text: text.clone(), key: key.clone() }).into()
 }

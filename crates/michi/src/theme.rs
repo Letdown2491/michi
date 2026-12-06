@@ -48,6 +48,13 @@ pub const FIELD_LINE: u32 = 0x34332f;
 pub const FIELD_HOVER: u32 = 0x262522;
 pub const FIELD_HOVER_LINE: u32 = 0x4a4843;
 
+/// A chosen row in a popover's list, and one under the pointer.
+pub const POPOVER_ROW: u32 = 0x24231f;
+/// The shade over the page under a panel in the middle of it.
+pub const SCRIM: u32 = 0x0c0c0bb8;
+/// The lighter shade under a small popover.
+pub const SCRIM_LIGHT: u32 = 0x0c0c0b66;
+
 /// A button in a popover, such as a permission question: the primary one
 /// filled, the others outlined.
 pub fn popover_button(
