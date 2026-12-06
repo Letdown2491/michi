@@ -758,7 +758,7 @@ fn day_label(secs: i64, now: i64) -> String {
 }
 
 /// When an entry was visited, as its row shows it.
-fn time_label(secs: i64, now: i64) -> String {
+pub(super) fn time_label(secs: i64, now: i64) -> String {
     let same_year = local(secs).map(|d| d.year()) == local(now).map(|d| d.year());
     match days_ago(secs, now) {
         ..=1 => format(secs, "%H:%M"),

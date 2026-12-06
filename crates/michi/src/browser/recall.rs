@@ -1,0 +1,240 @@
+//! What the address panel offers besides the address: with nothing new
+//! typed, the pages read in this tab; as you type, open tabs, then
+//! bookmarks, then History.
+
+use gpui::{AnyElement, Context, ParentElement, Styled, Window, div, prelude::*, px, rgb};
+
+use super::Browser;
+use crate::history::Filter;
+use crate::theme::*;
+
+/// The most results shown in each group.
+const MOST: usize = 5;
+
+/// Where a result goes.
+#[derive(Clone, PartialEq, Debug)]
+pub(super) enum Target {
+    /// Switch to this open tab.
+    Tab(u64),
+    /// Bring back this History entry's tab.
+    Entry(i64),
+    /// Go to this page in the tab shown.
+    Page(String),
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Found {
+    pub title: String,
+    pub address: String,
+    pub when: Option<String>,
+    pub target: Target,
+}
+
+/// The results for what's typed, in groups.
+#[derive(Default)]
+pub(super) struct Recall {
+    /// What they're for: the typed text, or empty for the tab's trail.
+    pub typed: Option<String>,
+    pub groups: Vec<(&'static str, Vec<Found>)>,
+    /// The result chosen with the arrow keys, counting through the groups.
+    pub chosen: Option<usize>,
+}
+
+impl Recall {
+    fn all(&self) -> impl Iterator<Item = &Found> {
+        self.groups.iter().flat_map(|(_, found)| found)
+    }
+
+    fn len(&self) -> usize {
+        self.all().count()
+    }
+}
+
+impl Browser {
+    /// What's typed, unless it's still the address shown.
+    fn typed_search(&self, cx: &Context<Self>) -> String {
+        let typed = self.address.read(cx).value().trim().to_string();
+        if typed == michi_engine::url::display(&self.address_shown) { String::new() } else { typed }
+    }
+
+    /// Brings the results up to date with what's typed.
+    pub(super) fn update_recall(&mut self, cx: &mut Context<Self>) {
+        let typed = self.typed_search(cx);
+        if self.recall.typed.as_deref() == Some(typed.as_str()) {
+            return;
+        }
+        let groups = if typed.is_empty() { self.trail() } else { self.search_everywhere(&typed) };
+        self.recall = Recall { typed: Some(typed), groups, chosen: None };
+    }
+
+    /// The pages read in the tab shown, newest first, but the page itself.
+    fn trail(&self) -> Vec<(&'static str, Vec<Found>)> {
+        let Some(tab) = self.tab(self.active) else { return Vec::new() };
+        let Some(entry) = tab.entry else { return Vec::new() };
+        let now = crate::history::now();
+        let pages: Vec<Found> = self
+            .history
+            .pages(entry)
+            .into_iter()
+            .rev()
+            .filter(|page| page.url != tab.uri)
+            .take(8)
+            .map(|page| Found {
+                title: if page.title.is_empty() { page.url.clone() } else { page.title },
+                address: michi_engine::url::display(&page.url),
+                when: Some(when(page.at, now)),
+                target: Target::Page(page.url),
+            })
+            .collect();
+        if pages.is_empty() { Vec::new() } else { vec![("EARLIER IN THIS TAB", pages)] }
+    }
+
+    fn search_everywhere(&self, typed: &str) -> Vec<(&'static str, Vec<Found>)> {
+        let words: Vec<String> = typed.to_lowercase().split_whitespace().map(String::from).collect();
+        let matches = |text: &str| {
+            let text = text.to_lowercase();
+            words.iter().all(|word| text.contains(word.as_str()))
+        };
+        // Open tabs, the one looked at last first.
+        let mut tabs: Vec<&crate::tabs::Tab> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != self.active && !tab.is_screen() && !tab.uri.is_empty())
+            .filter(|tab| matches(&format!("{} {}", tab.title, tab.uri)))
+            .collect();
+        tabs.sort_by_key(|tab| std::cmp::Reverse(tab.seen));
+        let open_entries: Vec<i64> = self.tabs.iter().filter_map(|tab| tab.entry).collect();
+        let tabs: Vec<Found> = tabs
+            .into_iter()
+            .take(MOST)
+            .map(|tab| Found {
+                title: tab.label().to_string(),
+                address: michi_engine::url::display(&tab.uri),
+                when: Some(if tab.pinned.is_some() { "pinned".into() } else { "open".into() }),
+                target: Target::Tab(tab.id),
+            })
+            .collect();
+        let now = crate::history::now();
+        let found = self.history.entries(&Filter { query: typed.to_string(), limit: 60, ..Default::default() });
+        let as_found = |entry: &crate::history::Entry| Found {
+            title: entry.title.clone(),
+            address: michi_engine::url::display(&entry.url),
+            when: Some(when(entry.visited, now)),
+            target: Target::Entry(entry.id),
+        };
+        let bookmarks: Vec<Found> = found.iter().filter(|e| e.kept).take(MOST).map(as_found).collect();
+        let history: Vec<Found> =
+            found.iter().filter(|e| !e.kept && !open_entries.contains(&e.id)).take(MOST).map(as_found).collect();
+        [("OPEN TABS", tabs), ("BOOKMARKS", bookmarks), ("HISTORY", history)]
+            .into_iter()
+            .filter(|(_, found)| !found.is_empty())
+            .collect()
+    }
+
+    /// Moves the choice through the results with the arrow keys. Gives
+    /// whether the key was for that.
+    pub(super) fn choose_with_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        let len = self.recall.len();
+        if len == 0 {
+            return false;
+        }
+        self.recall.chosen = match (key, self.recall.chosen) {
+            ("down", None) => Some(0),
+            ("down", Some(i)) => Some((i + 1).min(len - 1)),
+            ("up", Some(0)) => None,
+            ("up", Some(i)) => Some(i - 1),
+            _ => return false,
+        };
+        cx.notify();
+        true
+    }
+
+    /// Goes where the chosen result goes. Gives whether one was chosen.
+    pub(super) fn go_to_chosen(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(found) = self.recall.chosen.and_then(|i| self.recall.all().nth(i)).cloned() else { return false };
+        self.go_to_found(found.target, window, cx);
+        true
+    }
+
+    fn go_to_found(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_address(window, cx);
+        match target {
+            Target::Tab(id) => self.activate(id, window, cx),
+            Target::Entry(entry) => self.reopen_entry(entry, window, cx),
+            Target::Page(url) => self.follow(url, window, cx),
+        }
+    }
+
+    pub(super) fn render_recall(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.recall.groups.is_empty() {
+            return None;
+        }
+        let mut index = 0;
+        let mut column = div().px(px(20.)).py(px(14.)).flex().flex_col().gap(px(14.));
+        for (heading, found) in &self.recall.groups {
+            let mut list = div().flex().flex_col().gap(px(2.));
+            for result in found {
+                let chosen = self.recall.chosen == Some(index);
+                let target = result.target.clone();
+                list = list.child(
+                    div()
+                        .id(("recall", index))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(6.))
+                        .when(chosen, |row| row.bg(rgb(0x24231f)))
+                        .hover(|s| s.bg(rgb(0x24231f)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(div().truncate().text_color(rgb(TEXT_STRONG)).child(result.title.clone()))
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_family(MONO)
+                                        .text_size(px(11.))
+                                        .text_color(rgb(MUTED))
+                                        .child(result.address.clone()),
+                                ),
+                        )
+                        .children(result.when.clone().map(|when| {
+                            div()
+                                .flex_shrink_0()
+                                .font_family(MONO)
+                                .text_size(px(11.))
+                                .text_color(rgb(MUTED))
+                                .child(when)
+                        }))
+                        .on_click(cx.listener(move |b, _, window, cx| b.go_to_found(target.clone(), window, cx))),
+                );
+                index += 1;
+            }
+            column = column.child(
+                div()
+                    .child(
+                        div()
+                            .mb(px(8.))
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(rgb(MUTED))
+                            .child(*heading),
+                    )
+                    .child(list),
+            );
+        }
+        Some(column.border_b_1().border_color(rgb(EDGE)).into_any_element())
+    }
+}
+
+/// When something was, recently in words and before that as a date.
+fn when(secs: i64, now: i64) -> String {
+    let ago = (now - secs).max(0);
+    if ago < 12 * 60 * 60 { super::privacy::ago(ago as u64) } else { super::history_page::time_label(secs, now) }
+}

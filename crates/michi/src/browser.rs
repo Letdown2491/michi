@@ -31,6 +31,7 @@ mod history_page;
 mod page_menu;
 mod permission_prompt;
 mod privacy;
+mod recall;
 mod settings_page;
 mod visits;
 mod zoom;
@@ -276,6 +277,8 @@ pub struct Browser {
     history: Rc<History>,
     /// The popover for the page's bookmark, while it's open.
     bookmark_editor: Option<bookmark::BookmarkEditor>,
+    /// What the address panel offers for what's typed.
+    recall: recall::Recall,
 }
 
 /// A tab closed lately: enough to bring it back as it was.
@@ -420,7 +423,12 @@ impl Browser {
 
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter address"));
         cx.subscribe_in(&address, window, |browser, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { .. } => browser.go_to_typed_address(window, cx),
+            InputEvent::PressEnter { .. } => {
+                if !browser.go_to_chosen(window, cx) {
+                    browser.go_to_typed_address(window, cx)
+                }
+            }
+            InputEvent::Change => cx.notify(),
             InputEvent::Blur => {
                 let shown = michi_engine::url::display(&browser.address_shown);
                 browser.address.update(cx, |input, cx| input.set_value(shown, window, cx));
@@ -481,6 +489,7 @@ impl Browser {
             address_open: false,
             history,
             bookmark_editor: None,
+            recall: Default::default(),
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -1384,6 +1393,7 @@ impl Browser {
     fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
         self.close_find(&CloseFind, window, cx);
         self.address_open = true;
+        self.recall = Default::default();
         cx.notify();
         self.address.update(cx, |input, cx| {
             input.focus(window, cx);

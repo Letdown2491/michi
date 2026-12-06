@@ -102,7 +102,7 @@ fn describe(links: &PageLinks) -> Vec<(String, String, &Link)> {
 
 impl Browser {
     /// Goes to a link the page offers, in its tab.
-    fn follow(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn follow(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
         self.address_open = false;
         if let Some(page) = self.active_page() {
             page.load_uri(&url);
@@ -216,7 +216,13 @@ impl Browser {
         let beside = if self.privacy.is_some() { px(super::privacy::WIDTH) } else { px(0.) };
         let (left, top) = (page.origin.x, page.origin.y);
         let (width, height) = (page.size.width + beside, page.size.height);
-        let links = self.tab(self.active).map(|tab| tab.links.clone()).unwrap_or_default();
+        self.update_recall(cx);
+        let searching = self.recall.typed.as_ref().is_some_and(|typed| !typed.is_empty());
+        let links = if searching {
+            Default::default()
+        } else {
+            self.tab(self.active).map(|tab| tab.links.clone()).unwrap_or_default()
+        };
         let on_web = self.tab(self.active).is_some_and(|tab| michi_engine::url::is_web(&tab.uri));
 
         let field = div()
@@ -326,6 +332,7 @@ impl Browser {
             // Clicks inside stay inside.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(field)
+            .children(self.render_recall(cx))
             .children(links_section)
             .child(footer);
 
@@ -343,8 +350,14 @@ impl Browser {
                         .py(px(56.))
                         .bg(rgba(0x0c0c0bb8))
                         .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key == "escape" {
+                            let key = event.keystroke.key.as_str();
+                            if key == "escape" {
                                 b.close_address(window, cx);
+                                cx.stop_propagation();
+                            } else if (key == "up" || key == "down")
+                                && !event.keystroke.modifiers.modified()
+                                && b.choose_with_key(key, cx)
+                            {
                                 cx.stop_propagation();
                             }
                         }))

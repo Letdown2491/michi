@@ -551,7 +551,7 @@ fn days_left(until: i64) -> String {
 }
 
 /// A time gone by, in words: "4 minutes ago".
-fn ago(seconds: u64) -> String {
+pub(super) fn ago(seconds: u64) -> String {
     let (count, unit) = match seconds {
         0..60 => return "just now".into(),
         60..3600 => (seconds / 60, "minute"),
