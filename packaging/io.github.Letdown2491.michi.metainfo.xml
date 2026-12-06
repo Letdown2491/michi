@@ -46,9 +46,9 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
-    <release version="0.1.0" date="2026-12-05">
+    <release version="0.1.0" date="2026-12-06">
       <description>
-        <p>The first test build.</p>
+        <p>The first release: a light browser with tabs on the left, ad and tracker blocking, extensions from Firefox Add-ons, History that follows your tabs, and bookmarks with tags.</p>
       </description>
     </release>
   </releases>

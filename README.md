@@ -45,7 +45,15 @@ The padlock opens Privacy and site data beside the page: the connection, what wa
 
 ## Install
 
-Michi is packaged as a Flatpak. There are no published builds yet, so for now you build it yourself. You'll need [Flatpak](https://flatpak.org/setup/) and the Flathub remote, and the first build takes two to three hours, as it compiles WebKit.
+Michi is packaged as a Flatpak, for x86_64. Install it from [Orchard](https://github.com/Letdown2491/orchard), the Flatpak store built on Nostr, or download the `.flatpak` bundle from the [latest release](https://github.com/Letdown2491/michi/releases/latest) and install it with Flatpak, which fetches the runtime from Flathub:
+
+```sh
+flatpak install --user michi-*-x86_64.flatpak
+```
+
+### Build it yourself
+
+You'll need [Flatpak](https://flatpak.org/setup/) and the Flathub remote, and the first build takes two to three hours, as it compiles WebKit.
 
 ```sh
 flatpak install -y flathub org.flatpak.Builder \

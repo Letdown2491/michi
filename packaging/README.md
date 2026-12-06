@@ -51,3 +51,13 @@ WebKit's sandbox for web processes stays on. Inside Flatpak it works through the
 ## WebKit updates
 
 WPE WebKit is LGPL 2.1, and the Flatpak ships it. Every WebKit security release means updating the `wpewebkit` source's URL and checksum in the manifest and rebuilding.
+
+## Releasing
+
+Releases are built on the developer's machine, because a GitHub runner can't compile WebKit within its six-hour limit, and signed in CI, so the Orchard publisher key never leaves GitHub's secrets.
+
+1. Write the release's section in `CHANGELOG.md` (header `## vX.Y.Z (YYYY-MM-DD)`), add its `<release>` to the metainfo with the same version and date, and update `notes` in `io.github.Letdown2491.michi.publish.toml`. Commit, tag with `git tag -a vX.Y.Z -m "Michi X.Y.Z"`, and push `main` and the tag.
+2. Run `packaging/release.sh vX.Y.Z`. It builds the Flatpak from the tagged commit, pushes the image to `ghcr.io/letdown2491/michi`, and leaves a draft release with the notes, a `.flatpak` bundle and the image's `.asset.json`. It needs `gh` to be able to push packages, once: `gh auth refresh -s write:packages`.
+3. Run the Sign workflow: `gh workflow run sign.yml -f tag=vX.Y.Z`. It checks the hosted image against the `.asset.json`, signs the listing with the `ORCHARD_NSEC` secret, writes `orchard.txt` to `main`, and publishes the release.
+
+The first time, make the ghcr package public in its settings before step 3, or Orchard can't fetch it.

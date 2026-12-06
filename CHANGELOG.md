@@ -1,0 +1,16 @@
+# Changelog
+
+Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
+
+## v0.1.0 (2026-12-06)
+
+The first release of Michi, a light web browser for Linux built on WPE WebKit.
+
+- **Install from Orchard or a bundle.** Michi is listed on Orchard, and each release carries a Flatpak bundle you can install with `flatpak install --user michi-0.1.0-x86_64.flatpak`. It needs a Wayland desktop and a GPU with Vulkan drivers, and runs on x86_64 only for now.
+- **Light on resources.** Tabs you haven't looked at in a while are put away and reload when you return, hidden tabs slow their timers, and extensions sleep when they have nothing to do.
+- **Ad and tracker blocking built in,** with the lists uBlock Origin Lite uses, plus optional lists for malware, cookie notices and annoyances.
+- **Extensions from Firefox Add-ons,** each allowed only on the sites you choose.
+- **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away. Tabs left alone for a day move to History, ready to come back as they were.
+- **History that follows your tabs,** searchable by title, address and the text of pages you read, kept on your device and gone after 90 days.
+- **Bookmarks with tags** rather than folders, with import and export of bookmarks files from other browsers.
+- **Privacy and site data beside the page,** from the padlock: the connection, what was blocked, and what the site stores.

@@ -1,0 +1,81 @@
+# Signs a release that packaging/release.sh left as a draft, which puts it on
+# Orchard, then publishes the draft.
+#
+#   gh workflow run sign.yml -f tag=v0.1.0
+#
+# release.sh built the Flatpak on the developer's machine, pushed the image
+# to ghcr.io and attached its .asset.json to the draft. This job checks the
+# hosted image against that file, signs the asset, release and listing with
+# the ORCHARD_NSEC secret, and writes orchard.txt to main (--prove), so
+# Orchard can show the repository is the publisher's.
+#
+# The ghcr package must be public first, or the check can't fetch the image.
+name: Sign
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release tag, such as v0.1.0
+        required: true
+        type: string
+
+permissions:
+  # Reading the draft, publishing it, and writing orchard.txt to main.
+  contents: write
+
+concurrency:
+  group: sign
+  cancel-in-progress: false
+
+jobs:
+  sign:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ inputs.tag }}
+      # Orchard v0.5.4. packaging/release.sh builds the same commit; change
+      # both together.
+      ORCHARD_REV: 4532b711eb857d36feee9e3a1568fc816ce3a933
+      ORCHARD_TOOLCHAIN: 1.98.1
+    steps:
+      - name: Check the tag's shape
+        run: |
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::$TAG isn't shaped like v1.2.3"; exit 1; }
+
+      # The listing is read as it was at the tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Fetch the asset from the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          draft="$(gh release view "$TAG" --json isDraft -q .isDraft)"
+          [[ "$draft" == true ]] || { echo "::error::$TAG isn't a draft release"; exit 1; }
+          mkdir -p dist
+          gh release download "$TAG" --pattern '*.asset.json' --dir dist
+          ls dist
+
+      - name: Build the publisher
+        run: |
+          rustup toolchain install "$ORCHARD_TOOLCHAIN" --profile minimal
+          cargo "+$ORCHARD_TOOLCHAIN" install --quiet --locked --root "$RUNNER_TEMP/orchard" \
+            --git https://github.com/Letdown2491/orchard --rev "$ORCHARD_REV" orchard-publish
+
+      - name: Sign and send to the relays
+        env:
+          ORCHARD_NSEC: ${{ secrets.ORCHARD_NSEC }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          export ORCHARD_PUBLISH_VERSION="${TAG#v}"
+          "$RUNNER_TEMP/orchard/bin/orchard-publish" packaging/io.github.Letdown2491.michi.publish.toml \
+            --asset dist/io.github.Letdown2491.michi-linux-x86_64.asset.json \
+            --legacy-oci --prove
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$TAG" --draft=false --latest

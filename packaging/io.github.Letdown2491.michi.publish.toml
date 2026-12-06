@@ -1,0 +1,55 @@
+# Michi's listing on Orchard (https://github.com/Letdown2491/orchard), the
+# Flatpak store built on Nostr.
+#
+# .github/workflows/release.yml reads this on a v* tag: it builds the
+# Flatpak, gathers the app tree, pushes it to ghcr.io and signs the listing
+# with the ORCHARD_NSEC secret. The tag sets the version
+# (ORCHARD_PUBLISH_VERSION), so only `notes` needs changing per release.
+#
+# No author-name or nip05 in [publish]: either one makes orchard-publish sign
+# a kind 0 profile, which would replace the publisher's own Nostr profile.
+# Orchard finds the publisher's name from the key.
+
+[app]
+id = "io.github.Letdown2491.michi"
+name = "Michi"
+summary = "A light web browser"
+description = """\
+Michi is a web browser for Linux built on WPE WebKit, with a native interface drawn on the GPU. It aims to use as little memory, power and disk as it can: hidden tabs slow down, idle tabs are put away, and extension backgrounds sleep until they are needed.
+
+It blocks ads and trackers out of the box, runs extensions from Firefox Add-ons, keeps History that follows your tabs, and uses tags for bookmarks. It needs a Wayland desktop and a GPU with Vulkan drivers."""
+# A PNG, not the SVG: Orchard caches icons without a file extension, and an
+# SVG then doesn't render.
+icon = "https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/io.github.Letdown2491.michi.png"
+screenshots = [
+  "https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/main.png",
+  "https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/address.png",
+  "https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/history.png",
+  "https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/bookmarks.png",
+  "https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/privacy.png",
+]
+# Orchard's own category names, spelled exactly.
+categories = ["Network"]
+license = "MIT"
+repository = "https://github.com/Letdown2491/michi"
+
+[release]
+# A placeholder: the workflow sets the version from the tag.
+version = "0.1.0"
+channel = "stable"
+arch = "linux-x86_64"
+# x86_64 only for now: the manifest pins an x86_64 Rust, and WebKit would
+# take far longer to build on an ARM runner.
+platforms = ["linux-x86_64"]
+# The line Orchard shows for this release. Update it with each one.
+notes = "The first release: a light browser with tabs on the left, ad and tracker blocking, extensions from Firefox Add-ons, History that follows your tabs, and bookmarks with tags."
+
+[artifact]
+# Gathered by the workflow from flatpak-builder's output (gitignored).
+tree = "../target/orchard/tree"
+
+[publish]
+# relay.orchard.rocks must come first: orchard-publish refuses a manifest
+# without it.
+relays = ["wss://relay.orchard.rocks", "wss://relay.primal.net", "wss://nos.lol"]
+tag = "latest"
