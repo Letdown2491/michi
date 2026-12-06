@@ -7,6 +7,11 @@ through a virtual pointer this server holds on cage's socket, and screenshots
 come out of grim, so nothing touches the desktop's own session, its clipboard
 or the real profile.
 
+With visible set, cage runs as a window on the desktop instead, so the
+developer can watch. Input still goes into cage's own seat, never to the
+desktop's other windows. On niri the window floats at 1280x720 and focus goes
+back to where it was.
+
 It runs the release binary that `dev/michi-dev cargo build --release` makes,
 and michi_build makes it. The container image comes from
 dev/drive/Containerfile and is built the first time it's needed.
@@ -86,14 +91,33 @@ def inside(command, *, input=None, timeout=30, check=True, env=None):
     return run(args + [CONTAINER] + command, input=input, timeout=timeout, check=check)
 
 
+# Whether the running container can reach the desktop's Wayland socket.
+_container_visible = False
+HOST_SOCKET = "/tmp/host/wayland-host"
+
+
+def host_wayland_socket():
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    display = os.environ.get("WAYLAND_DISPLAY", "wayland-0")
+    path = Path(display) if display.startswith("/") else Path(runtime or "") / display
+    if not runtime and not display.startswith("/") or not path.exists():
+        raise Failure("There's no Wayland session to show Michi in.")
+    return path
+
+
 def container_running():
     result = run(["podman", "container", "inspect", "-f", "{{.State.Running}}", CONTAINER], check=False)
     return result.returncode == 0 and result.stdout.strip() == b"true"
 
 
-def ensure_container():
+def ensure_container(visible=False):
+    global _container_visible
     if container_running():
-        return
+        # The desktop's socket is only mounted when it's needed.
+        if visible == _container_visible:
+            return
+        stop_michi()
+        run(["podman", "rm", "--force", "--time", "2", CONTAINER], check=False)
     RUNTIME.mkdir(parents=True, exist_ok=True)
     RUNTIME.chmod(0o700)
     if run(["podman", "image", "exists", DEV_IMAGE], check=False).returncode != 0:
@@ -102,8 +126,9 @@ def ensure_container():
     if run(["podman", "image", "exists", IMAGE], check=False).returncode != 0:
         log("building the drive image")
         run(["podman", "build", "-t", IMAGE, "-f", str(REPO / "dev/drive/Containerfile"), str(REPO / "dev/drive")], timeout=3600)
+    mounts = ["--volume", f"{host_wayland_socket()}:{HOST_SOCKET}"] if visible else []
     run([
-        "podman", "run", "--detach", "--rm", "--init", "--name", CONTAINER,
+        "podman", "run", "--detach", "--rm", "--init", "--name", CONTAINER, *mounts,
         "--security-opt", "label=disable", "--device", "/dev/dri", "--shm-size", "1g",
         "--volume", f"{REPO}:/src",
         "--volume", f"{RUNTIME}:/tmp/rt",
@@ -113,6 +138,7 @@ def ensure_container():
         "--env", "RUST_LOG=info",
         IMAGE, "sleep", "infinity",
     ])
+    _container_visible = visible
 
 
 _display = None
@@ -302,10 +328,45 @@ def pointer():
     """The session's pointer, made the first time it's needed."""
     global _pointer
     if _pointer is None:
-        shot = inside(["grim", "-"], timeout=30).stdout
-        width, height = struct.unpack(">II", shot[16:24])  # The PNG's IHDR.
-        _pointer = Pointer(RUNTIME / wayland_display(), width, height)
+        _pointer = Pointer(RUNTIME / wayland_display(), *output_size())
+    elif _container_visible:
+        # A window on the desktop can be resized under us.
+        _pointer.width, _pointer.height = output_size()
     return _pointer
+
+
+def output_size():
+    shot = inside(["grim", "-"], timeout=30).stdout
+    return struct.unpack(">II", shot[16:24])  # The PNG's IHDR.
+
+
+def niri_windows():
+    if not shutil.which("niri"):
+        return None
+    result = run(["niri", "msg", "--json", "windows"], check=False)
+    if result.returncode != 0:
+        return None
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        return None
+
+
+def place_window(before, focused):
+    """On niri: floats cage's new window at 1280x720 and gives focus back."""
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        windows = niri_windows() or []
+        new = [w for w in windows if w.get("app_id") == "wlroots" and w["id"] not in before]
+        if new:
+            id_ = str(new[0]["id"])
+            run(["niri", "msg", "action", "move-window-to-floating", "--id", id_], check=False)
+            run(["niri", "msg", "action", "set-window-width", "--id", id_, "1280"], check=False)
+            run(["niri", "msg", "action", "set-window-height", "--id", id_, "720"], check=False)
+            if focused is not None:
+                run(["niri", "msg", "action", "focus-window", "--id", str(focused)], check=False)
+            return
+        time.sleep(0.3)
 
 
 # Tools.
@@ -323,7 +384,8 @@ def tool_start(arguments):
     global _display
     if not (REPO / "target" / "release" / "michi").exists():
         raise Failure("There's no target/release/michi yet: call michi_build first.")
-    ensure_container()
+    visible = bool(arguments.get("visible"))
+    ensure_container(visible)
     stop_michi()
     data, cache = DRIVE / "data", DRIVE / "cache"
     if not arguments.get("keep_profile"):
@@ -338,15 +400,23 @@ def tool_start(arguments):
         'cage -- sh -c \'echo "$WAYLAND_DISPLAY" > /tmp/rt/display; exec "$0" "$@"\' '
         + BINARY + ' "$@" > ' + LOG + " 2>&1"
     )
+    if visible:
+        backend = ["--env", "WLR_BACKENDS=wayland", "--env", f"WAYLAND_DISPLAY={HOST_SOCKET}"]
+        windows = niri_windows()
+        before = {w["id"] for w in windows or []}
+        focused = next((w["id"] for w in windows or [] if w.get("is_focused")), None)
+    else:
+        backend = ["--env", "WLR_BACKENDS=headless", "--env", "WLR_LIBINPUT_NO_DEVICES=1"]
     run(
         ["podman", "exec", "--detach",
          "--env", "XDG_RUNTIME_DIR=/tmp/rt",
          "--env", "XDG_DATA_HOME=/src/target/drive/data",
          "--env", "XDG_CACHE_HOME=/src/target/drive/cache",
-         "--env", "WLR_BACKENDS=headless", "--env", "WLR_RENDERER=gles2",
-         "--env", "WLR_LIBINPUT_NO_DEVICES=1",
+         "--env", "WLR_RENDERER=gles2", *backend,
          CONTAINER, "sh", "-c", launch, "sh"] + urls
     )
+    if visible and windows is not None:
+        place_window(before, focused)
     deadline = time.time() + 30
     while time.time() < deadline:
         found = inside(["cat", "/tmp/rt/display"], check=False)
@@ -364,7 +434,9 @@ def tool_start(arguments):
             raise Failure(f"Michi exited. Log:\n{read_log(40)}")
         time.sleep(0.5)
     time.sleep(float(arguments.get("settle_s", 3)))
-    return finish(arguments | {"screenshot": arguments.get("screenshot", True)}, "Michi is running, at 1280x720.")
+    width, height = output_size()
+    where = "in a window on the desktop" if visible else "headless"
+    return finish(arguments | {"screenshot": arguments.get("screenshot", True)}, f"Michi is running {where}, at {width}x{height}.")
 
 
 def tool_stop(arguments):
@@ -497,6 +569,7 @@ TOOLS = {
     "michi_start": (tool_start, "Starts Michi, or restarts it, in a headless compositor on a throwaway profile, and returns a screenshot. The window is 1280x720, and screenshot pixels are the coordinates michi_click takes.", {
         "urls": {"type": "array", "items": {"type": "string"}, "description": "Pages to open, such as file:///src/target/drive/test.html (the repo is at /src)."},
         "keep_profile": {"type": "boolean", "description": "Keep the profile from the last run: tabs, History, settings."},
+        "visible": {"type": "boolean", "description": "Show Michi in a window on the developer's desktop, so they can watch. Input still goes only to Michi."},
         "settle_s": {"type": "number", "description": "Seconds to wait after starting (default 3)."},
         "screenshot": {"type": "boolean", "description": "Return a screenshot (default true)."},
     }),

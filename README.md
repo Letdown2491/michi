@@ -108,7 +108,7 @@ dev/michi-dev                                        # a shell inside the contai
 
 The code is in two crates: `crates/michi-engine` connects to WPE WebKit and hands each rendered page frame to the app, and `crates/michi` is the browser itself, built on GPUI. `dev/pre-push` runs formatting, clippy and the tests. The design decisions and roadmap are in [PLAN.md](PLAN.md).
 
-`dev/drive/server.py` is an MCP server that lets a coding agent use Michi: it runs a release build in a headless compositor in the container, on a throwaway profile, and can type, click, scroll, use the clipboard and take screenshots, without touching your desktop. `.mcp.json` registers it for Claude Code in this folder.
+`dev/drive/server.py` is an MCP server that lets a coding agent use Michi: it runs a release build in a headless compositor in the container, on a throwaway profile, and can type, click, scroll, use the clipboard and take screenshots, without touching your desktop. With `visible`, it shows Michi in a window so you can watch, while its input still goes only to Michi. `.mcp.json` registers it for Claude Code in this folder.
 
 ## Licence
 
