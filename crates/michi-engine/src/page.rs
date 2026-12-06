@@ -6,7 +6,7 @@ use std::ptr;
 
 use anyhow::Result;
 use glib_sys::gpointer;
-use gobject_sys::{g_object_new, g_object_unref};
+use gobject_sys::{GObject, g_object_new, g_object_unref};
 use wpe_platform_sys as ffi;
 use wpe_webkit_sys as wk;
 
@@ -37,6 +37,9 @@ pub struct Page {
     /// bits. WebKit reads `MouseEvent.buttons` from these, so pages that
     /// track presses themselves see which buttons are down.
     held: Cell<ffi::WPEModifiers>,
+    /// When WebKit last replaced the page's icons, as [`icons_notified`]
+    /// numbers it.
+    pub(crate) icons_changed: std::rc::Rc<Cell<usize>>,
 }
 
 impl Page {
@@ -142,7 +145,15 @@ impl Page {
             ffi::wpe_view_map(view);
             ffi::wpe_view_focus_in(view);
 
-            let page = Self { web_view, content, manager, view, toplevel, held: Cell::new(0) };
+            let icons_changed = std::rc::Rc::new(Cell::new(0));
+            connect(
+                web_view.cast(),
+                c"notify::page-icons",
+                icons_notified as *const (),
+                std::rc::Rc::into_raw(icons_changed.clone()) as gpointer,
+                Some(drop_icons_counter),
+            );
+            let page = Self { web_view, content, manager, view, toplevel, held: Cell::new(0), icons_changed };
             page.enable_permissions();
             Ok(page)
         }
@@ -301,6 +312,18 @@ unsafe extern "C" fn end_trust(web_view: *mut wk::WebKitWebView, event: wk::WebK
         trust.borrow_mut().take();
         set_cors_allowlist(web_view, &[]);
     }
+}
+
+/// Marks the page's icons changed with a number no page has had, so a tab
+/// given a new page can't mistake it for its old one's.
+unsafe extern "C" fn icons_notified(_: *mut GObject, _: gpointer, data: gpointer) {
+    static CHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+    let changed = unsafe { &*(data as *const Cell<usize>) };
+    changed.set(CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+}
+
+unsafe extern "C" fn drop_icons_counter(data: gpointer, _: *mut gobject_sys::GClosure) {
+    drop(unsafe { std::rc::Rc::from_raw(data as *const Cell<usize>) });
 }
 
 impl Drop for Page {

@@ -466,7 +466,9 @@ impl Host {
     }
 
     pub fn stop(&mut self, host: &str) {
-        for id in self.contexts_where(host, |_| true) {
+        // Every context, a background page waking up included.
+        let ids: Vec<String> = self.contexts.iter().filter(|(_, c)| c.host == host).map(|(id, _)| id.clone()).collect();
+        for id in ids {
             self.drop_context(&id);
         }
         if let Some(mut running) = self.running.remove(host) {
@@ -799,6 +801,19 @@ mod tests {
 
     fn events(host: &Host, id: &str) -> Vec<String> {
         host.contexts[id].queue.iter().map(|e| serde_json::from_str::<Value>(e).unwrap()["e"].to_string()).collect()
+    }
+
+    #[test]
+    fn stopping_forgets_a_background_page_waking_up() {
+        let mut host = Host::default();
+        host.hello("bg1", "x", 1, false, "michi-extension://x/bg".into(), true);
+        host.contexts.get_mut("bg1").unwrap().queue.clear();
+        assert!(host.sleep("x", 1));
+        host.hello("bg2", "x", 3, false, "michi-extension://x/bg".into(), true);
+        host.mark_starting("bg2");
+        host.stop("x");
+        assert!(host.contexts.is_empty());
+        assert!(!host.has_dormant("x"));
     }
 
     #[test]

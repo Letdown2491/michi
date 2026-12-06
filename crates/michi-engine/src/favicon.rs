@@ -17,9 +17,10 @@ pub struct Icon {
 
 impl Page {
     /// Changes whenever WebKit replaces the page's icons, so callers can
-    /// tell when to call [`Page::icon`] again.
+    /// tell when to call [`Page::icon`] again. Counted from WebKit's notice,
+    /// as the icon list's address can be reused by the next list.
     pub fn icons_version(&self) -> usize {
-        unsafe { wk::webkit_web_view_get_page_icons(self.web_view) as usize }
+        self.icons_changed.get()
     }
 
     /// The page's icon, if it has one yet. Icons usually arrive after the
