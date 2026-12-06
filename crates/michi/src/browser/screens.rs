@@ -37,7 +37,7 @@ impl Browser {
         self.menu = None;
         self.page_menu = None;
         self.screen = Some(screen);
-        // Ready to type, and so Escape reaches it.
+        // Ready to type.
         match screen {
             Screen::Settings => self.settings_page.update(cx, |page, cx| page.focus_search(window, cx)),
             Screen::History => self.history_page.update(cx, |page, cx| page.focus_search(window, cx)),
