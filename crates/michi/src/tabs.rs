@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use gpui::{RenderImage, SharedString};
 use michi_engine::url::site_of;
@@ -47,6 +47,9 @@ pub struct Tab {
     pub saved_history: Option<Rc<str>>,
     /// Changes with `saved_history`, so the session knows to save it.
     pub history_version: u64,
+    /// When the tab was last looked at: saved with the session, so a tab
+    /// keeps its age across restarts.
+    pub seen: SystemTime,
     /// The site the page is on, and when the tab came to it.
     pub site_since: Option<(String, SystemTime)>,
     /// What the content blocker stopped on the page, by host.
@@ -148,6 +151,34 @@ fn without_fragment(uri: &str) -> &str {
     uri.split_once('#').map_or(uri, |(page, _)| page)
 }
 
+/// A count of unread things a page puts in its title, as "(3) Inbox" or
+/// "Inbox (3)".
+pub fn unread(title: &str) -> Option<u32> {
+    let mut rest = title;
+    while let Some(open) = rest.find('(') {
+        let after = &rest[open + 1..];
+        let close = after.find(')')?;
+        let inside = after[..close].trim().trim_end_matches('+');
+        if !inside.is_empty() && inside.bytes().all(|b| b.is_ascii_digit()) {
+            return inside.parse().ok().filter(|n| *n > 0);
+        }
+        rest = &after[close + 1..];
+    }
+    None
+}
+
+/// How long ago a tab was looked at, as the tab list shows it once it's
+/// been a while: "20h", or "3d" past two days.
+pub fn age(seen: SystemTime, now: SystemTime) -> Option<String> {
+    const SHOWN_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
+    let elapsed = now.duration_since(seen).ok()?;
+    if elapsed < SHOWN_AFTER {
+        return None;
+    }
+    let hours = elapsed.as_secs() / 3600;
+    Some(if hours < 48 { format!("{hours}h") } else { format!("{}d", hours / 24) })
+}
+
 impl Tab {
     pub fn new(id: u64) -> Self {
         Self {
@@ -169,6 +200,7 @@ impl Tab {
             history: None,
             saved_history: None,
             history_version: 0,
+            seen: SystemTime::now(),
             site_since: None,
             blocked: Blocked::default(),
             links: PageLinks::default(),
@@ -480,6 +512,8 @@ pub struct SavedTab {
     /// Its back and forward history, in base64, as `Page::history` gives
     /// it.
     pub history: Option<Rc<str>>,
+    /// When it was last looked at.
+    pub seen: Option<SystemTime>,
 }
 
 /// The tab that was active, by its place in its section.
@@ -531,7 +565,8 @@ fn session_hash(tabs: &[Tab], active: u64) -> u64 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     active.hash(&mut hasher);
     for tab in tabs {
-        (tab.id, &tab.uri, tab.title.as_ref(), tab.pinned.is_some(), tab.history_version).hash(&mut hasher);
+        let seen = tab.seen.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        (tab.id, &tab.uri, tab.title.as_ref(), tab.pinned.is_some(), tab.history_version, seen).hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -548,6 +583,9 @@ fn session_json(tabs: &[Tab], active: u64) -> String {
         .iter()
         .map(|tab| {
             let mut saved = serde_json::json!({ "url": tab.uri, "title": tab.title.as_ref() });
+            if let Ok(seen) = tab.seen.duration_since(SystemTime::UNIX_EPOCH) {
+                saved["seen"] = seen.as_secs().into();
+            }
             if let Some(history) = &tab.saved_history {
                 saved["history"] = serde_json::Value::String(history.to_string());
             }
@@ -568,6 +606,7 @@ fn parse_session(text: &str) -> Option<Session> {
                 url: tab["url"].as_str()?.to_string(),
                 title: tab["title"].as_str().unwrap_or_default().to_string(),
                 history: tab["history"].as_str().map(Rc::from),
+                seen: tab["seen"].as_u64().map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
             })
         })
         .collect();
@@ -615,11 +654,16 @@ mod session_tests {
         ];
         let mut tabs = tabs;
         tabs[3].saved_history = Some("aGlzdG9yeQ==".into());
+        let seen = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        for tab in &mut tabs {
+            tab.seen = seen;
+        }
         let session = parse_session(&session_json(&tabs, 4)).unwrap();
         let saved = |url: &str, title: &str, history: Option<&str>| SavedTab {
             url: url.into(),
             title: title.into(),
             history: history.map(Rc::from),
+            seen: Some(seen),
         };
         assert_eq!(
             session.open,
@@ -640,5 +684,25 @@ mod session_tests {
         assert_eq!(blocked.hosts[0], ("ads.example".to_string(), 2));
         blocked.add("https://a.org/y", "https://ads.example/1.js");
         assert_eq!(blocked.total(), 1);
+    }
+
+    #[test]
+    fn reads_unread_counts_from_titles() {
+        assert_eq!(unread("(3) Inbox | Proton Mail"), Some(3));
+        assert_eq!(unread("Inbox (12) - me@example.org - Gmail"), Some(12));
+        assert_eq!(unread("Chat (99+)"), Some(99));
+        assert_eq!(unread("Inbox (0)"), None);
+        assert_eq!(unread("Rust (programming language)"), None);
+        assert_eq!(unread("The use of what is not there"), None);
+    }
+
+    #[test]
+    fn ages_tabs_after_half_a_day() {
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        let ago = |hours: u64| now - Duration::from_secs(hours * 3600);
+        assert_eq!(age(ago(2), now), None);
+        assert_eq!(age(ago(20), now).as_deref(), Some("20h"));
+        assert_eq!(age(ago(72), now).as_deref(), Some("3d"));
+        assert_eq!(age(now + Duration::from_secs(60), now), None);
     }
 }

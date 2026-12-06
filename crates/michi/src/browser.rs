@@ -470,6 +470,9 @@ impl Browser {
             // Its back and forward history comes back with its page.
             tab.history = saved.history.as_deref().and_then(crate::base64::decode);
             tab.set_saved_history(saved.history);
+            if let Some(seen) = saved.seen {
+                tab.seen = seen;
+            }
             open_ids.push(tab.id);
             browser.tabs.push(tab);
         }
@@ -718,10 +721,12 @@ impl Browser {
         }
         if let Some(old) = self.tab_mut(self.active).filter(|tab| tab.id != id) {
             old.hidden_since = Some(std::time::Instant::now());
+            old.seen = std::time::SystemTime::now();
         }
         self.open_page(id, cx);
         let Some(tab) = self.tab_mut(id) else { return };
         tab.hidden_since = None;
+        tab.seen = std::time::SystemTime::now();
         tab.shown.set(true);
         let page = tab.page.clone();
         self.active = id;
@@ -1306,6 +1311,11 @@ fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
 }
 
 /// A tab's icon: the site's own, or a letter tile standing in for it.
+/// The dot on a pinned tab whose page counts something unread in its title.
+fn unread_dot(right: f32) -> gpui::Div {
+    div().absolute().top(px(6.)).right(px(right)).size(px(6.)).rounded(px(3.)).bg(rgb(WARNING))
+}
+
 fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
     if tab.is_settings() {
         return svg()
@@ -1681,6 +1691,7 @@ impl Browser {
     }
 
     fn render_sidebar(&self, nav: gpui::Div, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = std::time::SystemTime::now();
         let top = div()
             .h(px(36.))
             .flex()
@@ -1716,10 +1727,12 @@ impl Browser {
                     .justify_center()
                     .gap(px(4.))
                     .rounded(px(8.))
+                    .relative()
                     .bg(rgb(if active { SELECTED } else { RAISED }))
                     .hover(|s| s.bg(rgb(SELECTED)))
                     .child(tab_icon(tab, 22.))
                     .when(tab.drifted(), |cell| cell.child(div().w(px(14.)).h(px(2.)).rounded(px(1.)).bg(rgb(MARK))))
+                    .when(!active && crate::tabs::unread(&tab.title).is_some(), |cell| cell.child(unread_dot(8.)))
                     .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -1775,8 +1788,11 @@ impl Browser {
             .children(self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
                 let id = tab.id;
                 let active = id == self.active;
+                let age = if active { None } else { crate::tabs::age(tab.seen, now) };
                 div()
                     .id(("tab", id))
+                    .group("tab-row")
+                    .relative()
                     .h(px(36.))
                     .flex_shrink_0()
                     .pl(px(8.))
@@ -1787,9 +1803,28 @@ impl Browser {
                     .rounded(px(6.))
                     .when(active, |row| row.bg(rgb(SELECTED)))
                     .hover(|s| s.bg(rgb(SELECTED)))
-                    .text_color(rgb(if active { TEXT_STRONG } else { TEXT_SOFT }))
-                    .child(tab_icon(tab, 16.))
+                    .text_color(rgb(if active {
+                        TEXT_STRONG
+                    } else if age.is_some() {
+                        MUTED
+                    } else {
+                        TEXT_SOFT
+                    }))
+                    .child(div().when(age.is_some(), |icon| icon.opacity(0.55)).child(tab_icon(tab, 16.)))
                     .child(div().flex_1().min_w_0().truncate().child(tab.label()))
+                    .when_some(age, |row, age| {
+                        // It gives way to the close button when hovered.
+                        row.child(
+                            div()
+                                .absolute()
+                                .right(px(10.))
+                                .group_hover("tab-row", |s| s.invisible())
+                                .font_family(MONO)
+                                .text_size(px(11.))
+                                .text_color(rgb(MUTED))
+                                .child(age),
+                        )
+                    })
                     .child(
                         div()
                             .id(("close", id))
@@ -1868,21 +1903,32 @@ impl Browser {
                 .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
                 .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)))
+                .relative()
                 .child(tab_icon(tab, 22.))
                 .when(tab.drifted(), |c| c.child(div().w(px(12.)).h(px(2.)).rounded(px(1.)).bg(rgb(MARK))))
+                .when(id != self.active && crate::tabs::unread(&tab.title).is_some(), |c| c.child(unread_dot(7.)))
                 .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener(move |b, e: &MouseDownEvent, _, cx| b.open_menu(id, e.position, cx)),
                 )
         });
+        let now = std::time::SystemTime::now();
         let open = self.tabs.iter().filter(|tab| tab.pinned.is_none()).map(|tab| {
             let id = tab.id;
-            cell(("tab", id).into(), id == self.active)
+            let active = id == self.active;
+            let aged = !active && crate::tabs::age(tab.seen, now).is_some();
+            cell(("tab", id).into(), active)
+                .relative()
+                .when(active, |c| {
+                    c.child(
+                        div().absolute().left(px(-6.)).top(px(10.)).w(px(3.)).h(px(20.)).rounded(px(2.)).bg(rgb(SEAL)),
+                    )
+                })
                 .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
                 .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), false, cx)))
-                .child(tab_icon(tab, 18.))
+                .child(div().when(aged, |icon| icon.opacity(0.55)).child(tab_icon(tab, 18.)))
                 .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| b.activate(id, w, cx)))
                 .on_mouse_down(MouseButton::Middle, cx.listener(move |b, _: &MouseDownEvent, w, cx| b.close(id, w, cx)))
                 .on_mouse_down(
@@ -1926,11 +1972,13 @@ impl Browser {
             .child(
                 div()
                     .id("open-tabs")
+                    .w_full()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
+                    .items_center()
                     .gap(px(4.))
                     .children(open)
                     .child(
