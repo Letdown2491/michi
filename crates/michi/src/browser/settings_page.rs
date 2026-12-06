@@ -109,6 +109,15 @@ const RANGES: [(&str, &str, Option<u64>); 5] = [
 type Options = Vec<(SharedString, SharedString)>;
 
 impl SettingsPage {
+    /// Closes an open dropdown. Gives whether one was open.
+    pub(super) fn close_menu(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.open.take().is_some();
+        if open {
+            cx.notify();
+        }
+        open
+    }
+
     pub(super) fn new(
         about: About,
         profile: Rc<Profile>,

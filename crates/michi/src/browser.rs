@@ -32,6 +32,7 @@ mod page_menu;
 mod permission_prompt;
 mod privacy;
 mod recall;
+mod screens;
 mod settings_page;
 mod visits;
 mod zoom;
@@ -281,6 +282,8 @@ pub struct Browser {
     recall: recall::Recall,
     /// How many tabs wait under Earlier, moved to History unseen.
     earlier: u32,
+    /// The screen shown over the page, if one is.
+    screen: Option<screens::Screen>,
 }
 
 /// A tab closed lately: enough to bring it back as it was.
@@ -493,6 +496,7 @@ impl Browser {
             bookmark_editor: None,
             recall: Default::default(),
             earlier: 0,
+            screen: None,
         };
         browser.count_earlier();
 
@@ -511,7 +515,8 @@ impl Browser {
         }
         let pinned_ids: Vec<u64> = browser.tabs.iter().map(|tab| tab.id).collect();
         let mut open_ids = Vec::new();
-        for saved in session.open {
+        // Screens were tabs before they were shown over the page.
+        for saved in session.open.into_iter().filter(|saved| !is_screen_uri(&saved.url)) {
             let mut tab = Tab::new(browser.take_id());
             tab.uri = saved.url;
             tab.title = saved.title.into();
@@ -541,12 +546,14 @@ impl Browser {
             for uri in uris.iter().rev().filter(|uri| !is_screen_uri(uri)) {
                 first = Some(browser.open_tab(Some(uri), cx)?);
             }
+            match first.or(restored).or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
+                Some(id) => browser.activate(id, window, cx),
+                None => browser.new_tab(&NewTab, window, cx),
+            }
             if uris.iter().any(|uri| uri == SETTINGS_URI) {
                 browser.open_settings(&OpenSettings, window, cx);
             } else if let Some(view) = uris.iter().find_map(|uri| screen_view(uri)) {
                 browser.open_history_view(view, window, cx);
-            } else if let Some(id) = first {
-                browser.activate(id, window, cx);
             }
         }
 
@@ -769,6 +776,7 @@ impl Browser {
         self.page_menu = None;
         self.address_open = false;
         self.bookmark_editor = None;
+        self.screen = None;
         if id != self.active {
             self.close_find(&CloseFind, window, cx);
         }
@@ -783,10 +791,6 @@ impl Browser {
             old.seen = std::time::SystemTime::now();
         }
         self.open_page(id, cx);
-        if self.tab(id).is_some_and(Tab::is_history) {
-            self.active = id;
-            self.show_history_page(window, cx);
-        }
         let Some(tab) = self.tab_mut(id) else { return };
         tab.hidden_since = None;
         tab.seen = std::time::SystemTime::now();
@@ -810,11 +814,8 @@ impl Browser {
     /// Gives a tab without a page one: a pinned tab the first time it's
     /// used, or a tab put away to save memory, which gets its history back.
     fn open_page(&mut self, id: u64, cx: &gpui::App) {
-        let needs_page = |tab: &Tab| {
-            tab.page.is_none()
-                && !tab.is_screen()
-                && (!tab.uri.is_empty() || tab.pinned.is_some() || tab.history.is_some())
-        };
+        let needs_page =
+            |tab: &Tab| tab.page.is_none() && (!tab.uri.is_empty() || tab.pinned.is_some() || tab.history.is_some());
         if !self.tab(id).is_some_and(needs_page) {
             return;
         }
@@ -1216,21 +1217,8 @@ impl Browser {
         cx.notify();
     }
 
-    /// Switches to the settings tab, opening one if there isn't one.
     fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
-        let id = match self.tabs.iter().find(|tab| tab.is_settings()) {
-            Some(tab) => tab.id,
-            None => {
-                let mut tab = Tab::new(self.take_id());
-                tab.uri = SETTINGS_URI.into();
-                tab.title = "Settings".into();
-                let id = tab.id;
-                let at = self.pinned_count();
-                self.tabs.insert(at, tab);
-                id
-            }
-        };
-        self.activate(id, window, cx);
+        self.show_screen(screens::Screen::Settings, window, cx);
     }
 
     fn open_history(&mut self, _: &OpenHistory, window: &mut Window, cx: &mut Context<Self>) {
@@ -1241,56 +1229,17 @@ impl Browser {
         self.open_history_view(View::Bookmarks, window, cx);
     }
 
-    /// Switches to the History and bookmarks tab, showing `view`, opening
-    /// one if there isn't one.
-    fn open_history_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
-        let id = match self.tabs.iter_mut().find(|tab| tab.is_history()) {
-            Some(tab) => {
-                tab.uri = view.uri().into();
-                tab.id
-            }
-            None => {
-                let mut tab = Tab::new(self.take_id());
-                tab.uri = view.uri().into();
-                let id = tab.id;
-                let at = self.pinned_count();
-                self.tabs.insert(at, tab);
-                id
-            }
-        };
-        self.activate(id, window, cx);
-    }
-
-    /// Fills the History screen for its tab, as it's shown.
-    fn show_history_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = self.tab_mut(self.active).filter(|tab| tab.is_history()) else { return };
-        let view = if tab.uri == history_page::BOOKMARKS_URI { View::Bookmarks } else { View::History };
-        tab.title = match view {
-            View::History => "History".into(),
-            View::Bookmarks => "Bookmarks".into(),
-        };
-        let open: Vec<i64> = self.tabs.iter().filter_map(|tab| tab.entry).collect();
-        self.history_page.update(cx, |page, cx| page.show(view, open, window, cx));
-    }
-
     fn on_history_event(&mut self, event: &HistoryEvent, window: &mut Window, cx: &mut Context<Self>) {
         match event {
-            HistoryEvent::Reopen(entry) => self.reopen_entry(*entry, window, cx),
+            HistoryEvent::Reopen(entry) => {
+                self.close_screen(window, cx);
+                self.reopen_entry(*entry, window, cx);
+            }
             HistoryEvent::OpenPage(url) => {
+                self.close_screen(window, cx);
                 if let Ok(id) = self.open_tab(Some(url), cx) {
                     self.activate(id, window, cx);
                 }
-            }
-            HistoryEvent::Switched(view) => {
-                if let Some(tab) = self.tab_mut(self.active).filter(|tab| tab.is_history()) {
-                    tab.uri = view.uri().into();
-                    tab.title = match view {
-                        View::History => "History".into(),
-                        View::Bookmarks => "Bookmarks".into(),
-                    };
-                }
-                self.show_address(window, cx);
-                cx.notify();
             }
             HistoryEvent::BookmarksChanged => self.recheck_bookmarks(cx),
         }
@@ -1319,7 +1268,7 @@ impl Browser {
 
     /// Shows History's changes on its screen, if it's showing.
     fn refresh_history_page(&mut self, cx: &mut Context<Self>) {
-        if self.tab(self.active).is_some_and(Tab::is_history) {
+        if self.screen == Some(screens::Screen::History) {
             self.history_page.update(cx, |page, cx| page.refresh(cx));
         }
     }
@@ -1538,14 +1487,6 @@ fn unread_dot(right: f32) -> gpui::Div {
 }
 
 fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
-    if tab.is_screen() {
-        return svg()
-            .path(if tab.is_settings() { "icons/settings.svg" } else { "icons/history.svg" })
-            .size(px(size * 0.85))
-            .flex_shrink_0()
-            .text_color(rgb(STATUS))
-            .into_any_element();
-    }
     match &tab.icon {
         // A dark icon on a light tile, so it shows on the dark tab list.
         Some(icon) if tab.icon_dark => div()
@@ -1774,7 +1715,11 @@ impl Render for Browser {
                 if let Ok(platform) = surface.platform_surface() {
                     platform.set_bounds(bounds.to_device_pixels(scale)).ok();
                 }
-                page_bounds.set(bounds);
+                // Panels over the page are sized from its bounds, so a
+                // change draws them again.
+                if page_bounds.replace(bounds) != bounds {
+                    window.refresh();
+                }
                 let size = (f32::from(bounds.size.width) as i32, f32::from(bounds.size.height) as i32);
                 let scale_changed = scale_cell.get() != scale as f64;
                 if (size != page_size.get() || scale_changed) && size.0 > 0 && size.1 > 0 {
@@ -1791,13 +1736,6 @@ impl Render for Browser {
         .flex_1()
         .size_full();
 
-        let showing_settings = self.tab(self.active).is_some_and(Tab::is_settings);
-        let showing_history = self.tab(self.active).is_some_and(Tab::is_history);
-        // The page's surface sits above GPUI's base layer and takes the
-        // pointer wherever it's placed, so it steps aside for the settings.
-        if let Ok(platform) = self.surface.platform_surface() {
-            platform.set_visible(!showing_settings && !showing_history).ok();
-        }
         let key_page = self.current.clone();
         let key_up_page = self.current.clone();
         let key_engine = self.engine.clone();
@@ -1829,9 +1767,7 @@ impl Render for Browser {
                     page.key(false, 0, keyval, modifiers(&event.keystroke.modifiers));
                 }
             })
-            .when(!showing_settings && !showing_history, |area| area.child(host))
-            .when(showing_settings, |area| area.child(self.settings_page.clone()))
-            .when(showing_history, |area| area.child(self.history_page.clone()));
+            .child(host);
 
         let mut root = div()
             .size_full()
@@ -1900,6 +1836,9 @@ impl Render for Browser {
         }
         if let Some(editor) = self.render_bookmark_editor(cx) {
             root = root.child(editor);
+        }
+        if let Some(screen) = self.render_screen(cx) {
+            root = root.child(screen);
         }
         if let Some((id, position)) = self.menu
             && let Some(tab) = self.tab(id)

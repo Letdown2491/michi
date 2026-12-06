@@ -28,29 +28,10 @@ impl Browser {
         }
         let entry = match tab.bookmark {
             Some(entry) => entry,
-            None => {
-                let (uri, title, entry) = (tab.uri.clone(), tab.title.clone(), tab.entry);
-                // A page bookmarked before it's noted in History.
-                let noted = if tab.noted.0 == uri { entry } else { None };
-                let entry = match noted {
-                    Some(entry) => entry,
-                    None => match self.history.visit(entry, &uri, &title, crate::history::now()) {
-                        Ok((entry, page)) => {
-                            if let Some(tab) = self.tab_mut(self.active) {
-                                tab.entry = Some(entry);
-                                tab.entry_page = Some(page);
-                                tab.noted = (uri, title);
-                            }
-                            entry
-                        }
-                        Err(error) => return log::warn!("couldn't bookmark the page: {error}"),
-                    },
-                };
-                if let Err(error) = self.history.set_kept(entry, true) {
-                    return log::warn!("couldn't bookmark the page: {error}");
-                }
-                entry
-            }
+            None => match self.history.bookmark(&tab.uri, &tab.title, crate::history::now()) {
+                Ok(entry) => entry,
+                Err(error) => return log::warn!("couldn't bookmark the page: {error}"),
+            },
         };
         if let Some(tab) = self.tab_mut(self.active) {
             tab.bookmark = Some(entry);
@@ -116,7 +97,7 @@ impl Browser {
 
     fn remove_bookmark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(editor) = self.bookmark_editor.take() else { return };
-        if let Err(error) = self.history.set_kept(editor.entry, false) {
+        if let Err(error) = self.history.unbookmark(editor.entry) {
             log::warn!("couldn't remove the bookmark: {error}");
         }
         for tab in &mut self.tabs {

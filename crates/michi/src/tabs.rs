@@ -222,21 +222,6 @@ impl Tab {
         }
     }
 
-    /// Whether this is the settings tab rather than a web page.
-    pub fn is_settings(&self) -> bool {
-        self.uri == "michi:settings"
-    }
-
-    /// Whether this is the History and bookmarks tab.
-    pub fn is_history(&self) -> bool {
-        self.uri == "michi:history" || self.uri == "michi:bookmarks"
-    }
-
-    /// Whether this is one of Michi's own screens rather than a web page.
-    pub fn is_screen(&self) -> bool {
-        self.is_settings() || self.is_history()
-    }
-
     /// The title to show: the page's, or failing that its host.
     pub fn label(&self) -> SharedString {
         if !self.title.is_empty() {

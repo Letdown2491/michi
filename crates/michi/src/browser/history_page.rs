@@ -1,12 +1,13 @@
 //! History and bookmarks, on one screen with a tab for each, at
 //! `michi:history` and `michi:bookmarks`.
 //!
-//! History is where tabs go: an entry is one tab and the pages read in it,
-//! and reopening it brings the tab back as it was. A bookmark is an entry
-//! that stays. Entries grow dimmer as nobody comes back to them, and go
-//! after [`KEPT_FOR`].
+//! History lists every page read, keeping the pages read in one tab
+//! together, so the tab can come back as it was. Pages grow dimmer as
+//! nobody comes back to them, and go after [`KEPT_FOR`]. A bookmark keeps
+//! one page for good.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use gpui::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use michi_engine::Profile;
 
-use crate::history::{Entry, Filter, History, KEPT_FOR, Page, now};
+use crate::history::{Entry, Filter, History, KEPT_FOR, Visit, now};
 use crate::theme::*;
 
 pub(super) const HISTORY_URI: &str = "michi:history";
@@ -33,15 +34,6 @@ pub(super) enum View {
     Bookmarks,
 }
 
-impl View {
-    pub(super) fn uri(self) -> &'static str {
-        match self {
-            View::History => HISTORY_URI,
-            View::Bookmarks => BOOKMARKS_URI,
-        }
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 enum Grouping {
     Day,
@@ -52,10 +44,8 @@ enum Grouping {
 pub(super) enum HistoryEvent {
     /// Bring back an entry's tab, or switch to it if it's open.
     Reopen(i64),
-    /// Open one page from an entry's trail in a new tab.
+    /// Open a page in a new tab.
     OpenPage(String),
-    /// Show the other tab of the screen, so the address follows.
-    Switched(View),
     /// Bookmarks changed, so the address bar's bookmark may need to.
     BookmarksChanged,
 }
@@ -67,15 +57,17 @@ pub(super) struct HistoryPage {
     grouping: Grouping,
     tag: Option<String>,
     query: Entity<InputState>,
+    /// The bookmarks shown, on the Bookmarks tab.
     entries: Vec<Entry>,
+    /// The pages shown, on the History tab.
+    visits: Vec<Visit>,
+    /// Every bookmarked address.
+    bookmarked: HashSet<String>,
     tags: Vec<(String, u32)>,
     bookmarks: u32,
     /// Entries whose tabs are open.
     open: Vec<i64>,
-    /// The entry whose trail is shown, with its pages.
-    expanded: HashSet<i64>,
-    /// The pages read in each entry shown, oldest first.
-    trails: HashMap<i64, Vec<Page>>,
+    scroll: gpui::ScrollHandle,
     /// Icons by site, once WebKit has said; `None` for none kept.
     icons: HashMap<String, Option<(Arc<RenderImage>, bool)>>,
     /// What the last import or export did.
@@ -101,11 +93,12 @@ impl HistoryPage {
             tag: None,
             query,
             entries: Vec::new(),
+            visits: Vec::new(),
+            bookmarked: HashSet::new(),
             tags: Vec::new(),
             bookmarks: 0,
             open: Vec::new(),
-            expanded: HashSet::new(),
-            trails: HashMap::new(),
+            scroll: gpui::ScrollHandle::new(),
             icons: HashMap::new(),
             status: None,
         }
@@ -138,7 +131,6 @@ impl HistoryPage {
         self.status = None;
         self.set_placeholder(window, cx);
         self.refresh(cx);
-        cx.emit(HistoryEvent::Switched(view));
     }
 
     /// Reads the entries again.
@@ -150,28 +142,34 @@ impl HistoryPage {
             self.tag = None;
         }
         self.bookmarks = self.history.bookmark_count();
-        self.entries = self.history.entries(&Filter {
-            query,
-            kept_only: bookmarks,
-            tag: if bookmarks { self.tag.clone() } else { None },
-            limit: 500,
-        });
-        let ids: Vec<i64> = self.entries.iter().filter(|e| e.pages > 1).map(|e| e.id).collect();
-        self.trails = self.history.trails(&ids);
+        self.bookmarked = self.history.bookmarked();
+        if bookmarks {
+            self.visits.clear();
+            self.entries = self.history.entries(&Filter { query, kept_only: true, tag: self.tag.clone(), limit: 1000 });
+        } else {
+            self.entries.clear();
+            self.visits = self.history.visits(&query, 1500);
+        }
         self.find_icons(cx);
         cx.notify();
     }
 
     /// Asks WebKit for the icons it kept for the sites shown.
     fn find_icons(&mut self, cx: &mut Context<Self>) {
-        for entry in &self.entries {
-            if self.icons.contains_key(&entry.site) {
+        let urls: Vec<String> = self
+            .entries
+            .iter()
+            .map(|entry| entry.url.clone())
+            .chain(self.visits.iter().map(|visit| visit.page.url.clone()))
+            .collect();
+        for url in urls {
+            let site = site_of(&url);
+            if self.icons.contains_key(&site) {
                 continue;
             }
-            self.icons.insert(entry.site.clone(), None);
-            let site = entry.site.clone();
+            self.icons.insert(site.clone(), None);
             let (tx, rx) = async_channel::bounded(1);
-            self.profile.page_icon(&entry.url, move |icon| {
+            self.profile.page_icon(&url, move |icon| {
                 tx.try_send(icon).ok();
             });
             cx.spawn(async move |page, cx| {
@@ -188,20 +186,17 @@ impl HistoryPage {
         }
     }
 
-    fn toggle_bookmark(&mut self, id: i64, cx: &mut Context<Self>) {
-        let kept = self.entries.iter().find(|e| e.id == id).is_some_and(|e| e.kept);
-        if let Err(error) = self.history.set_kept(id, !kept) {
+    /// Bookmarks a page, or removes its bookmark.
+    fn toggle_bookmark(&mut self, url: &str, title: &str, cx: &mut Context<Self>) {
+        let done = match self.history.bookmark_for(url) {
+            Some(bookmark) => self.history.unbookmark(bookmark),
+            None => self.history.bookmark(url, title, now()).map(|_| ()),
+        };
+        if let Err(error) = done {
             log::warn!("couldn't change a bookmark: {error}");
         }
         self.refresh(cx);
         cx.emit(HistoryEvent::BookmarksChanged);
-    }
-
-    fn toggle_trail(&mut self, id: i64, cx: &mut Context<Self>) {
-        if !self.expanded.remove(&id) {
-            self.expanded.insert(id);
-        }
-        cx.notify();
     }
 
     fn import(&mut self, cx: &mut Context<Self>) {
@@ -360,14 +355,8 @@ impl HistoryPage {
         div().flex().flex_wrap().items_center().gap(px(8.)).children(chips)
     }
 
-    fn render_entry(&self, entry: &Entry, now: i64, cx: &mut Context<Self>) -> AnyElement {
-        let id = entry.id;
-        let open = self.open.contains(&id);
-        let age_days = ((now - entry.visited).max(0) / DAY) as f32;
-        let color = if entry.kept || open { TEXT } else { faded(age_days) };
-        let left = KEPT_FOR.as_secs() as i64 / DAY - age_days as i64;
-        let expanded = self.expanded.contains(&id);
-
+    /// A bookmark, on the Bookmarks tab.
+    fn render_bookmark(&self, entry: &Entry, now: i64, cx: &mut Context<Self>) -> AnyElement {
         let mut meta = div()
             .flex()
             .flex_wrap()
@@ -376,50 +365,47 @@ impl HistoryPage {
             .text_size(px(12.))
             .text_color(rgb(MUTED))
             .child(div().font_family(MONO).child(entry.site.clone()));
-        if entry.pages > 1 {
-            meta = meta.child(format!("· {} pages", entry.pages));
-        }
         for tag in &entry.tags {
-            meta = meta.child(
-                div()
-                    .h(px(20.))
-                    .px(px(7.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(10.))
-                    .bg(rgb(RAISED))
-                    .text_color(rgb(STATUS))
-                    .text_size(px(11.))
-                    .child(tag.clone()),
-            );
+            meta = meta.child(tag_chip(tag));
         }
+        let url = entry.url.clone();
+        let (bookmark_url, title) = (entry.url.clone(), entry.title.clone());
+        row(("bookmark-row", entry.id as u64))
+            .child(self.icon_for(&entry.url, &entry.title))
+            .child(row_text(&entry.title, TEXT, meta))
+            .child(hover_button("Open"))
+            .child(time_column(time_label(entry.started, now)))
+            .child(bookmark_button(("bookmark", entry.id as u64), true).on_click(cx.listener(move |page, _, _, cx| {
+                cx.stop_propagation();
+                page.toggle_bookmark(&bookmark_url, &title, cx);
+            })))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::OpenPage(url.clone()))))
+            .into_any_element()
+    }
 
-        let when = if open { "open".to_string() } else { time_label(entry.visited, now) };
-        let row = div()
-            .id(("entry", id as u64))
-            .group("entry")
-            .min_h(px(52.))
-            .py(px(6.))
-            .pl(px(10.))
-            .pr(px(6.))
+    /// A page read, on the History tab. The newest page of each tab can
+    /// bring the tab back.
+    fn render_visit(&self, visit: &Visit, newest: bool, now: i64, cx: &mut Context<Self>) -> AnyElement {
+        let page = &visit.page;
+        let entry = visit.entry;
+        let open = self.open.contains(&entry);
+        let kept = self.bookmarked.contains(&page.url);
+        let age_days = ((now - visit.entry_visited).max(0) / DAY) as f32;
+        let color = if kept || open { TEXT } else { faded(age_days) };
+        let left = KEPT_FOR.as_secs() as i64 / DAY - age_days as i64;
+        let title = if page.title.is_empty() { page.url.clone() } else { page.title.clone() };
+        let meta = div()
             .flex()
             .items_center()
-            .gap(px(12.))
-            .rounded(px(8.))
-            .hover(|s| s.bg(rgb(HOVER)))
-            .cursor_pointer()
-            .child(self.icon_for(entry))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .gap(px(3.))
-                    .child(div().truncate().text_size(px(14.)).text_color(rgb(color)).child(entry.title.clone()))
-                    .child(meta),
-            )
-            .when(!entry.kept && !open && left <= 7, |row| {
+            .text_size(px(12.))
+            .text_color(rgb(MUTED))
+            .child(div().min_w_0().truncate().font_family(MONO).child(michi_engine::url::display(&page.url)));
+        let url = page.url.clone();
+        let (bookmark_url, bookmark_title) = (page.url.clone(), title.clone());
+        row(("visit", page.id as u64))
+            .child(self.icon_for(&page.url, &title))
+            .child(row_text(&title, color, meta))
+            .when(newest && !open && left <= 7, |row| {
                 let text = match left {
                     ..=0 => "goes today".to_string(),
                     1 => "goes tomorrow".to_string(),
@@ -427,136 +413,52 @@ impl HistoryPage {
                 };
                 row.child(div().font_family(MONO).text_size(px(11.)).text_color(rgb(MUTED)).child(text))
             })
-            .child(
-                div()
-                    .invisible()
-                    .group_hover("entry", |s| s.visible())
-                    .h(px(28.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .border_1()
-                    .border_color(rgb(POPOVER_LINE))
-                    .text_size(px(12.))
-                    .text_color(rgb(TEXT_STRONG))
-                    .child(if open { "Switch to" } else { "Reopen" }),
-            )
-            .child(
-                div()
-                    .min_w(px(58.))
-                    .flex()
-                    .justify_end()
-                    .font_family(MONO)
-                    .text_size(px(11.))
-                    .text_color(rgb(MUTED))
-                    .child(when),
-            )
-            .child(
-                div()
-                    .id(("bookmark", id as u64))
-                    .size(px(28.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .hover(|s| s.bg(rgb(SELECTED)))
-                    .child(
-                        svg()
-                            .path(if entry.kept { "icons/bookmark-filled.svg" } else { "icons/bookmark.svg" })
-                            .size(px(14.))
-                            .text_color(rgb(if entry.kept { WARNING } else { MARK })),
-                    )
-                    .on_click(cx.listener(move |page, _, _, cx| {
-                        cx.stop_propagation();
-                        page.toggle_bookmark(id, cx);
-                    })),
-            )
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::Reopen(id))));
-
-        // The pages read before, newest first, as the tab went.
-        let Some(pages) = self.trails.get(&id).filter(|pages| pages.len() > 1) else {
-            return row.into_any_element();
-        };
-        const SHOWN: usize = 4;
-        let earlier = &pages[..pages.len() - 1];
-        let hidden = if expanded { 0 } else { earlier.len().saturating_sub(SHOWN) };
-        let trail = earlier.iter().rev().take(earlier.len() - hidden).map(|page| {
-            let url = page.url.clone();
-            let title = if page.title.is_empty() { page.url.clone() } else { page.title.clone() };
-            div()
-                .id(("trail", page.id as u64))
-                .relative()
-                .flex()
-                .justify_between()
-                .gap(px(12.))
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(-19.))
-                        .top(px(5.))
-                        .size(px(9.))
-                        .rounded(px(4.5))
-                        .border_1()
-                        .border_color(rgb(MUTED))
-                        .bg(rgb(BG)),
+            .when(newest, |row| {
+                row.child(
+                    hover_button(if open { "Switch to tab" } else { "Reopen tab" })
+                        .id(("reopen", page.id as u64))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.stop_propagation();
+                            cx.emit(HistoryEvent::Reopen(entry));
+                        })),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(13.))
-                        .text_color(rgb(STATUS))
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(rgb(TEXT_STRONG)))
-                        .child(title),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .font_family(MONO)
-                        .text_size(px(11.))
-                        .text_color(rgb(MUTED))
-                        .child(time_label(page.at, now)),
-                )
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::OpenPage(url.clone()))))
-        });
-        let more = (expanded || hidden > 0).then(|| {
-            div()
-                .id(("more", id as u64))
-                .text_size(px(12.))
-                .text_color(rgb(MUTED))
-                .cursor_pointer()
-                .hover(|s| s.text_color(rgb(TEXT)))
-                .child(if expanded { "Show fewer".to_string() } else { format!("Show {hidden} more") })
-                .on_click(cx.listener(move |page, _, _, cx| page.toggle_trail(id, cx)))
-        });
-        div()
-            .flex()
-            .flex_col()
-            .child(row)
-            .child(
-                div()
-                    .ml(px(46.))
-                    .mt(px(2.))
-                    .mb(px(8.))
-                    .py(px(2.))
-                    .pl(px(14.))
-                    .max_w(px(560.))
-                    .border_l_1()
-                    .border_color(rgb(POPOVER_LINE))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.))
-                    .children(trail)
-                    .children(more),
-            )
+            })
+            .child(time_column(time_label(page.at, now)))
+            .child(bookmark_button(("bookmark", page.id as u64), kept).on_click(cx.listener(move |page, _, _, cx| {
+                cx.stop_propagation();
+                page.toggle_bookmark(&bookmark_url, &bookmark_title, cx);
+            })))
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::OpenPage(url.clone()))))
             .into_any_element()
     }
 
-    fn icon_for(&self, entry: &Entry) -> AnyElement {
+    /// Pages read, with those from one tab kept together by a line.
+    fn render_visits(&self, visits: &[&Visit], now: i64, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let mut start = 0;
+        while start < visits.len() {
+            let entry = visits[start].entry;
+            let end = visits[start..].iter().position(|v| v.entry != entry).map_or(visits.len(), |n| start + n);
+            let rows: Vec<AnyElement> =
+                visits[start..end].iter().enumerate().map(|(i, v)| self.render_visit(v, i == 0, now, cx)).collect();
+            out.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .my(px(2.))
+                    .border_l_2()
+                    .border_color(if rows.len() > 1 { rgb(EDGE).into() } else { gpui::transparent_black() })
+                    .children(rows)
+                    .into_any_element(),
+            );
+            start = end;
+        }
+        out
+    }
+
+    fn icon_for(&self, url: &str, title: &str) -> AnyElement {
         const SIZE: f32 = 22.;
-        match self.icons.get(&entry.site).cloned().flatten() {
+        match self.icons.get(&site_of(url)).cloned().flatten() {
             Some((image, true)) => div()
                 .size(px(SIZE))
                 .flex_shrink_0()
@@ -568,14 +470,14 @@ impl HistoryPage {
                 .child(gpui::img(image).size(px(SIZE * 0.8)))
                 .into_any_element(),
             Some((image, false)) => gpui::img(image).size(px(SIZE)).flex_shrink_0().into_any_element(),
-            None => super::site_tile(&entry.url, &entry.title, SIZE).into_any_element(),
+            None => super::site_tile(url, title, SIZE).into_any_element(),
         }
     }
 
     fn render_entries(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let now = now();
         let searching = !self.query.read(cx).value().trim().is_empty();
-        if self.entries.is_empty() {
+        if self.entries.is_empty() && self.visits.is_empty() {
             let text = match (self.view, searching) {
                 (_, true) => "Nothing found.",
                 (View::History, false) => "Nothing yet. Pages you read will show here.",
@@ -586,34 +488,38 @@ impl HistoryPage {
             };
             return vec![div().py(px(24.)).px(px(10.)).text_color(rgb(MUTED)).child(text).into_any_element()];
         }
-        if self.view == View::Bookmarks || searching {
-            return self.entries.iter().map(|entry| self.render_entry(entry, now, cx)).collect();
+        if self.view == View::Bookmarks {
+            return self.entries.iter().map(|entry| self.render_bookmark(entry, now, cx)).collect();
         }
-        let mut groups: Vec<(String, Vec<&Entry>)> = Vec::new();
+        let visits: Vec<&Visit> = self.visits.iter().collect();
+        if searching {
+            return self.render_visits(&visits, now, cx);
+        }
+        let mut groups: Vec<(String, Vec<&Visit>)> = Vec::new();
         match self.grouping {
             Grouping::Day => {
-                for entry in &self.entries {
-                    let label = day_label(entry.visited, now);
+                for visit in visits {
+                    let label = day_label(visit.entry_visited, now);
                     match groups.last_mut() {
-                        Some((last, entries)) if *last == label => entries.push(entry),
-                        _ => groups.push((label, vec![entry])),
+                        Some((last, visits)) if *last == label => visits.push(visit),
+                        _ => groups.push((label, vec![visit])),
                     }
                 }
             }
             Grouping::Site => {
-                let mut by_site: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
-                for entry in &self.entries {
-                    by_site.entry(entry.site.as_str()).or_default().push(entry);
+                let mut by_site: BTreeMap<String, Vec<&Visit>> = BTreeMap::new();
+                for visit in visits {
+                    by_site.entry(site_of(&visit.page.url)).or_default().push(visit);
                 }
-                groups = by_site.into_iter().map(|(site, entries)| (site.to_string(), entries)).collect();
-                // The sites visited last first.
-                groups.sort_by_key(|(_, entries)| std::cmp::Reverse(entries[0].visited));
+                groups = by_site.into_iter().collect();
+                // The sites read last first.
+                groups.sort_by_key(|(_, visits)| std::cmp::Reverse(visits.iter().map(|v| v.page.at).max()));
             }
         }
         let mut out = Vec::new();
-        for (label, entries) in groups {
-            out.push(group_heading(&label, entries.len(), self.grouping == Grouping::Site));
-            out.extend(entries.into_iter().map(|entry| self.render_entry(entry, now, cx)));
+        for (label, visits) in groups {
+            out.push(group_heading(&label, visits.len(), self.grouping == Grouping::Site));
+            out.extend(self.render_visits(&visits, now, cx));
         }
         out
     }
@@ -622,14 +528,14 @@ impl HistoryPage {
 impl Render for HistoryPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let about = match self.view {
-            View::History => "Your tabs, where they went. Bookmark an entry and it stays.",
+            View::History => "Every page you read, with the pages read in one tab kept together.",
             View::Bookmarks => {
                 "Pages you chose to keep. Ctrl+D, or the bookmark in the address bar, keeps the page you're on."
             }
         };
         let footnote = match self.view {
             View::History => {
-                "Bookmarked entries stay bright and never go; the rest grow dimmer and go after 90 days. Sites set to Delete on close leave no history, and page text isn't kept for them or for pinned tabs. Clear History in Settings, Privacy and security."
+                "Pages grow dimmer as nobody comes back to them, and go after 90 days; bookmarked pages stay bright. Reopen tab brings a tab back with its back and forward history. Sites set to Delete on close leave no history, and page text isn't kept for them or for pinned tabs. Clear History in Settings, Privacy and security."
             }
             View::Bookmarks => {
                 "Bookmarks never fade. Export saves them as a bookmarks file any browser can import. Folders in an imported file come in as tags: a Rust folder inside Dev gives the tags dev and rust."
@@ -643,39 +549,50 @@ impl Render for HistoryPage {
                 .child(small_button("import", "Import…").on_click(cx.listener(|page, _, _, cx| page.import(cx))));
         }
         let entries = self.render_entries(cx);
-        div().id("history-screen").size_full().overflow_y_scroll().bg(rgb(BG)).text_color(rgb(TEXT)).child(
-            div()
-                .w_full()
-                .max_w(px(880.))
-                .mx_auto()
-                .px(px(40.))
-                .py(px(36.))
-                .flex()
-                .flex_col()
-                .gap(px(14.))
-                .text_size(px(13.))
-                .child(self.render_tabs(cx))
-                .child(intro)
-                .children(
-                    self.status.clone().map(|status| div().text_size(px(13.)).text_color(rgb(STATUS)).child(status)),
-                )
-                .child(self.render_search())
-                .when(self.view == View::History, |col| col.child(self.render_grouping(cx)))
-                .when(self.view == View::Bookmarks && !self.tags.is_empty(), |col| col.child(self.render_tag_chips(cx)))
-                .child(div().flex().flex_col().children(entries))
-                .child(
-                    div()
-                        .mt(px(8.))
-                        .pt(px(14.))
-                        .border_t_1()
-                        .border_color(rgb(LINE))
-                        .font_family(MONO)
-                        .text_size(px(11.))
-                        .line_height(px(18.))
-                        .text_color(rgb(MUTED))
-                        .child(footnote),
-                ),
-        )
+        div()
+            .id("history-screen")
+            .size_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .bg(rgb(BG))
+            .text_color(rgb(TEXT))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(880.))
+                    .mx_auto()
+                    .px(px(40.))
+                    .py(px(36.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.))
+                    .text_size(px(13.))
+                    .child(self.render_tabs(cx))
+                    .child(intro)
+                    .children(
+                        self.status
+                            .clone()
+                            .map(|status| div().text_size(px(13.)).text_color(rgb(STATUS)).child(status)),
+                    )
+                    .child(self.render_search())
+                    .when(self.view == View::History, |col| col.child(self.render_grouping(cx)))
+                    .when(self.view == View::Bookmarks && !self.tags.is_empty(), |col| {
+                        col.child(self.render_tag_chips(cx))
+                    })
+                    .child(div().flex().flex_col().children(entries))
+                    .child(
+                        div()
+                            .mt(px(8.))
+                            .pt(px(14.))
+                            .border_t_1()
+                            .border_color(rgb(LINE))
+                            .font_family(MONO)
+                            .text_size(px(11.))
+                            .line_height(px(18.))
+                            .text_color(rgb(MUTED))
+                            .child(footnote),
+                    ),
+            )
     }
 }
 
@@ -715,8 +632,102 @@ fn group_heading(label: &str, n: usize, site: bool) -> AnyElement {
                 .when(site, |d| d.font_family(MONO))
                 .child(if site { label.to_string() } else { label.to_uppercase() }),
         )
-        .child(div().font_family(MONO).text_size(px(11.)).text_color(rgb(MUTED)).child(count(n, "tab", "tabs")))
+        .child(div().font_family(MONO).text_size(px(11.)).text_color(rgb(MUTED)).child(count(n, "page", "pages")))
         .into_any_element()
+}
+
+fn site_of(url: &str) -> String {
+    michi_engine::url::site_of(url).unwrap_or_default()
+}
+
+/// A row of the list: icon, words, and what's on the right.
+fn row(id: impl Into<gpui::ElementId>) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .group("row")
+        .min_h(px(52.))
+        .py(px(6.))
+        .pl(px(10.))
+        .pr(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .rounded(px(8.))
+        .hover(|s| s.bg(rgb(HOVER)))
+        .cursor_pointer()
+}
+
+fn row_text(title: &str, color: u32, meta: gpui::Div) -> gpui::Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap(px(3.))
+        .child(div().truncate().text_size(px(14.)).text_color(rgb(color)).child(title.to_string()))
+        .child(meta)
+}
+
+/// A button that shows while the pointer is over its row.
+fn hover_button(label: &'static str) -> gpui::Div {
+    div()
+        .invisible()
+        .group_hover("row", |s| s.visible())
+        .flex_shrink_0()
+        .h(px(28.))
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(rgb(POPOVER_LINE))
+        .text_size(px(12.))
+        .text_color(rgb(TEXT_STRONG))
+        .hover(|s| s.bg(rgb(SELECTED)))
+        .child(label)
+}
+
+fn time_column(text: String) -> gpui::Div {
+    div()
+        .flex_shrink_0()
+        .min_w(px(58.))
+        .flex()
+        .justify_end()
+        .font_family(MONO)
+        .text_size(px(11.))
+        .text_color(rgb(MUTED))
+        .child(text)
+}
+
+fn bookmark_button(id: impl Into<gpui::ElementId>, kept: bool) -> gpui::Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_shrink_0()
+        .size(px(28.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(6.))
+        .hover(|s| s.bg(rgb(SELECTED)))
+        .child(
+            svg()
+                .path(if kept { "icons/bookmark-filled.svg" } else { "icons/bookmark.svg" })
+                .size(px(14.))
+                .text_color(rgb(if kept { WARNING } else { MARK })),
+        )
+}
+
+fn tag_chip(tag: &str) -> gpui::Div {
+    div()
+        .h(px(20.))
+        .px(px(7.))
+        .flex()
+        .items_center()
+        .rounded(px(10.))
+        .bg(rgb(RAISED))
+        .text_color(rgb(STATUS))
+        .text_size(px(11.))
+        .child(tag.to_string())
 }
 
 /// Text dims as an entry ages, from [`TEXT`] to [`MUTED`] at the end.

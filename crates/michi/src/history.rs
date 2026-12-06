@@ -1,10 +1,9 @@
 //! History and bookmarks, kept in the profile as `history.sqlite`.
 //!
 //! An entry is one tab's trail: the pages read in it, newest last, with
-//! the tab's back and forward history so it can come back as it was. A
-//! bookmark is an entry that stays: entries that aren't bookmarks go once
-//! nobody has come back to them for [`KEPT_FOR`]. A bookmarked entry's tab
-//! starts a new entry when it moves on, so the bookmark stays on its page.
+//! the tab's back and forward history so it can come back as it was.
+//! Entries go once nobody has come back to them for [`KEPT_FOR`]. A
+//! bookmark is an entry of its own that stays, for one page.
 //!
 //! Page text is indexed for search, on this device only, in an index that
 //! keeps no copy of the text itself.
@@ -85,6 +84,16 @@ pub struct Page {
     pub title: String,
 }
 
+/// A page read, as History lists it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Visit {
+    pub page: Page,
+    /// The tab's entry, and when it was last visited, which is when it
+    /// goes from.
+    pub entry: i64,
+    pub entry_visited: i64,
+}
+
 /// What to list.
 #[derive(Clone, Debug, Default)]
 pub struct Filter {
@@ -129,12 +138,47 @@ impl History {
 
     fn with(db: Connection) -> rusqlite::Result<Self> {
         db.execute_batch(SCHEMA)?;
-        Ok(Self { db })
+        let history = Self { db };
+        history.migrate()?;
+        Ok(history)
+    }
+
+    /// Brings a History file from an earlier version up to date.
+    fn migrate(&self) -> rusqlite::Result<()> {
+        let version: i64 = self.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 1 {
+            // Bookmarks were tabs' entries, marked to stay. Each becomes a
+            // bookmark of its own for its page, and the tab's entry fades
+            // like any other.
+            self.db.execute_batch("BEGIN")?;
+            let marked: Vec<i64> = {
+                let mut query = self.db.prepare(
+                    "SELECT id FROM entries e WHERE kept = 1 AND (SELECT count(*) FROM pages WHERE entry = e.id) > 1",
+                )?;
+                query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            };
+            for id in marked {
+                self.db.execute(
+                    "INSERT INTO entries (started, visited, url, title, site, kept, name)
+                     SELECT visited, visited, url, title, site, 1, name FROM entries WHERE id = ?1",
+                    [id],
+                )?;
+                let bookmark = self.db.last_insert_rowid();
+                self.db.execute(
+                    "INSERT INTO pages (entry, at, url, title) SELECT ?2, visited, url, title FROM entries WHERE id = ?1",
+                    params![id, bookmark],
+                )?;
+                self.db.execute("UPDATE tags SET entry = ?2 WHERE entry = ?1", params![id, bookmark])?;
+                self.db.execute("UPDATE entries SET kept = 0, name = NULL WHERE id = ?1", [id])?;
+            }
+            self.db.execute_batch("PRAGMA user_version = 1; COMMIT")?;
+        }
+        Ok(())
     }
 
     /// Notes a visit to `url` in the tab whose entry is `entry`, if it has
     /// one. Gives the entry and the page: a new entry when the tab has
-    /// none, or when its entry is a bookmark.
+    /// none, or its entry has gone.
     pub fn visit(&self, entry: Option<i64>, url: &str, title: &str, at: i64) -> rusqlite::Result<(i64, i64)> {
         let site = michi_engine::url::site_of(url).unwrap_or_default();
         let entry = match entry.filter(|&id| self.is_open_entry(id)) {
@@ -239,13 +283,69 @@ impl History {
             .ok()
     }
 
-    pub fn set_kept(&self, entry: i64, kept: bool) -> rusqlite::Result<()> {
-        self.db.execute("UPDATE entries SET kept = ?2 WHERE id = ?1", params![entry, kept])?;
-        if !kept {
-            self.db.execute("DELETE FROM tags WHERE entry = ?1", [entry])?;
-            self.db.execute("UPDATE entries SET name = NULL WHERE id = ?1", [entry])?;
+    /// Bookmarks a page, or gives its bookmark if it has one.
+    pub fn bookmark(&self, url: &str, title: &str, at: i64) -> rusqlite::Result<i64> {
+        if let Some(id) = self.bookmark_for(url) {
+            return Ok(id);
         }
+        let site = michi_engine::url::site_of(url).unwrap_or_default();
+        self.db.execute(
+            "INSERT INTO entries (started, visited, url, title, site, kept) VALUES (?1, ?1, ?2, ?3, ?4, 1)",
+            params![at, url, title, site],
+        )?;
+        let id = self.db.last_insert_rowid();
+        self.db.execute(
+            "INSERT INTO pages (entry, at, url, title) VALUES (?1, ?2, ?3, ?4)",
+            params![id, at, url, title],
+        )?;
+        Ok(id)
+    }
+
+    /// Removes a bookmark. The page's visits stay in History.
+    pub fn unbookmark(&self, bookmark: i64) -> rusqlite::Result<()> {
+        self.db.execute("DELETE FROM entries WHERE id = ?1 AND kept = 1", [bookmark])?;
         Ok(())
+    }
+
+    /// The addresses of every bookmarked page.
+    pub fn bookmarked(&self) -> std::collections::HashSet<String> {
+        let Ok(mut query) = self.db.prepare("SELECT url FROM entries WHERE kept = 1") else {
+            return Default::default();
+        };
+        query.query_map([], |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+    }
+
+    /// Pages read, for History: the newest tabs first, and each tab's pages
+    /// newest first. With words, only the pages whose title, address or
+    /// text has them all.
+    pub fn visits(&self, query: &str, limit: usize) -> Vec<Visit> {
+        let mut clauses = vec!["e.kept = 0".to_string()];
+        let mut values: Vec<rusqlite::types::Value> = Vec::new();
+        for word in query.split_whitespace().take(8) {
+            values.push(format!("%{}%", word.replace(['%', '_'], "")).into());
+            let like = values.len();
+            values.push(fts_word(word).into());
+            let text = values.len();
+            clauses.push(format!(
+                "(p.title LIKE ?{like} OR p.url LIKE ?{like} OR p.id IN (SELECT rowid FROM text WHERE text MATCH ?{text}))"
+            ));
+        }
+        let sql = format!(
+            "SELECT p.id, p.at, p.url, p.title, e.id, e.visited FROM pages p JOIN entries e ON e.id = p.entry
+             WHERE {} ORDER BY e.visited DESC, e.id DESC, p.id DESC LIMIT {limit}",
+            clauses.join(" AND ")
+        );
+        let Ok(mut statement) = self.db.prepare(&sql) else { return Vec::new() };
+        statement
+            .query_map(rusqlite::params_from_iter(values), |r| {
+                Ok(Visit {
+                    page: Page { id: r.get(0)?, at: r.get(1)?, url: r.get(2)?, title: r.get(3)? },
+                    entry: r.get(4)?,
+                    entry_visited: r.get(5)?,
+                })
+            })
+            .map(|rows| rows.filter_map(Result::ok).collect())
+            .unwrap_or_default()
     }
 
     /// Names a bookmark; an empty name gives it its page's title again.
@@ -304,24 +404,6 @@ impl History {
             .query_map([entry], |r| Ok(Page { id: r.get(0)?, at: r.get(1)?, url: r.get(2)?, title: r.get(3)? }))
             .map(|rows| rows.filter_map(Result::ok).collect())
             .unwrap_or_default()
-    }
-
-    /// The pages read in each of `entries`, oldest first.
-    pub fn trails(&self, entries: &[i64]) -> std::collections::HashMap<i64, Vec<Page>> {
-        let mut trails: std::collections::HashMap<i64, Vec<Page>> = std::collections::HashMap::new();
-        if entries.is_empty() {
-            return trails;
-        }
-        let ids = entries.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
-        let sql = format!("SELECT entry, id, at, url, title FROM pages WHERE entry IN ({ids}) ORDER BY id");
-        let Ok(mut query) = self.db.prepare(&sql) else { return trails };
-        let rows = query.query_map([], |r| {
-            Ok((r.get::<_, i64>(0)?, Page { id: r.get(1)?, at: r.get(2)?, url: r.get(3)?, title: r.get(4)? }))
-        });
-        for (entry, page) in rows.into_iter().flatten().flatten() {
-            trails.entry(entry).or_default().push(page);
-        }
-        trails
     }
 
     /// Entries, newest first, bookmarks first when searching.
@@ -486,18 +568,56 @@ mod tests {
     #[test]
     fn a_bookmark_stays_on_its_page() {
         let h = History::in_memory();
-        let (entry, _) = h.visit(None, "https://a.org/", "A", 100).unwrap();
-        h.set_kept(entry, true).unwrap();
+        let (tab, _) = h.visit(None, "https://a.org/", "A", 100).unwrap();
+        let entry = h.bookmark("https://a.org/", "A", 100).unwrap();
+        assert_eq!(h.bookmark("https://a.org/", "A", 100).unwrap(), entry);
         h.add_tag(entry, "  Reading  List ").unwrap();
-        let (next, _) = h.visit(Some(entry), "https://a.org/b", "B", 101).unwrap();
-        assert_ne!(next, entry);
+        let (next, _) = h.visit(Some(tab), "https://a.org/b", "B", 101).unwrap();
+        assert_eq!(next, tab);
         assert_eq!(h.entry(entry).unwrap().url, "https://a.org/");
+        assert!(h.bookmarked().contains("https://a.org/"));
         assert_eq!(h.bookmark_for("https://a.org/"), Some(entry));
         assert_eq!(h.tags(), [("reading list".to_string(), 1)]);
         h.set_name(entry, "Mine").unwrap();
         assert_eq!(h.entry(entry).unwrap().title, "Mine");
         h.set_name(entry, "").unwrap();
         assert_eq!(h.entry(entry).unwrap().title, "A");
+        h.unbookmark(entry).unwrap();
+        assert_eq!(h.bookmark_for("https://a.org/"), None);
+        assert!(h.tags().is_empty());
+        assert_eq!(h.visits("", 10).len(), 2);
+    }
+
+    #[test]
+    fn lists_every_page_by_tab() {
+        let h = History::in_memory();
+        let (a, first) = h.visit(None, "https://a.org/", "A one", 100).unwrap();
+        h.set_text(first, "Thirty spokes share one hub.").unwrap();
+        h.visit(Some(a), "https://a.org/two", "A two", 101).unwrap();
+        let (b, _) = h.visit(None, "https://b.org/", "B one", 102).unwrap();
+        h.bookmark("https://c.org/", "C", 103).unwrap();
+        let titles = |q: &str| h.visits(q, 10).into_iter().map(|v| v.page.title).collect::<Vec<_>>();
+        assert_eq!(titles(""), ["B one", "A two", "A one"]);
+        assert_eq!(titles("spokes"), ["A one"]);
+        assert_eq!(titles("a.org two"), ["A two"]);
+        assert_eq!(h.visits("", 10)[0].entry, b);
+    }
+
+    #[test]
+    fn moves_marked_tabs_to_bookmarks_of_their_own() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(SCHEMA).unwrap();
+        db.execute_batch(
+            "INSERT INTO entries (id, started, visited, url, title, site, kept) VALUES (1, 1, 2, 'https://a.org/b', 'B', 'a.org', 1);
+             INSERT INTO pages (entry, at, url, title) VALUES (1, 1, 'https://a.org/', 'A'), (1, 2, 'https://a.org/b', 'B');
+             INSERT INTO tags VALUES (1, 'rust');",
+        )
+        .unwrap();
+        let h = History::with(db).unwrap();
+        assert!(!h.entry(1).unwrap().kept);
+        let bookmark = h.bookmark_for("https://a.org/b").unwrap();
+        assert_eq!(h.entry(bookmark).unwrap().tags, ["rust"]);
+        assert_eq!(h.visits("", 10).len(), 2);
     }
 
     #[test]
@@ -505,8 +625,7 @@ mod tests {
         let h = History::in_memory();
         let (a, page) = h.visit(None, "https://a.org/essay", "The use of what is not there", 100).unwrap();
         h.set_text(page, "Thirty spokes share one hub.").unwrap();
-        let (b, _) = h.visit(None, "https://niri.example/wiki", "Configuration", 101).unwrap();
-        h.set_kept(b, true).unwrap();
+        let b = h.bookmark("https://niri.example/wiki", "Configuration", 101).unwrap();
         let find = |q: &str| -> Vec<i64> {
             h.entries(&Filter { query: q.into(), ..Default::default() }).iter().map(|e| e.id).collect()
         };
@@ -521,24 +640,11 @@ mod tests {
     }
 
     #[test]
-    fn reads_trails_together() {
-        let h = History::in_memory();
-        let (a, _) = h.visit(None, "https://a.org/", "A", 1).unwrap();
-        h.visit(Some(a), "https://a.org/b", "B", 2).unwrap();
-        let (b, _) = h.visit(None, "https://b.org/", "C", 3).unwrap();
-        let trails = h.trails(&[a, b]);
-        let titles = |id| trails[&id].iter().map(|p| p.title.as_str()).collect::<Vec<_>>();
-        assert_eq!(titles(a), ["A", "B"]);
-        assert_eq!(titles(b), ["C"]);
-    }
-
-    #[test]
     fn fades_and_clears_but_keeps_bookmarks() {
         let h = History::in_memory();
         let day = 86_400;
         let (old, _) = h.visit(None, "https://old.org/", "Old", 0).unwrap();
-        let (kept, _) = h.visit(None, "https://kept.org/", "Kept", 0).unwrap();
-        h.set_kept(kept, true).unwrap();
+        let kept = h.bookmark("https://kept.org/", "Kept", 0).unwrap();
         let (new, page) = h.visit(None, "https://new.org/", "New", 100 * day).unwrap();
         h.set_text(page, "words").unwrap();
         assert_eq!(h.fade(100 * day).unwrap(), 1);

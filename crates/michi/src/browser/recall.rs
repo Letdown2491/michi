@@ -99,7 +99,7 @@ impl Browser {
         let mut tabs: Vec<&crate::tabs::Tab> = self
             .tabs
             .iter()
-            .filter(|tab| tab.id != self.active && !tab.is_screen() && !tab.uri.is_empty())
+            .filter(|tab| tab.id != self.active && !tab.uri.is_empty())
             .filter(|tab| matches(&format!("{} {}", tab.title, tab.uri)))
             .collect();
         tabs.sort_by_key(|tab| std::cmp::Reverse(tab.seen));
