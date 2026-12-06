@@ -17,7 +17,7 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away when the window gets narrow. Tabs you haven't looked at in half a day fade and show how long it's been, and after a day they move to History, under Earlier, ready to come back as they were. Pinned tabs show when there's something unread.
 - **Privacy and site data** beside the page, from the padlock: how the page reached you, what was blocked on it, what the site stores, and whether its data goes when you close its tab.
 - **History that follows your tabs.** Every page you read is listed, with the pages read in one tab kept together, and Reopen tab brings a tab back with its back and forward history. Search covers titles, addresses and the text of pages you read, kept on your device only. Entries you don't come back to fade and go after 90 days.
-- **Bookmarks with tags** rather than folders. Import a bookmarks file from any browser, and its folders become tags; export them the same way. History, Bookmarks and Settings open over the page, so Settings shows its changes as you make them.
+- **Bookmarks with tags** rather than folders. Import a bookmarks file from any browser, and its folders become tags; export them the same way. History, Bookmarks and Settings open in a panel over the page rather than taking a tab.
 - **Per-site settings** for zoom, permissions and stored data, each with a one-click Forget this site.
 - **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them.
 - Find in page, downloads with progress, desktop notifications, and tabs restored after a restart.

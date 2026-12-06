@@ -1,9 +1,7 @@
 //! Michi's own screens, Settings and History, shown over the page rather
-//! than in tabs. History opens as a panel in the middle, as the address
-//! panel does. Settings opens from the tab list's side and leaves some of
-//! the page in view, since it changes the page as you go. Escape, the close
-//! button, or a click on the page puts a screen away, and it keeps where
-//! it was.
+//! than in tabs, each as a panel in the middle of the page, as the address
+//! panel is. Escape, the close button, or a click on the page puts a
+//! screen away, and it keeps where it was.
 
 use gpui::{
     AnyElement, Context, ParentElement, Styled, Window, anchored, deferred, div, point, prelude::*, px, rgb, rgba, svg,
@@ -20,14 +18,13 @@ pub(super) enum Screen {
     History,
 }
 
-/// The History panel's widest.
-const PANEL_WIDTH: f32 = 960.;
-
 impl Screen {
-    /// The Settings sheet's widest, and how much of the page it leaves in
-    /// view.
-    fn width(self) -> (f32, f32) {
-        (1040., 320.)
+    /// The panel's widest: Settings has its sections beside its content.
+    fn widest(self) -> f32 {
+        match self {
+            Screen::Settings => 1040.,
+            Screen::History => 960.,
+        }
     }
 }
 
@@ -84,25 +81,14 @@ impl Browser {
             Screen::History => self.history_page.clone().into_any_element(),
         };
         let total = f32::from(width);
-        let (panel, scrim) = match screen {
-            Screen::Settings => {
-                let (widest, leave) = screen.width();
-                // A narrow window gives Settings all of it.
-                let sheet = if total - leave < 640. { total } else { (total - leave).min(widest) };
-                let panel = div().w(px(sheet)).h_full().border_r_1().shadow_lg();
-                (panel, div().bg(rgba(0x0c0c0b59)))
-            }
-            Screen::History => {
-                let panel = div()
-                    .w(px((total - 48.).min(PANEL_WIDTH)))
-                    .h(height - px(48.))
-                    .mt(px(24.))
-                    .rounded(px(12.))
-                    .border_1()
-                    .overflow_hidden();
-                (panel, div().justify_center().bg(rgba(0x0c0c0bb8)))
-            }
-        };
+        let panel = div()
+            .w(px((total - 48.).min(screen.widest())))
+            .h(height - px(48.))
+            .mt(px(24.))
+            .rounded(px(12.))
+            .border_1()
+            .overflow_hidden();
+        let scrim = div().justify_center().bg(rgba(0x0c0c0bb8));
         let panel = panel
             .id("screen-panel")
             .relative()
