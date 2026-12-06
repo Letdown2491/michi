@@ -30,3 +30,6 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 getrandom = "0.4.3"
 sha2 = "0.11.3"
+# History and bookmarks. The system SQLite, which WebKit already loads, so
+# it adds next to nothing; it has full-text search (FTS5).
+rusqlite = "0.43"

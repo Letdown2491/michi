@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use michi_engine::{ClearData, Permission, Profile, SiteData};
 
+use crate::history::History;
 use crate::settings::{self, Choice, Search, SettingsStore};
 use crate::sites::{self, Decision, Site, SiteStore, permission_title};
 
@@ -63,6 +64,7 @@ pub(super) struct SettingsPage {
     search_address: Entity<InputState>,
     about: About,
     profile: Rc<Profile>,
+    history: Rc<History>,
     /// The Clear browsing data form, while it's open.
     clearing: Option<Clearing>,
     /// What sites have stored, once WebKit has said.
@@ -81,6 +83,7 @@ pub(super) struct SettingsPage {
 /// The choices in the Clear browsing data form.
 struct Clearing {
     range: &'static str,
+    history: bool,
     site_data: bool,
     cache: bool,
     state: ClearState,
@@ -106,7 +109,13 @@ const RANGES: [(&str, &str, Option<u64>); 5] = [
 type Options = Vec<(SharedString, SharedString)>;
 
 impl SettingsPage {
-    pub(super) fn new(about: About, profile: Rc<Profile>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        about: About,
+        profile: Rc<Profile>,
+        history: Rc<History>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let current = settings::get(cx).custom_search.clone();
         let search_address = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("https://example.org/search?q=%s");
@@ -142,6 +151,7 @@ impl SettingsPage {
             search_address,
             about,
             profile,
+            history,
             clearing: None,
             site_data: None,
             site_filter,
@@ -634,15 +644,28 @@ impl SettingsPage {
                 }),
             )
             .keywords("forget clear on exit quit"),
+            row(
+                "Clear History when Michi closes",
+                Some("Tabs still come back, and bookmarks stay."),
+                toggle("forget-history-on-close", s.forget_history_on_close, |cx| {
+                    settings::update(cx, |s| s.forget_history_on_close = !s.forget_history_on_close)
+                }),
+            )
+            .keywords("forget clear history on exit quit"),
         ];
         let Some(clearing) = &self.clearing else {
             rows.push(row(
                 "Clear browsing data",
-                Some("Remove cookies, site data and cached files."),
+                Some("Remove History, cookies, site data and cached files. Bookmarks stay."),
                 button("clear-open", "Clear…")
                     .on_click(cx.listener(|page, _, _, cx| {
-                        page.clearing =
-                            Some(Clearing { range: "hour", site_data: true, cache: true, state: ClearState::Choosing });
+                        page.clearing = Some(Clearing {
+                            range: "hour",
+                            history: true,
+                            site_data: true,
+                            cache: true,
+                            state: ClearState::Choosing,
+                        });
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -682,7 +705,7 @@ impl SettingsPage {
                         }
                     }))
             };
-        let nothing = !clearing.site_data && !clearing.cache;
+        let nothing = !clearing.history && !clearing.site_data && !clearing.cache;
         let status = match state {
             ClearState::Choosing => None,
             ClearState::Working => Some("Clearing…"),
@@ -706,6 +729,13 @@ impl SettingsPage {
                         .child(title("Clear browsing data from"))
                         .child(range_select),
                 )
+                .child(checkbox(
+                    "clear-history",
+                    "History",
+                    "Where your tabs have been. Bookmarks stay.",
+                    clearing.history,
+                    |c| c.history = !c.history,
+                ))
                 .child(checkbox(
                     "clear-site-data",
                     "Cookies and site data",
@@ -757,14 +787,23 @@ impl SettingsPage {
             .find(|(key, ..)| *key == clearing.range)
             .and_then(|(_, _, secs)| *secs)
             .map(Duration::from_secs);
+        let mut history_ok = true;
+        if clearing.history {
+            let since = within.map(|within| crate::history::now() - within.as_secs() as i64);
+            history_ok = self.history.clear(since).is_ok();
+        }
         let (tx, rx) = async_channel::bounded(1);
-        self.profile.clear_data(
-            ClearData { site_data: clearing.site_data, cache: clearing.cache },
-            within,
-            move |ok| {
-                tx.try_send(ok).ok();
-            },
-        );
+        if clearing.site_data || clearing.cache {
+            self.profile.clear_data(
+                ClearData { site_data: clearing.site_data, cache: clearing.cache },
+                within,
+                move |ok| {
+                    tx.try_send(ok && history_ok).ok();
+                },
+            );
+        } else {
+            tx.try_send(history_ok).ok();
+        }
         cx.spawn(async move |page, cx| {
             let ok = rx.recv().await.unwrap_or(false);
             page.update(cx, |page, cx| {

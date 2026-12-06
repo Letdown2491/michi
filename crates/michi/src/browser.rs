@@ -15,6 +15,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use michi_engine::{Button, CookiePolicy, Engine, Modifiers, NewPage, Page, Profile, Security};
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
+use crate::history::History;
 use crate::presenter::Presenter;
 use crate::settings::{self, PageColors, SettingsStore, Startup};
 use crate::sites::{self, SiteStore};
@@ -22,17 +23,21 @@ use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, addr
 use crate::{blocklists, keys, niri, pump};
 
 mod address;
+mod bookmark;
 mod downloads;
 mod extensions;
 mod find_bar;
+mod history_page;
 mod page_menu;
 mod permission_prompt;
 mod privacy;
 mod settings_page;
+mod visits;
 mod zoom;
 
 use downloads::Downloads;
 use find_bar::FindState;
+use history_page::{HistoryEvent, HistoryPage, View};
 use page_menu::PageMenu;
 use settings_page::{About, SETTINGS_URI, SettingsPage};
 
@@ -57,7 +62,10 @@ actions!(
         ZoomIn,
         ZoomOut,
         ZoomReset,
-        OpenSettings
+        OpenSettings,
+        OpenHistory,
+        OpenBookmarks,
+        BookmarkPage
     ]
 );
 
@@ -104,6 +112,9 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl--", ZoomOut, None),
         KeyBinding::new("ctrl-0", ZoomReset, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-h", OpenHistory, None),
+        KeyBinding::new("ctrl-shift-o", OpenBookmarks, None),
+        KeyBinding::new("ctrl-d", BookmarkPage, None),
     ]
 }
 
@@ -246,6 +257,7 @@ pub struct Browser {
     find_input: Entity<InputState>,
     find: FindState,
     settings_page: Entity<SettingsPage>,
+    history_page: Entity<HistoryPage>,
     /// The ad blocking lists in use, and a count of changes to them.
     blocklists: Option<Vec<&'static str>>,
     blocklists_generation: Rc<Cell<u64>>,
@@ -261,6 +273,9 @@ pub struct Browser {
     privacy: Option<privacy::Privacy>,
     /// Whether the address panel is open over the page.
     address_open: bool,
+    history: Rc<History>,
+    /// The popover for the page's bookmark, while it's open.
+    bookmark_editor: Option<bookmark::BookmarkEditor>,
 }
 
 /// A tab closed lately: enough to bring it back as it was.
@@ -268,6 +283,7 @@ struct ClosedTab {
     uri: String,
     title: SharedString,
     history: Option<Vec<u8>>,
+    entry: Option<i64>,
     /// Where it was in the list.
     index: usize,
 }
@@ -288,13 +304,27 @@ impl Browser {
         let engine = Rc::new(Engine::new()?);
         let (data_dir, cache_dir) = profile_dirs();
         cx.set_global(SettingsStore::load(&data_dir));
+        let history = Rc::new(History::open(&data_dir).unwrap_or_else(|error| {
+            log::warn!("couldn't open History, so it won't be kept: {error}");
+            History::in_memory()
+        }));
+        if let Err(error) = history.fade(crate::history::now()) {
+            log::warn!("couldn't let old History go: {error}");
+        }
+        if settings::get(cx).forget_history_on_close {
+            history.clear(None).ok();
+        }
         if settings::get(cx).forget_on_close {
             // Also done as Michi closes, but WebKit may still be writing then.
             michi_engine::forget_site_data(&data_dir, &cache_dir);
         }
+        let quitting_history = history.clone();
         cx.on_app_quit(move |_, cx| {
             if settings::get(cx).forget_on_close {
                 michi_engine::forget_site_data(&data_dir, &cache_dir);
+            }
+            if settings::get(cx).forget_history_on_close {
+                quitting_history.clear(None).ok();
             }
             async {}
         })
@@ -304,6 +334,7 @@ impl Browser {
         cx.set_global(crate::extensions::ExtensionStore::load(&profile_dir));
         let profile = Rc::new(profile);
         let settings_profile = profile.clone();
+        let history_profile = profile.clone();
 
         let display =
             match window.display_handle().map_err(|error| anyhow::anyhow!("no display handle: {error:?}"))?.as_raw() {
@@ -433,10 +464,12 @@ impl Browser {
                             .and_then(|stamp| blocklists::release(&stamp).map(str::to_string)),
                     },
                     settings_profile,
+                    history.clone(),
                     window,
                     cx,
                 )
             }),
+            history_page: cx.new(|cx| HistoryPage::new(history.clone(), history_profile, window, cx)),
             niri_floating: niri::present().then_some(false),
             blocklists: None,
             blocklists_generation: Rc::default(),
@@ -446,6 +479,8 @@ impl Browser {
             closed: Vec::new(),
             privacy: None,
             address_open: false,
+            history,
+            bookmark_editor: None,
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -473,6 +508,7 @@ impl Browser {
             if let Some(seen) = saved.seen {
                 tab.seen = seen;
             }
+            tab.entry = saved.entry;
             open_ids.push(tab.id);
             browser.tabs.push(tab);
         }
@@ -489,11 +525,13 @@ impl Browser {
         } else {
             // Each new tab goes on top, so the last address opens first.
             let mut first = None;
-            for uri in uris.iter().rev().filter(|uri| *uri != SETTINGS_URI) {
+            for uri in uris.iter().rev().filter(|uri| !is_screen_uri(uri)) {
                 first = Some(browser.open_tab(Some(uri), cx)?);
             }
             if uris.iter().any(|uri| uri == SETTINGS_URI) {
                 browser.open_settings(&OpenSettings, window, cx);
+            } else if let Some(view) = uris.iter().find_map(|uri| screen_view(uri)) {
+                browser.open_history_view(view, window, cx);
             } else if let Some(id) = first {
                 browser.activate(id, window, cx);
             }
@@ -591,6 +629,10 @@ impl Browser {
             .detach();
         }
 
+        cx.subscribe_in(&browser.history_page.clone(), window, |browser, _, event: &HistoryEvent, window, cx| {
+            browser.on_history_event(event, window, cx)
+        })
+        .detach();
         Ok(browser)
     }
 
@@ -712,6 +754,7 @@ impl Browser {
         self.menu = None;
         self.page_menu = None;
         self.address_open = false;
+        self.bookmark_editor = None;
         if id != self.active {
             self.close_find(&CloseFind, window, cx);
         }
@@ -726,6 +769,10 @@ impl Browser {
             old.seen = std::time::SystemTime::now();
         }
         self.open_page(id, cx);
+        if self.tab(id).is_some_and(Tab::is_history) {
+            self.active = id;
+            self.show_history_page(window, cx);
+        }
         let Some(tab) = self.tab_mut(id) else { return };
         tab.hidden_since = None;
         tab.seen = std::time::SystemTime::now();
@@ -751,7 +798,7 @@ impl Browser {
     fn open_page(&mut self, id: u64, cx: &gpui::App) {
         let needs_page = |tab: &Tab| {
             tab.page.is_none()
-                && !tab.is_settings()
+                && !tab.is_screen()
                 && (!tab.uri.is_empty() || tab.pinned.is_some() || tab.history.is_some())
         };
         if !self.tab(id).is_some_and(needs_page) {
@@ -836,6 +883,10 @@ impl Browser {
         if uri == SETTINGS_URI {
             self.address_shown.clear();
             return self.open_settings(&OpenSettings, window, cx);
+        }
+        if let Some(view) = screen_view(&uri) {
+            self.address_shown.clear();
+            return self.open_history_view(view, window, cx);
         }
         if uri == privacy::PRIVACY_URI || uri.starts_with(&format!("{}?", privacy::PRIVACY_URI)) {
             // The panel is about the page shown, whatever site it names.
@@ -938,6 +989,7 @@ impl Browser {
         tab.title = closed.title;
         tab.set_saved_history(closed.history.as_deref().map(|bytes| crate::base64::encode(bytes).into()));
         tab.history = closed.history;
+        tab.entry = closed.entry;
         let id = tab.id;
         let at = closed.index.clamp(self.pinned_count(), self.tabs.len());
         self.tabs.insert(at, tab);
@@ -967,10 +1019,14 @@ impl Browser {
                 if self.closed.len() == MOST_CLOSED {
                     self.closed.remove(0);
                 }
+                if let Some(entry) = tab.entry {
+                    self.history.set_tab_history(entry, history.as_deref()).ok();
+                }
                 self.closed.push(ClosedTab {
                     uri: std::mem::take(&mut tab.uri),
                     title: tab.title.clone(),
                     history,
+                    entry: tab.entry,
                     index,
                 });
             }
@@ -1098,6 +1154,7 @@ impl Browser {
             changed |= tab.refresh();
         }
         self.read_page_links(cx);
+        self.note_visits(cx);
         self.drop_stale_prompts();
         self.extension_tab_events();
         self.wake_backgrounds();
@@ -1160,6 +1217,104 @@ impl Browser {
             }
         };
         self.activate(id, window, cx);
+    }
+
+    fn open_history(&mut self, _: &OpenHistory, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_history_view(View::History, window, cx);
+    }
+
+    fn open_bookmarks(&mut self, _: &OpenBookmarks, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_history_view(View::Bookmarks, window, cx);
+    }
+
+    /// Switches to the History and bookmarks tab, showing `view`, opening
+    /// one if there isn't one.
+    fn open_history_view(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        let id = match self.tabs.iter_mut().find(|tab| tab.is_history()) {
+            Some(tab) => {
+                tab.uri = view.uri().into();
+                tab.id
+            }
+            None => {
+                let mut tab = Tab::new(self.take_id());
+                tab.uri = view.uri().into();
+                let id = tab.id;
+                let at = self.pinned_count();
+                self.tabs.insert(at, tab);
+                id
+            }
+        };
+        self.activate(id, window, cx);
+    }
+
+    /// Fills the History screen for its tab, as it's shown.
+    fn show_history_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab_mut(self.active).filter(|tab| tab.is_history()) else { return };
+        let view = if tab.uri == history_page::BOOKMARKS_URI { View::Bookmarks } else { View::History };
+        tab.title = match view {
+            View::History => "History".into(),
+            View::Bookmarks => "Bookmarks".into(),
+        };
+        let open: Vec<i64> = self.tabs.iter().filter_map(|tab| tab.entry).collect();
+        self.history_page.update(cx, |page, cx| page.show(view, open, window, cx));
+    }
+
+    fn on_history_event(&mut self, event: &HistoryEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            HistoryEvent::Reopen(entry) => self.reopen_entry(*entry, window, cx),
+            HistoryEvent::OpenPage(url) => {
+                if let Ok(id) = self.open_tab(Some(url), cx) {
+                    self.activate(id, window, cx);
+                }
+            }
+            HistoryEvent::Switched(view) => {
+                if let Some(tab) = self.tab_mut(self.active).filter(|tab| tab.is_history()) {
+                    tab.uri = view.uri().into();
+                    tab.title = match view {
+                        View::History => "History".into(),
+                        View::Bookmarks => "Bookmarks".into(),
+                    };
+                }
+                self.show_address(window, cx);
+                cx.notify();
+            }
+            HistoryEvent::BookmarksChanged => self.recheck_bookmarks(cx),
+        }
+    }
+
+    /// Brings back an entry's tab, with its back and forward history, or
+    /// switches to it if it's open.
+    fn reopen_entry(&mut self, entry: i64, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.iter().find(|tab| tab.entry == Some(entry)).map(|tab| tab.id) {
+            return self.activate(id, window, cx);
+        }
+        let Some(found) = self.history.entry(entry) else { return };
+        let mut tab = Tab::new(self.take_id());
+        tab.uri = found.url;
+        tab.title = found.title.into();
+        let history = self.history.tab_history(entry);
+        tab.set_saved_history(history.as_deref().map(|bytes| crate::base64::encode(bytes).into()));
+        tab.history = history;
+        tab.entry = Some(entry);
+        let id = tab.id;
+        let at = self.pinned_count();
+        self.tabs.insert(at, tab);
+        self.activate(id, window, cx);
+    }
+
+    /// Shows History's changes on its screen, if it's showing.
+    fn refresh_history_page(&mut self, cx: &mut Context<Self>) {
+        if self.tab(self.active).is_some_and(Tab::is_history) {
+            self.history_page.update(cx, |page, cx| page.refresh(cx));
+        }
+    }
+
+    /// Reads again which tabs show bookmarked pages.
+    fn recheck_bookmarks(&mut self, cx: &mut Context<Self>) {
+        for tab in &mut self.tabs {
+            tab.bookmark = self.history.bookmark_for(&tab.uri);
+        }
+        cx.notify();
     }
 
     /// Brings every part of Michi in line with the settings.
@@ -1345,9 +1500,9 @@ fn unread_dot(right: f32) -> gpui::Div {
 }
 
 fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
-    if tab.is_settings() {
+    if tab.is_screen() {
         return svg()
-            .path("icons/settings.svg")
+            .path(if tab.is_settings() { "icons/settings.svg" } else { "icons/history.svg" })
             .size(px(size * 0.85))
             .flex_shrink_0()
             .text_color(rgb(STATUS))
@@ -1370,6 +1525,20 @@ fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
             let uri = if tab.uri.is_empty() { tab.pinned.as_deref().unwrap_or_default() } else { &tab.uri };
             site_tile(uri, &tab.label(), size).into_any_element()
         }
+    }
+}
+
+/// Whether an address is one of Michi's own screens.
+fn is_screen_uri(uri: &str) -> bool {
+    uri == SETTINGS_URI || screen_view(uri).is_some()
+}
+
+/// The view of the History screen an address asks for.
+fn screen_view(uri: &str) -> Option<View> {
+    match uri {
+        history_page::HISTORY_URI => Some(View::History),
+        history_page::BOOKMARKS_URI => Some(View::Bookmarks),
+        _ => None,
     }
 }
 
@@ -1528,6 +1697,7 @@ impl Render for Browser {
                     }),
             )
             .children(self.render_page_actions(cx))
+            .children(self.render_bookmark_button(cx))
             .when_some(self.active_zoom(cx), |strip, level| {
                 strip.child(
                     div()
@@ -1584,10 +1754,11 @@ impl Render for Browser {
         .size_full();
 
         let showing_settings = self.tab(self.active).is_some_and(Tab::is_settings);
+        let showing_history = self.tab(self.active).is_some_and(Tab::is_history);
         // The page's surface sits above GPUI's base layer and takes the
         // pointer wherever it's placed, so it steps aside for the settings.
         if let Ok(platform) = self.surface.platform_surface() {
-            platform.set_visible(!showing_settings).ok();
+            platform.set_visible(!showing_settings && !showing_history).ok();
         }
         let key_page = self.current.clone();
         let key_up_page = self.current.clone();
@@ -1620,8 +1791,9 @@ impl Render for Browser {
                     page.key(false, 0, keyval, modifiers(&event.keystroke.modifiers));
                 }
             })
-            .when(!showing_settings, |area| area.child(host))
-            .when(showing_settings, |area| area.child(self.settings_page.clone()));
+            .when(!showing_settings && !showing_history, |area| area.child(host))
+            .when(showing_settings, |area| area.child(self.settings_page.clone()))
+            .when(showing_history, |area| area.child(self.history_page.clone()));
 
         let mut root = div()
             .size_full()
@@ -1657,6 +1829,9 @@ impl Render for Browser {
             .on_action(cx.listener(Self::zoom_out))
             .on_action(cx.listener(Self::zoom_reset))
             .on_action(cx.listener(Self::open_settings))
+            .on_action(cx.listener(Self::open_history))
+            .on_action(cx.listener(Self::open_bookmarks))
+            .on_action(cx.listener(Self::bookmark_page))
             .capture_key_down(cx.listener(|browser, event: &KeyDownEvent, window, cx| {
                 if browser.extension_shortcut(event, window, cx) {
                     cx.stop_propagation();
@@ -1684,6 +1859,9 @@ impl Render for Browser {
         }
         if let Some(panel) = self.render_address_panel(cx) {
             root = root.child(panel);
+        }
+        if let Some(editor) = self.render_bookmark_editor(cx) {
+            root = root.child(editor);
         }
         if let Some((id, position)) = self.menu
             && let Some(tab) = self.tab(id)
@@ -1902,10 +2080,18 @@ impl Browser {
             .when(self.pinned_count() > 0, |s| s.child(pinned))
             .child(div().flex_1().min_h_0().flex().flex_col().gap(px(4.)).child(open_header).child(open))
             .child(
-                div().pl(px(2.)).child(
-                    icon_button("settings", "icons/settings.svg", "Settings (Ctrl+,)")
-                        .on_click(cx.listener(|b, _, w, cx| b.open_settings(&OpenSettings, w, cx))),
-                ),
+                div()
+                    .pl(px(2.))
+                    .flex()
+                    .gap(px(4.))
+                    .child(
+                        icon_button("settings", "icons/settings.svg", "Settings (Ctrl+,)")
+                            .on_click(cx.listener(|b, _, w, cx| b.open_settings(&OpenSettings, w, cx))),
+                    )
+                    .child(
+                        icon_button("history", "icons/history.svg", "History and bookmarks (Ctrl+H)")
+                            .on_click(cx.listener(|b, _, w, cx| b.open_history(&OpenHistory, w, cx))),
+                    ),
             )
     }
 
@@ -2014,6 +2200,10 @@ impl Browser {
                             .child(svg().path("icons/plus.svg").size(px(14.)).text_color(rgb(SOFT)))
                             .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
                     ),
+            )
+            .child(
+                icon_button("history", "icons/history.svg", "History and bookmarks (Ctrl+H)")
+                    .on_click(cx.listener(|b, _, w, cx| b.open_history(&OpenHistory, w, cx))),
             )
             .child(
                 icon_button("settings", "icons/settings.svg", "Settings (Ctrl+,)")

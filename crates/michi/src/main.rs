@@ -3,9 +3,11 @@
 mod assets;
 mod base64;
 mod blocklists;
+mod bookmarks_file;
 mod browser;
 mod console;
 mod extensions;
+mod history;
 mod keys;
 mod niri;
 mod presenter;

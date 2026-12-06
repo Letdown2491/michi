@@ -58,6 +58,15 @@ pub struct Tab {
     pub links: PageLinks,
     /// The address `links` were read from.
     pub links_for: String,
+    /// The tab's History entry, and the page in it last noted.
+    pub entry: Option<i64>,
+    pub entry_page: Option<i64>,
+    /// The address and title last noted in History.
+    pub noted: (String, SharedString),
+    /// The address whose text was last read for search.
+    pub text_for: String,
+    /// The bookmark for the page shown, if it has one.
+    pub bookmark: Option<i64>,
 }
 
 /// What the content blocker stopped on a page, by host, most first.
@@ -205,12 +214,27 @@ impl Tab {
             blocked: Blocked::default(),
             links: PageLinks::default(),
             links_for: String::new(),
+            entry: None,
+            entry_page: None,
+            noted: Default::default(),
+            text_for: String::new(),
+            bookmark: None,
         }
     }
 
     /// Whether this is the settings tab rather than a web page.
     pub fn is_settings(&self) -> bool {
         self.uri == "michi:settings"
+    }
+
+    /// Whether this is the History and bookmarks tab.
+    pub fn is_history(&self) -> bool {
+        self.uri == "michi:history" || self.uri == "michi:bookmarks"
+    }
+
+    /// Whether this is one of Michi's own screens rather than a web page.
+    pub fn is_screen(&self) -> bool {
+        self.is_settings() || self.is_history()
     }
 
     /// The title to show: the page's, or failing that its host.
@@ -312,7 +336,7 @@ impl Tab {
 /// Whether an icon would all but vanish on the dark tab list: most of what
 /// shows of it is dark, and next to nothing is light. An icon with a light
 /// mark on a dark tile shows fine as it is.
-fn too_dark(bgra: &[u8]) -> bool {
+pub fn too_dark(bgra: &[u8]) -> bool {
     let (mut shown, mut dark, mut light) = (0u32, 0u32, 0u32);
     for pixel in bgra.as_chunks::<4>().0 {
         if pixel[3] < 128 {
@@ -521,6 +545,8 @@ pub struct SavedTab {
     pub history: Option<Rc<str>>,
     /// When it was last looked at.
     pub seen: Option<SystemTime>,
+    /// Its History entry.
+    pub entry: Option<i64>,
 }
 
 /// The tab that was active, by its place in its section.
@@ -573,7 +599,8 @@ fn session_hash(tabs: &[Tab], active: u64) -> u64 {
     active.hash(&mut hasher);
     for tab in tabs {
         let seen = tab.seen.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        (tab.id, &tab.uri, tab.title.as_ref(), tab.pinned.is_some(), tab.history_version, seen).hash(&mut hasher);
+        (tab.id, &tab.uri, tab.title.as_ref(), tab.pinned.is_some(), tab.history_version, seen, tab.entry)
+            .hash(&mut hasher);
     }
     hasher.finish()
 }
@@ -592,6 +619,9 @@ fn session_json(tabs: &[Tab], active: u64) -> String {
             let mut saved = serde_json::json!({ "url": tab.uri, "title": tab.title.as_ref() });
             if let Ok(seen) = tab.seen.duration_since(SystemTime::UNIX_EPOCH) {
                 saved["seen"] = seen.as_secs().into();
+            }
+            if let Some(entry) = tab.entry {
+                saved["entry"] = entry.into();
             }
             if let Some(history) = &tab.saved_history {
                 saved["history"] = serde_json::Value::String(history.to_string());
@@ -614,6 +644,7 @@ fn parse_session(text: &str) -> Option<Session> {
                 title: tab["title"].as_str().unwrap_or_default().to_string(),
                 history: tab["history"].as_str().map(Rc::from),
                 seen: tab["seen"].as_u64().map(|secs| SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+                entry: tab["entry"].as_i64(),
             })
         })
         .collect();
@@ -671,6 +702,7 @@ mod session_tests {
             title: title.into(),
             history: history.map(Rc::from),
             seen: Some(seen),
+            entry: None,
         };
         assert_eq!(
             session.open,

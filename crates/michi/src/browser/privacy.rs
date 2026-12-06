@@ -164,6 +164,12 @@ impl Browser {
     pub(super) fn delete_site_data(&self, host: &str) {
         let host = sites::site_key(host).to_string();
         let open: Vec<String> = self.tabs.iter().filter_map(|tab| michi_engine::url::host(&tab.uri)).collect();
+        // Its History goes too, once none of its pages are open.
+        if !open.iter().any(|h| michi_engine::url::within(h, &host) || michi_engine::url::within(&host, h))
+            && let Err(error) = self.history.forget_site(&host)
+        {
+            log::warn!("couldn't delete {host}'s History: {error}");
+        }
         let profile = self.profile.clone();
         self.profile.site_data(move |data| {
             let unused = |d: &&SiteData| {

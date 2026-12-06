@@ -36,6 +36,8 @@ pub struct Settings {
     pub https_only: bool,
     /// Whether cookies and site data are deleted when Michi closes.
     pub forget_on_close: bool,
+    /// Whether History is cleared when Michi closes. Bookmarks stay.
+    pub forget_history_on_close: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             global_privacy_control: true,
             https_only: true,
             forget_on_close: false,
+            forget_history_on_close: false,
         }
     }
 }
