@@ -15,6 +15,10 @@
 #   - tag that commit (git tag -a v0.1.0 -m "Michi 0.1.0") and push main and
 #     the tag
 #   - let gh push to ghcr.io, once: gh auth refresh -s write:packages
+#   - the first time, push once to create the ghcr package, make it public in
+#     its settings, and run this again: after pushing, the publisher reads
+#     the image back anonymously, as Orchard will, which fails while it's
+#     private
 #
 # Then it:
 #   1. builds the Flatpak from the tagged commit
@@ -122,8 +126,6 @@ gh release create "$tag" --draft --verify-tag --title "Michi $version" --notes-f
     "$bundle" "$out/SHA256SUMS" "$asset"
 
 cat <<EOF
-release: $tag is a draft on GitHub.
-  1. The first time only: make the package public at
-     https://github.com/users/Letdown2491/packages/container/michi/settings
-  2. Run the Sign workflow: gh workflow run sign.yml -f tag=$tag
+release: $tag is a draft on GitHub. To sign it and put it on Orchard:
+  gh workflow run sign.yml -f tag=$tag
 EOF

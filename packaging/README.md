@@ -60,4 +60,4 @@ Releases are built on the developer's machine, because a GitHub runner can't com
 2. Run `packaging/release.sh vX.Y.Z`. It builds the Flatpak from the tagged commit, pushes the image to `ghcr.io/letdown2491/michi`, and leaves a draft release with the notes, a `.flatpak` bundle and the image's `.asset.json`. It needs `gh` to be able to push packages, once: `gh auth refresh -s write:packages`.
 3. Run the Sign workflow: `gh workflow run sign.yml -f tag=vX.Y.Z`. It checks the hosted image against the `.asset.json`, signs the listing with the `ORCHARD_NSEC` secret, writes `orchard.txt` to `main`, and publishes the release.
 
-The first time, make the ghcr package public in its settings before step 3, or Orchard can't fetch it.
+The ghcr package has to be public, because after pushing, `orchard-publish` reads the image back anonymously, as Orchard will. A new package starts private, so the first time, step 2 fails after the push: make the package public at https://github.com/users/Letdown2491/packages/container/michi/settings and run step 2 again.
