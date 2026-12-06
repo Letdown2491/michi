@@ -33,6 +33,10 @@ pub struct Page {
     manager: *mut wk::WebKitUserContentManager,
     view: *mut ffi::WPEView,
     toplevel: *mut ffi::WPEToplevel,
+    /// The mouse buttons held down over the page, as WPE's pointer modifier
+    /// bits. WebKit reads `MouseEvent.buttons` from these, so pages that
+    /// track presses themselves see which buttons are down.
+    held: Cell<ffi::WPEModifiers>,
 }
 
 impl Page {
@@ -138,7 +142,7 @@ impl Page {
             ffi::wpe_view_map(view);
             ffi::wpe_view_focus_in(view);
 
-            let page = Self { web_view, content, manager, view, toplevel };
+            let page = Self { web_view, content, manager, view, toplevel, held: Cell::new(0) };
             page.enable_permissions();
             Ok(page)
         }
@@ -431,19 +435,23 @@ impl Page {
 
     pub fn pointer_button(&self, pressed: bool, button: Button, x: f64, y: f64, clicks: u32, modifiers: Modifiers) {
         let kind = if pressed { ffi::WPE_EVENT_POINTER_DOWN } else { ffi::WPE_EVENT_POINTER_UP };
-        let button = match button {
-            Button::Primary => ffi::WPE_BUTTON_PRIMARY,
-            Button::Middle => ffi::WPE_BUTTON_MIDDLE,
-            Button::Secondary => ffi::WPE_BUTTON_SECONDARY,
-        } as u32;
+        let (button, bit) = match button {
+            Button::Primary => (ffi::WPE_BUTTON_PRIMARY, ffi::WPE_MODIFIER_POINTER_BUTTON1),
+            Button::Middle => (ffi::WPE_BUTTON_MIDDLE, ffi::WPE_MODIFIER_POINTER_BUTTON2),
+            Button::Secondary => (ffi::WPE_BUTTON_SECONDARY, ffi::WPE_MODIFIER_POINTER_BUTTON3),
+        };
+        // As WPE's own Wayland backend does: a press counts its button as
+        // held, a release no longer does.
+        let held = if pressed { self.held.get() | bit } else { self.held.get() & !bit };
+        self.held.set(held);
         self.send(unsafe {
             ffi::wpe_event_pointer_button_new(
                 kind,
                 self.view,
                 ffi::WPE_INPUT_SOURCE_MOUSE,
                 now_ms(),
-                modifiers.to_wpe(),
-                button,
+                modifiers.to_wpe() | held,
+                button as u32,
                 x,
                 y,
                 // WPE only takes a click count on press.
@@ -459,7 +467,7 @@ impl Page {
                 self.view,
                 ffi::WPE_INPUT_SOURCE_MOUSE,
                 now_ms(),
-                modifiers.to_wpe(),
+                modifiers.to_wpe() | self.held.get(),
                 x,
                 y,
                 0.,
@@ -469,6 +477,8 @@ impl Page {
     }
 
     pub fn pointer_leave(&self) {
+        // A release outside the page never reaches it, so nothing stays held.
+        self.held.set(0);
         self.send(unsafe {
             ffi::wpe_event_pointer_move_new(
                 ffi::WPE_EVENT_POINTER_LEAVE,
