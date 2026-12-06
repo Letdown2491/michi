@@ -31,6 +31,7 @@ import itertools
 import json
 import os
 import shutil
+import signal
 import socket
 import struct
 import subprocess
@@ -122,6 +123,22 @@ def container_running():
     return result.returncode == 0 and result.stdout.strip() == b"true"
 
 
+def remove_orphans():
+    """Removes containers left by servers that ended without cleaning up."""
+    listed = run(["podman", "ps", "--all", "--format", "{{.Names}}", "--filter", "name=^michi-drive-"], check=False)
+    for name in listed.stdout.decode().split():
+        pid = name.rsplit("-", 1)[-1]
+        if not pid.isdigit() or name == CONTAINER:
+            continue
+        try:
+            os.kill(int(pid), 0)
+        except ProcessLookupError:
+            log(f"removing {name}, left by a server that has ended")
+            run(["podman", "rm", "--force", "--time", "2", name], check=False)
+        except PermissionError:
+            pass
+
+
 def ensure_container(visible=False):
     global _container_visible
     if container_running():
@@ -130,6 +147,7 @@ def ensure_container(visible=False):
             return
         stop_michi()
         run(["podman", "rm", "--force", "--time", "2", CONTAINER], check=False)
+    remove_orphans()
     RUNTIME.mkdir(parents=True, exist_ok=True)
     RUNTIME.chmod(0o700)
     if run(["podman", "image", "exists", DEV_IMAGE], check=False).returncode != 0:
@@ -659,7 +677,16 @@ def handle(message):
     raise LookupError(f"Unknown method {method}")
 
 
+def shut_down(signum, _frame):
+    """A harness may end the server with a signal rather than closing its
+    input: the container goes with it either way."""
+    run(["podman", "rm", "--force", "--time", "2", CONTAINER], check=False)
+    sys.exit(128 + signum)
+
+
 def main():
+    for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(signum, shut_down)
     try:
         for line in sys.stdin:
             line = line.strip()
