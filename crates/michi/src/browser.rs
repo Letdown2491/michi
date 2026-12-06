@@ -156,6 +156,8 @@ enum PageEvent {
         tab: u64,
         request: michi_engine::PermissionRequest,
     },
+    /// A page asked for files.
+    FileChooser(michi_engine::FileChooser),
     /// A script message from an extension.
     Extension {
         page: u64,
@@ -572,6 +574,24 @@ impl Browser {
         });
         let events = self.events.clone();
         page.on_close(move || events.borrow_mut().push(PageEvent::CloseRequested(id)));
+        let events = self.events.clone();
+        page.on_file_chooser(move |request| events.borrow_mut().push(PageEvent::FileChooser(request)));
+    }
+
+    /// Asks for files with the desktop's file chooser, through the portal,
+    /// which works the same on the host and in Flatpak. Files picked there
+    /// are shared with Michi by the portal, so the page can read them.
+    fn choose_files(&mut self, request: michi_engine::FileChooser, cx: &mut Context<Self>) {
+        let options =
+            gpui::PathPromptOptions { files: true, directories: false, multiple: request.multiple, prompt: None };
+        let chosen = cx.prompt_for_paths(options);
+        cx.spawn(async move |_, _| match chosen.await {
+            Ok(Ok(Some(paths))) => request.choose(&paths),
+            Ok(Err(error)) => log::warn!("couldn't ask for files: {error:#}"),
+            // Cancelled: dropping the request tells the page.
+            _ => {}
+        })
+        .detach();
     }
 
     /// Opens a tab at the top of the open tabs. Doesn't switch to it.
@@ -865,6 +885,7 @@ impl Browser {
                 }
                 PageEvent::Copied(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
                 PageEvent::Permission { tab, request } => self.permission_requested(tab, request, cx),
+                PageEvent::FileChooser(request) => self.choose_files(request, cx),
                 PageEvent::Extension { page, channel, message, reply } => {
                     self.extension_message(page, channel, message, reply, window, cx)
                 }
