@@ -31,6 +31,8 @@ pub const MARK: u32 = 0x8f8a7f;
 pub const SEAL: u32 = 0xc8431f;
 /// Something to watch out for, such as a page without HTTPS.
 pub const WARNING: u32 = 0xe0a24a;
+/// The tile under a site's icon too dark to see on the tab list.
+pub const ICON_TILE: u32 = 0xd6d1c5;
 /// Menus, lists and questions shown over everything else.
 pub const POPOVER: u32 = 0x1b1a18;
 pub const POPOVER_LINE: u32 = 0x3a3936;

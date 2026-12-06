@@ -29,6 +29,9 @@ pub struct Tab {
     /// The site whose zoom the page has.
     pub zoom_site: String,
     pub icon: Option<Arc<RenderImage>>,
+    /// Whether the icon is too dark to see on Michi's dark tab list, so it
+    /// goes on a light tile.
+    pub icon_dark: bool,
     /// The site the icon belongs to.
     icon_site: String,
     /// The page's icons version the icon was read from.
@@ -60,6 +63,7 @@ impl Tab {
             security: Security::Local,
             zoom_site: String::new(),
             icon: None,
+            icon_dark: false,
             icon_site: String::new(),
             icons_version: 0,
             hidden_since: Some(Instant::now()),
@@ -138,7 +142,10 @@ impl Tab {
         let version = page.icons_version();
         if version != self.icons_version {
             self.icons_version = version;
-            if let Some(icon) = page.icon().and_then(render_image) {
+            let icon = page.icon();
+            let dark = icon.as_ref().is_some_and(|icon| too_dark(&icon.bgra));
+            if let Some(icon) = icon.and_then(render_image) {
+                self.icon_dark = dark;
                 if let Some(old) = self.icon.replace(icon) {
                     retire(old);
                 }
@@ -154,6 +161,27 @@ impl Tab {
         }
         false
     }
+}
+
+/// Whether an icon would all but vanish on the dark tab list: most of what
+/// shows of it is dark, and next to nothing is light. An icon with a light
+/// mark on a dark tile shows fine as it is.
+fn too_dark(bgra: &[u8]) -> bool {
+    let (mut shown, mut dark, mut light) = (0u32, 0u32, 0u32);
+    for pixel in bgra.as_chunks::<4>().0 {
+        if pixel[3] < 128 {
+            continue;
+        }
+        shown += 1;
+        // Relative luminance, near enough, from 0 to 255.
+        let luma = (pixel[2] as u32 * 54 + pixel[1] as u32 * 183 + pixel[0] as u32 * 19) >> 8;
+        if luma < 70 {
+            dark += 1;
+        } else if luma > 140 {
+            light += 1;
+        }
+    }
+    shown > 0 && dark * 2 > shown && light * 10 < shown
 }
 
 fn same_page(a: &str, b: &str) -> bool {
@@ -448,6 +476,19 @@ fn parse_session(text: &str) -> Option<Session> {
 #[cfg(test)]
 mod session_tests {
     use super::*;
+
+    #[test]
+    fn finds_icons_too_dark_to_see() {
+        let icon = |pixels: &[[u8; 4]]| pixels.iter().flatten().copied().collect::<Vec<u8>>();
+        let (black, white, clear, grey) = ([0, 0, 0, 255], [255, 255, 255, 255], [0, 0, 0, 0], [128, 128, 128, 255]);
+        // GitHub's: a black mark on nothing.
+        assert!(too_dark(&icon(&[black, black, clear, clear])));
+        // A white mark on a black tile.
+        assert!(!too_dark(&icon(&[black, black, white, white])));
+        assert!(!too_dark(&icon(&[white, clear])));
+        assert!(!too_dark(&icon(&[grey, grey])));
+        assert!(!too_dark(&icon(&[clear, clear])));
+    }
 
     fn tab(id: u64, uri: &str, pinned: bool) -> Tab {
         let mut tab = Tab::new(id);

@@ -1135,6 +1135,17 @@ fn tab_icon(tab: &Tab, size: f32) -> gpui::AnyElement {
             .into_any_element();
     }
     match &tab.icon {
+        // A dark icon on a light tile, so it shows on the dark tab list.
+        Some(icon) if tab.icon_dark => div()
+            .size(px(size))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(size * 0.22))
+            .bg(rgb(ICON_TILE))
+            .child(gpui::img(icon.clone()).size(px(size * 0.8)))
+            .into_any_element(),
         Some(icon) => gpui::img(icon.clone()).size(px(size)).flex_shrink_0().into_any_element(),
         None => {
             let uri = if tab.uri.is_empty() { tab.pinned.as_deref().unwrap_or_default() } else { &tab.uri };
