@@ -42,6 +42,55 @@ impl Browser {
         self.read_page_text(cx);
     }
 
+    /// Moves tabs nobody has looked at for a while into History, under
+    /// Earlier, as the settings ask. Pinned tabs, the tab shown, and tabs
+    /// loading or playing sound stay.
+    pub(super) fn settle_idle_tabs(&mut self, cx: &mut Context<Self>) {
+        let Some(after) = crate::settings::get(cx).settle_after.after() else { return };
+        let now = std::time::SystemTime::now();
+        let idle: Vec<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.id != self.active && tab.pinned.is_none() && !tab.loading)
+            .filter(|tab| michi_engine::url::is_web(&tab.uri))
+            .filter(|tab| !tab.page.as_ref().is_some_and(|page| page.is_playing_audio()))
+            .filter(|tab| now.duration_since(tab.seen).is_ok_and(|unseen| unseen >= after))
+            .map(|tab| tab.id)
+            .collect();
+        if idle.is_empty() {
+            return;
+        }
+        for id in idle {
+            let Some(index) = self.index_of(id) else { continue };
+            let mut tab = self.tabs.remove(index);
+            let seen = tab.seen.duration_since(std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+            let entry = match tab.entry.filter(|_| tab.noted.0 == tab.uri || tab.page.is_none()) {
+                Some(entry) => Some(entry),
+                None => self.history.visit(tab.entry, &tab.uri, &tab.title, seen).ok().map(|(entry, _)| entry),
+            };
+            let Some(entry) = entry else { continue };
+            let saved = match &tab.page {
+                Some(page) => page.history(),
+                None => tab.history.take(),
+            };
+            self.history.set_tab_history(entry, saved.as_deref()).ok();
+            self.history.settle(entry).ok();
+            log::debug!("moved a tab nobody looked at to History");
+        }
+        self.profile.end_idle_processes();
+        self.count_earlier();
+        cx.notify();
+    }
+
+    /// Counts the tabs waiting under Earlier.
+    pub(super) fn count_earlier(&mut self) {
+        let open: Vec<i64> = self.tabs.iter().filter_map(|tab| tab.entry).collect();
+        let settled = self.history.settled_since(0);
+        // A settled tab that's been reopened is open, not waiting.
+        let reopened = open.iter().filter(|&&entry| self.history.entry(entry).is_some_and(|e| e.settled)).count();
+        self.earlier = settled.saturating_sub(reopened as u32);
+    }
+
     /// Indexes the text of pages that have loaded, for search. Not for
     /// pinned tabs, which are mostly mail and the like, nor for sites whose
     /// data goes when their tab closes.

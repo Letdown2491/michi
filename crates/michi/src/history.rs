@@ -215,6 +215,19 @@ impl History {
         self.db.query_row("SELECT history FROM entries WHERE id = ?1", [entry], |r| r.get(0)).ok().flatten()
     }
 
+    /// Marks an entry as a tab that settled into History by itself.
+    pub fn settle(&self, entry: i64) -> rusqlite::Result<()> {
+        self.db.execute("UPDATE entries SET settled = 1 WHERE id = ?1", [entry])?;
+        Ok(())
+    }
+
+    /// How many tabs settled into History since `since`.
+    pub fn settled_since(&self, since: i64) -> u32 {
+        self.db
+            .query_row("SELECT count(*) FROM entries WHERE settled = 1 AND visited >= ?1", [since], |r| r.get(0))
+            .unwrap_or(0)
+    }
+
     pub fn entry(&self, id: i64) -> Option<Entry> {
         self.entries_where("e.id = ?1", params![id], 1).ok()?.pop()
     }
@@ -535,5 +548,15 @@ mod tests {
         assert_eq!(out.len(), 2);
         assert_eq!(out.iter().find(|b| b.url == "https://a.org/").unwrap().tags, ["dev", "reading", "rust"]);
         assert_eq!(h.bookmark_count(), 2);
+    }
+
+    #[test]
+    fn counts_settled_tabs() {
+        let h = History::in_memory();
+        let (a, _) = h.visit(None, "https://a.org/", "A", 50).unwrap();
+        h.settle(a).unwrap();
+        assert_eq!(h.settled_since(10), 1);
+        h.visit(Some(a), "https://a.org/b", "B", 60).unwrap();
+        assert_eq!(h.settled_since(10), 0);
     }
 }

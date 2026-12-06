@@ -14,7 +14,7 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **Ad and tracker blocking built in,** using the same lists as uBlock Origin Lite, with optional lists for malware, cookie notices and annoyances.
 - **Extensions** from Firefox Add-ons. Each one gets access only to the sites you allow.
 - **Privacy settings** that are easy to find: tracking prevention, third-party cookies blocked, HTTPS-only mode, Global Privacy Control, and clearing site data when Michi closes.
-- **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away when the window gets narrow. Tabs you haven't looked at in half a day fade and show how long it's been, and pinned tabs show when there's something unread.
+- **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away when the window gets narrow. Tabs you haven't looked at in half a day fade and show how long it's been, and after a day they move to History, under Earlier, ready to come back as they were. Pinned tabs show when there's something unread.
 - **Privacy and site data** beside the page, from the padlock: how the page reached you, what was blocked on it, what the site stores, and whether its data goes when you close its tab.
 - **History that follows your tabs.** Each entry is one tab and the pages read in it, and reopening it brings the tab back with its back and forward history. Search covers titles, addresses and the text of pages you read, kept on your device only. Entries you don't come back to fade and go after 90 days.
 - **Bookmarks with tags** rather than folders. Import a bookmarks file from any browser, and its folders become tags; export them the same way.

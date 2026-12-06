@@ -279,6 +279,8 @@ pub struct Browser {
     bookmark_editor: Option<bookmark::BookmarkEditor>,
     /// What the address panel offers for what's typed.
     recall: recall::Recall,
+    /// How many tabs wait under Earlier, moved to History unseen.
+    earlier: u32,
 }
 
 /// A tab closed lately: enough to bring it back as it was.
@@ -490,7 +492,9 @@ impl Browser {
             history,
             bookmark_editor: None,
             recall: Default::default(),
+            earlier: 0,
         };
+        browser.count_earlier();
 
         for (url, title) in browser.pinned_store.load() {
             let mut tab = Tab::new(browser.take_id());
@@ -576,7 +580,8 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
-                let checked = this.update(cx, |browser, _| {
+                let checked = this.update(cx, |browser, cx| {
+                    browser.settle_idle_tabs(cx);
                     browser.put_away_idle_tabs();
                     browser.restart_crashed_backgrounds();
                     browser.sleep_idle_backgrounds();
@@ -1309,6 +1314,7 @@ impl Browser {
         let at = self.pinned_count();
         self.tabs.insert(at, tab);
         self.activate(id, window, cx);
+        self.count_earlier();
     }
 
     /// Shows History's changes on its screen, if it's showing.
@@ -1316,6 +1322,28 @@ impl Browser {
         if self.tab(self.active).is_some_and(Tab::is_history) {
             self.history_page.update(cx, |page, cx| page.refresh(cx));
         }
+    }
+
+    /// The row under the open tabs for the tabs moved to History.
+    fn render_earlier(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        (self.earlier > 0).then(|| {
+            div()
+                .id("earlier")
+                .h(px(32.))
+                .px(px(8.))
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(6.))
+                .text_size(px(13.))
+                .text_color(rgb(MUTED))
+                .hover(|s| s.bg(rgb(RAISED)).text_color(rgb(TEXT)))
+                .child(svg().path("icons/history.svg").size(px(14.)).text_color(rgb(MUTED)))
+                .child(div().flex_1().child("Earlier"))
+                .child(div().font_family(MONO).text_size(px(11.)).child(self.earlier.to_string()))
+                .on_click(cx.listener(|b, _, w, cx| b.open_history(&OpenHistory, w, cx)))
+        })
     }
 
     /// Reads again which tabs show bookmarked pages.
@@ -2088,7 +2116,17 @@ impl Browser {
             .border_color(rgb(LINE))
             .child(top)
             .when(self.pinned_count() > 0, |s| s.child(pinned))
-            .child(div().flex_1().min_h_0().flex().flex_col().gap(px(4.)).child(open_header).child(open))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(open_header)
+                    .child(open)
+                    .children(self.render_earlier(cx)),
+            )
             .child(
                 div()
                     .pl(px(2.))

@@ -525,6 +525,17 @@ impl SettingsPage {
                     .keywords("restore tabs session start fresh"),
                 ],
             ),
+            group(
+                "Tabs",
+                vec![
+                    row(
+                        "Move tabs you haven't looked at to History",
+                        Some("They wait under Earlier in the tab list, and come back as they were. Pinned tabs stay."),
+                        self.choice("settle-after", |s| s.settle_after, |s, v| s.settle_after = v, cx),
+                    )
+                    .keywords("close old idle tabs earlier tidy settle"),
+                ],
+            ),
             group("Search", search),
             group(
                 "Downloads",

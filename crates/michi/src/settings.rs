@@ -24,6 +24,8 @@ pub struct Settings {
     pub font_size: u32,
     /// The smallest text pages may use, in CSS pixels; 0 for no limit.
     pub minimum_font_size: u32,
+    /// When tabs nobody looks at move to History.
+    pub settle_after: SettleAfter,
     /// Whether the tab list shrinks to icons when the page would get narrow.
     pub collapse_when_narrow: bool,
     pub ad_blocking: bool,
@@ -51,6 +53,7 @@ impl Default for Settings {
             page_colors: PageColors::System,
             font_size: 16,
             minimum_font_size: 0,
+            settle_after: SettleAfter::Day,
             collapse_when_narrow: true,
             ad_blocking: true,
             block_cookie_notices: false,
@@ -91,6 +94,34 @@ impl Choice for Startup {
     const ALL: &'static [(Self, &'static str, &'static str)] = &[
         (Startup::Restore, "restore", "Open the tabs from last time"),
         (Startup::Fresh, "fresh", "Start with a new tab"),
+    ];
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SettleAfter {
+    Never,
+    Day,
+    Week,
+}
+
+impl SettleAfter {
+    /// How long a tab goes unseen before it moves to History.
+    pub fn after(self) -> Option<std::time::Duration> {
+        const DAY: u64 = 24 * 60 * 60;
+        match self {
+            SettleAfter::Never => None,
+            SettleAfter::Day => Some(std::time::Duration::from_secs(DAY)),
+            SettleAfter::Week => Some(std::time::Duration::from_secs(7 * DAY)),
+        }
+    }
+}
+
+impl Choice for SettleAfter {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (SettleAfter::Day, "day", "After a day"),
+        (SettleAfter::Week, "week", "After a week"),
+        (SettleAfter::Never, "never", "Never"),
     ];
 }
 
