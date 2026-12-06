@@ -71,7 +71,7 @@ unsafe extern "C" fn icon_found(source: *mut GObject, result: *mut gio_sys::GAsy
         return done(None);
     }
     let icon = unsafe { best_icon(list) };
-    unsafe { gobject_sys::g_object_unref(list.cast()) };
+    unsafe { wk::webkit_image_list_unref(list) };
     done(icon);
 }
 
