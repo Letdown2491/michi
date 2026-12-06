@@ -4007,7 +4007,7 @@ dependencies = [
 
 [[package]]
 name = "michi"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -4038,7 +4038,7 @@ dependencies = [
 
 [[package]]
 name = "michi-engine"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "env_logger",

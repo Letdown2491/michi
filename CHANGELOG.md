@@ -2,6 +2,13 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
+## v0.1.1 (2026-12-06)
+
+Forms and copying on web pages work as they should.
+
+- **Tab moves between a form's fields.** Tab and Shift+Tab never reached the page before, so moving through a form meant clicking each field.
+- **Ctrl+C copies from pages.** Selected text on a page now goes to the clipboard, ready to paste in other apps.
+
 ## v0.1.0 (2026-12-06)
 
 The first release of Michi, a light web browser for Linux built on WPE WebKit.

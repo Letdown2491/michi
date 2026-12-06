@@ -46,6 +46,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.1" date="2026-12-06">
+      <description>
+        <p>Tab and Shift+Tab move between a form's fields, and Ctrl+C copies text from pages.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-06">
       <description>
         <p>The first release: a light browser with tabs on the left, ad and tracker blocking, extensions from Firefox Add-ons, History that follows your tabs, and bookmarks with tags.</p>
