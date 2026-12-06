@@ -1715,10 +1715,11 @@ impl Render for Browser {
                 if let Ok(platform) = surface.platform_surface() {
                     platform.set_bounds(bounds.to_device_pixels(scale)).ok();
                 }
-                // Panels over the page are sized from its bounds, so a
-                // change draws them again.
+                // Panels over the page are sized from its bounds. They were
+                // laid out with the old ones, and a frame being drawn can't
+                // ask for another, so the next frame draws them again.
                 if page_bounds.replace(bounds) != bounds {
-                    window.refresh();
+                    window.on_next_frame(|window, _| window.refresh());
                 }
                 let size = (f32::from(bounds.size.width) as i32, f32::from(bounds.size.height) as i32);
                 let scale_changed = scale_cell.get() != scale as f64;
@@ -1776,6 +1777,16 @@ impl Render for Browser {
             .text_color(rgb(TEXT))
             .text_size(px(13.))
             .font_family(FONT)
+            // Escape puts away a screen over the page, wherever the focus is.
+            .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "escape" && b.screen.is_some() {
+                    // An open dropdown closes first.
+                    if !b.settings_page.update(cx, |page, cx| page.close_menu(cx)) {
+                        b.close_screen(window, cx);
+                    }
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::focus_address))
             .on_action(cx.listener(|b, _: &CloseTab, w, cx| b.close(b.active, w, cx)))

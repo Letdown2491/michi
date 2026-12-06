@@ -104,6 +104,14 @@ impl HistoryPage {
         }
     }
 
+    /// Puts the cursor in the search, ready to type.
+    pub(super) fn focus_search(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+    }
+
     /// Shows the screen's `view`, with what's in History now.
     pub(super) fn show(&mut self, view: View, open: Vec<i64>, window: &mut Window, cx: &mut Context<Self>) {
         if self.view != view {

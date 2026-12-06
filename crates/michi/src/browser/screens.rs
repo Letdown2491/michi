@@ -1,11 +1,12 @@
 //! Michi's own screens, Settings and History, shown over the page rather
-//! than in tabs. Each opens as a sheet from the tab list's side, leaving
-//! some of the page in view: Settings changes it as you go. Escape, or a
-//! click on the page, puts the screen away, and it keeps where it was.
+//! than in tabs. History opens as a panel in the middle, as the address
+//! panel does. Settings opens from the tab list's side and leaves some of
+//! the page in view, since it changes the page as you go. Escape, the close
+//! button, or a click on the page puts a screen away, and it keeps where
+//! it was.
 
 use gpui::{
-    AnyElement, Context, KeyDownEvent, ParentElement, Styled, Window, anchored, deferred, div, point, prelude::*, px,
-    rgb, rgba,
+    AnyElement, Context, ParentElement, Styled, Window, anchored, deferred, div, point, prelude::*, px, rgb, rgba, svg,
 };
 
 use super::Browser;
@@ -19,13 +20,14 @@ pub(super) enum Screen {
     History,
 }
 
+/// The History panel's widest.
+const PANEL_WIDTH: f32 = 960.;
+
 impl Screen {
-    /// The sheet's widest, and how much of the page it leaves in view.
+    /// The Settings sheet's widest, and how much of the page it leaves in
+    /// view.
     fn width(self) -> (f32, f32) {
-        match self {
-            Screen::Settings => (1040., 320.),
-            Screen::History => (980., 240.),
-        }
+        (1040., 320.)
     }
 }
 
@@ -37,6 +39,11 @@ impl Browser {
         self.menu = None;
         self.page_menu = None;
         self.screen = Some(screen);
+        // Ready to type, and so Escape reaches it.
+        match screen {
+            Screen::Settings => self.settings_page.update(cx, |page, cx| page.focus_search(window, cx)),
+            Screen::History => self.history_page.update(cx, |page, cx| page.focus_search(window, cx)),
+        }
         cx.notify();
     }
 
@@ -59,51 +66,66 @@ impl Browser {
         let beside = if self.privacy.is_some() { px(super::privacy::WIDTH) } else { px(0.) };
         let (left, top) = (page.origin.x, page.origin.y);
         let (width, height) = (page.size.width + beside, page.size.height);
-        let (widest, leave) = screen.width();
-        let total = f32::from(width);
-        // A narrow window gives the screen all of it.
-        let sheet_width = if total - leave < 640. { total } else { (total - leave).min(widest) };
+        let close = div()
+            .id("close-screen")
+            .absolute()
+            .top(px(14.))
+            .right(px(14.))
+            .size(px(32.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .hover(|s| s.bg(rgb(RAISED)))
+            .child(svg().path("icons/close.svg").size(px(16.)).text_color(rgb(STATUS)))
+            .on_click(cx.listener(|b, _, window, cx| b.close_screen(window, cx)));
         let content: AnyElement = match screen {
             Screen::Settings => self.settings_page.clone().into_any_element(),
             Screen::History => self.history_page.clone().into_any_element(),
         };
-        let sheet = div()
-            .id("screen-sheet")
-            .w(px(sheet_width))
-            .h_full()
+        let total = f32::from(width);
+        let (panel, scrim) = match screen {
+            Screen::Settings => {
+                let (widest, leave) = screen.width();
+                // A narrow window gives Settings all of it.
+                let sheet = if total - leave < 640. { total } else { (total - leave).min(widest) };
+                let panel = div().w(px(sheet)).h_full().border_r_1().shadow_lg();
+                (panel, div().bg(rgba(0x0c0c0b59)))
+            }
+            Screen::History => {
+                let panel = div()
+                    .w(px((total - 48.).min(PANEL_WIDTH)))
+                    .h(height - px(48.))
+                    .mt(px(24.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .overflow_hidden();
+                (panel, div().justify_center().bg(rgba(0x0c0c0bb8)))
+            }
+        };
+        let panel = panel
+            .id("screen-panel")
+            .relative()
             .flex_shrink_0()
             .bg(rgb(BG))
-            .border_r_1()
             .border_color(rgb(EDGE))
-            .shadow_lg()
             // Clicks inside stay inside.
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(content);
+            .child(content)
+            .child(close);
         Some(
             deferred(
                 anchored().position(point(left, top)).child(
-                    div()
+                    scrim
                         .id("screen-scrim")
                         .w(width)
                         .h(height)
                         .flex()
-                        .bg(rgba(0x0c0c0b59))
-                        .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
-                            if event.keystroke.key != "escape" {
-                                return;
-                            }
-                            // An open dropdown closes first.
-                            if b.settings_page.update(cx, |page, cx| page.close_menu(cx)) {
-                                return;
-                            }
-                            b.close_screen(window, cx);
-                            cx.stop_propagation();
-                        }))
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(|b, _, window, cx| b.close_screen(window, cx)),
                         )
-                        .child(sheet),
+                        .child(panel),
                 ),
             )
             .into_any_element(),
