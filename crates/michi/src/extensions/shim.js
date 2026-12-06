@@ -166,9 +166,11 @@ const dispatch = (e) => {
       break;
     }
     case "frameMessage": {
-      // A message between a frame Michi shows over the page and the page,
-      // for this world's listeners only: the page mustn't see it.
+      // A message between a frame Michi shows over the page and the page.
+      // The frame is the extension's own page, so all of it hears; in the
+      // page, only this world's listeners do: the page mustn't see it.
       const event = new MessageEvent("message", { data: e.data, origin: e.origin });
+      if (!content) { window.dispatchEvent(event); break; }
       for (const f of [...messageListeners]) {
         try { typeof f === "function" ? f.call(window, event) : f.handleEvent(event); } catch (error) { console.error(error); }
       }
