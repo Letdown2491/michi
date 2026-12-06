@@ -62,7 +62,7 @@ impl Answers {
 
 fn decision(permissions: &Permissions, host: &str, permission: Permission) -> Option<Decision> {
     let key = permission_key(permission);
-    and_parents(site_key(host)).find_map(|h| permissions.get(h)?.get(key).copied())
+    and_parents(michi_engine::url::site(host)).find_map(|h| permissions.get(h)?.get(key).copied())
 }
 
 pub struct SiteStore {
@@ -84,11 +84,6 @@ fn and_parents(host: &str) -> impl Iterator<Item = &str> {
         next = current.split_once('.').map(|(_, rest)| rest).filter(|rest| rest.contains('.'));
         Some(current)
     })
-}
-
-/// The key a host is stored under: without a leading `www.`.
-pub fn site_key(host: &str) -> &str {
-    host.strip_prefix("www.").unwrap_or(host)
 }
 
 impl SiteStore {
@@ -154,7 +149,7 @@ impl SiteStore {
     /// Remembers an answer for `host`, or forgets it with `None`.
     pub fn set_decision(&mut self, host: &str, permission: Permission, decision: Option<Decision>) {
         let key = permission_key(permission);
-        let site = site_key(host).to_string();
+        let site = michi_engine::url::site(host).to_string();
         match decision {
             Some(decision) => {
                 self.permissions.entry(site).or_default().insert(key.to_string(), decision);
@@ -194,7 +189,7 @@ impl SiteStore {
             .collect();
         for host in self.zoom.keys().chain(self.permissions.keys()) {
             let owner = and_parents(host).find(|h| sites.get(*h).is_some_and(|s| s.data.is_some()));
-            let name = owner.map(str::to_string).unwrap_or_else(|| site_key(host).to_string());
+            let name = owner.map(str::to_string).unwrap_or_else(|| michi_engine::url::site(host).to_string());
             let site = sites.entry(name.clone()).or_insert_with(|| Site { name, hosts: Vec::new(), data: None });
             if !site.hosts.contains(host) && *host != site.name {
                 site.hosts.push(host.clone());
@@ -244,7 +239,7 @@ impl SiteStore {
 
     /// Whether `host`'s cookies and data go when its last tab closes.
     pub fn deletes_on_close(&self, host: &str) -> bool {
-        and_parents(site_key(host)).any(|h| self.delete_on_close.contains(h))
+        and_parents(michi_engine::url::site(host)).any(|h| self.delete_on_close.contains(h))
     }
 
     /// The sites whose data goes when their last tab closes.
@@ -254,11 +249,11 @@ impl SiteStore {
 
     /// Sets whether `host`'s site deletes its data when its last tab closes.
     pub fn set_delete_on_close(&mut self, host: &str, delete: bool) {
-        for h in and_parents(site_key(host)) {
+        for h in and_parents(michi_engine::url::site(host)) {
             self.delete_on_close.remove(h);
         }
         if delete {
-            self.delete_on_close.insert(site_key(host).to_string());
+            self.delete_on_close.insert(michi_engine::url::site(host).to_string());
         }
     }
 }

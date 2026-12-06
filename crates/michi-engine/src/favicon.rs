@@ -57,6 +57,18 @@ impl Profile {
         }
         crate::wake();
     }
+
+    /// Forgets every page's icon, as History is cleared: the icon
+    /// database lists the pages visited.
+    pub fn clear_page_icons(&self) {
+        unsafe {
+            let manager = wk::webkit_network_session_get_website_data_manager(self.session);
+            let database = wk::webkit_website_data_manager_get_favicon_database(manager);
+            if !database.is_null() {
+                wk::webkit_favicon_database_clear(database);
+            }
+        }
+    }
 }
 
 unsafe extern "C" fn icon_found(source: *mut GObject, result: *mut gio_sys::GAsyncResult, data: gpointer) {

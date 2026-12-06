@@ -127,7 +127,12 @@ impl Browser {
     /// no longer has its cookies.
     fn forget_from_privacy(&mut self, site: Site, cx: &mut Context<Self>) {
         sites::update(cx, |store| store.forget(&site));
-        let page = self.active_page();
+        if let Err(error) = self.history.forget_site(&site.name) {
+            crate::store::tell(format!("Michi couldn't remove {}'s History: {error}", site.name));
+        }
+        // The tab shown, and its page then, so a tab that moved on isn't
+        // reloaded.
+        let shown = self.tab(self.active).map(|tab| (tab.id, tab.uri.clone()));
         let (tx, rx) = async_channel::bounded(1);
         self.profile.forget_site(&site.name, move |ok| {
             tx.try_send(ok).ok();
@@ -137,11 +142,15 @@ impl Browser {
             if rx.recv().await != Ok(true) {
                 crate::store::tell(format!("Michi couldn't remove everything {name} stored."));
             }
-            if let Some(page) = page {
-                page.reload();
-            }
             browser
                 .update(cx, |browser, cx| {
+                    if let Some((id, uri)) = &shown
+                        && let Some(tab) = browser.tab(*id).filter(|tab| &tab.uri == uri)
+                        && let Some(page) = &tab.page
+                    {
+                        page.reload();
+                    }
+                    browser.count_earlier();
                     // Read again what's left.
                     if let Some(panel) = &mut browser.privacy {
                         panel.host.clear();
@@ -162,13 +171,13 @@ impl Browser {
     /// registrable domain, which a tab still open may share: that data
     /// stays, for the tab still uses it.
     pub(super) fn delete_site_data(&self, host: &str) {
-        let host = sites::site_key(host).to_string();
+        let host = michi_engine::url::site(host).to_string();
         let open: Vec<String> = self.tabs.iter().filter_map(|tab| michi_engine::url::host(&tab.uri)).collect();
         // Its History goes too, once none of its pages are open.
         if !open.iter().any(|h| michi_engine::url::within(h, &host) || michi_engine::url::within(&host, h))
             && let Err(error) = self.history.forget_site(&host)
         {
-            log::warn!("couldn't delete {host}'s History: {error}");
+            crate::store::tell(format!("Michi couldn't delete {host}'s History: {error}"));
         }
         let profile = self.profile.clone();
         self.profile.site_data(move |data| {
@@ -423,7 +432,7 @@ impl Browser {
             .text_color(rgb(MUTED))
             .child(format!(
                 "No accounts, telemetry or sync. This panel has its own address: {PRIVACY_URI}?site={}",
-                sites::site_key(&shown_host)
+                michi_engine::url::site(&shown_host)
             ));
 
         Some(
@@ -488,7 +497,7 @@ impl Browser {
             .rounded(px(8.))
             .bg(rgb(BG))
             .child(div().text_color(rgb(STATUS)).child(format!(
-                "Forget {}? This deletes its cookies and stored data, which signs you out of it, and resets its permissions and zoom.",
+                "Forget {}? This deletes its cookies and stored data, which signs you out of it, its History, and resets its permissions and zoom. Bookmarks stay.",
                 site.name
             )))
             .child(
@@ -514,7 +523,7 @@ impl Browser {
 /// The site the settings would show for `host`: the one WebKit keeps its
 /// data under, or the one its zoom and answers are kept under.
 fn site_for(store: &SiteStore, data: Option<&[SiteData]>, host: &str) -> Site {
-    let key = sites::site_key(host);
+    let key = michi_engine::url::site(host);
     store
         .sites(data.unwrap_or_default())
         .into_iter()

@@ -42,7 +42,7 @@ pub fn load_with<T>(path: &Path, parse: impl FnOnce(&[u8]) -> Option<T>) -> Opti
 }
 
 /// Moves an unreadable file out of the way, keeping it for the user.
-fn set_aside(path: &Path) {
+pub fn set_aside(path: &Path) {
     let seconds = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let kept = with_suffix(path, &format!("broken-{seconds}"));
     match std::fs::rename(path, &kept) {

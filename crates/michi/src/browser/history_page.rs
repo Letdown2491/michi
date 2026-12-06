@@ -2,9 +2,9 @@
 //! `michi:history` and `michi:bookmarks`.
 //!
 //! History lists every page read, keeping the pages read in one tab
-//! together, so the tab can come back as it was. Pages grow dimmer as
-//! nobody comes back to them, and go after [`KEPT_FOR`]. A bookmark keeps
-//! one page for good.
+//! together under the day the tab was last read, so the tab can come back
+//! as it was. Pages grow dimmer with age, and go after [`HISTORY_LASTS`].
+//! A bookmark keeps one page for good.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -19,7 +19,7 @@ use gpui::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use michi_engine::Profile;
 
-use crate::history::{Entry, Filter, History, KEPT_FOR, Visit, now};
+use crate::history::{Entry, Filter, HISTORY_LASTS, History, Visit, now};
 use crate::theme::*;
 
 pub(super) const HISTORY_URI: &str = "michi:history";
@@ -415,9 +415,9 @@ impl HistoryPage {
         let entry = visit.entry;
         let open = self.open.contains(&entry);
         let kept = self.bookmarked.contains(&page.url);
-        let age_days = ((now - visit.entry_visited).max(0) / DAY) as f32;
+        let age_days = ((now - page.at).max(0) / DAY) as f32;
         let color = if kept || open { TEXT } else { faded(age_days) };
-        let left = KEPT_FOR.as_secs() as i64 / DAY - age_days as i64;
+        let left = HISTORY_LASTS.as_secs() as i64 / DAY - age_days as i64;
         let title = if page.title.is_empty() { page.url.clone() } else { page.title.clone() };
         let meta = div()
             .flex()
@@ -760,7 +760,7 @@ fn tag_chip(tag: &str) -> gpui::Div {
 
 /// Text dims as an entry ages, from [`TEXT`] to [`MUTED`] at the end.
 fn faded(age_days: f32) -> u32 {
-    let t = (age_days / (KEPT_FOR.as_secs() as f32 / DAY as f32)).clamp(0., 1.);
+    let t = (age_days / (HISTORY_LASTS.as_secs() as f32 / DAY as f32)).clamp(0., 1.);
     let mix = |shift: u32| {
         let from = ((TEXT >> shift) & 0xff) as f32;
         let to = ((MUTED >> shift) & 0xff) as f32;

@@ -1,14 +1,23 @@
 //! Noting where tabs go, in History: each page a tab shows, its title, and
 //! the page's text for search.
 
+use std::time::{Duration, Instant};
+
 use gpui::Context;
 
 use super::Browser;
 use crate::history;
 use crate::sites;
 
-/// Reads a page's text for search, in a world of Michi's own.
-const TEXT_SCRIPT: &str = "(document.body ? document.body.innerText : '').slice(0, 20000)";
+/// Reads a page's address and text for search, in a world of Michi's own.
+const TEXT_SCRIPT: &str = "[location.href, (document.body ? document.body.innerText : '').slice(0, 20000)]";
+
+/// How often a title that keeps changing, as a mail tab's count does, is
+/// written to History. The last one is written when the tab moves on.
+const TITLE_EVERY: Duration = Duration::from_secs(60);
+
+/// How soon after a page loads its title may still be settling.
+const TITLE_SETTLES: Duration = Duration::from_secs(10);
 
 impl Browser {
     /// Notes each tab's page in History once it has loaded, and its title
@@ -16,6 +25,7 @@ impl Browser {
     pub(super) fn note_visits(&mut self, cx: &mut Context<Self>) {
         let now = history::now();
         let history = self.history.clone();
+        let mut failed = None;
         for tab in &mut self.tabs {
             if tab.page.is_none() || tab.loading || !michi_engine::url::is_web(&tab.uri) {
                 continue;
@@ -28,23 +38,64 @@ impl Browser {
                     Ok((entry, page)) => {
                         tab.entry = Some(entry);
                         tab.entry_page = Some(page);
+                        tab.titled = Some(Instant::now());
                     }
-                    Err(error) => log::warn!("couldn't note a visit in History: {error}"),
+                    Err(error) => {
+                        // The page isn't noted, so its text isn't read
+                        // into the page before it.
+                        tab.entry_page = None;
+                        failed = Some(format!("Michi couldn't keep History: {error}"));
+                    }
                 }
                 tab.bookmark = history.bookmark_for(&tab.uri);
-            } else if let (Some(entry), Some(page)) = (tab.entry, tab.entry_page)
-                && let Err(error) = history.retitle(entry, page, &tab.title)
-            {
-                log::warn!("couldn't note a title in History: {error}");
+            } else {
+                // A title soon after loading is the page settling; after
+                // that, a title that keeps changing is written now and then.
+                let due = tab.titled.is_none_or(|at| at.elapsed() < TITLE_SETTLES || at.elapsed() >= TITLE_EVERY);
+                if !due {
+                    continue;
+                }
+                if let (Some(entry), Some(page)) = (tab.entry, tab.entry_page)
+                    && let Err(error) = history.retitle(entry, page, &tab.title)
+                {
+                    failed = Some(format!("Michi couldn't keep History: {error}"));
+                }
+                if tab.titled.is_some_and(|at| at.elapsed() >= TITLE_SETTLES) {
+                    tab.titled = Some(Instant::now());
+                }
             }
             tab.noted = (tab.uri.clone(), tab.title.clone());
+        }
+        if let Some(problem) = failed {
+            self.tell_history_problem(problem, cx);
         }
         self.read_page_text(cx);
     }
 
+    /// Writes a tab's last title, if a changing title wasn't written yet.
+    pub(super) fn note_last_title(&self, tab: &crate::tabs::Tab) {
+        if let (Some(entry), Some(page)) = (tab.entry, tab.entry_page)
+            && tab.noted.0 == tab.uri
+            && tab.noted.1 != tab.title
+        {
+            self.history.retitle(entry, page, &tab.title).ok();
+        }
+    }
+
+    /// Says in the window that History isn't being kept, once.
+    pub(super) fn tell_history_problem(&mut self, problem: String, cx: &mut Context<Self>) {
+        log::warn!("{problem}");
+        if !self.history_problem {
+            self.history_problem = true;
+            crate::store::tell(problem);
+            cx.notify();
+        }
+    }
+
     /// Moves tabs nobody has looked at for a while into History, under
     /// Earlier, as the settings ask. Pinned tabs, the tab shown, and tabs
-    /// loading or playing sound stay.
+    /// loading or playing sound stay. A tab on a site whose data goes when
+    /// its tab closes is closed, as if by hand.
     pub(super) fn settle_idle_tabs(&mut self, cx: &mut Context<Self>) {
         let Some(after) = crate::settings::get(cx).settle_after.after() else { return };
         let now = std::time::SystemTime::now();
@@ -57,25 +108,47 @@ impl Browser {
             .filter(|tab| now.duration_since(tab.seen).is_ok_and(|unseen| unseen >= after))
             .map(|tab| tab.id)
             .collect();
+        // History may have been cleared since, which the count follows.
+        let earlier = self.earlier;
+        self.count_earlier();
         if idle.is_empty() {
+            if self.earlier != earlier {
+                cx.notify();
+            }
             return;
         }
+        let store = sites::get(cx);
         for id in idle {
             let Some(index) = self.index_of(id) else { continue };
-            let mut tab = self.tabs.remove(index);
+            let tab = &self.tabs[index];
+            if let Some(host) = michi_engine::url::host(&tab.uri).filter(|host| store.deletes_on_close(host)) {
+                self.tabs.remove(index);
+                self.delete_site_data(&host);
+                continue;
+            }
+            self.note_last_title(tab);
             let seen = tab.seen.duration_since(std::time::SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-            let entry = match tab.entry.filter(|_| tab.noted.0 == tab.uri || tab.page.is_none()) {
-                Some(entry) => Some(entry),
-                None => self.history.visit(tab.entry, &tab.uri, &tab.title, seen).ok().map(|(entry, _)| entry),
+            // Its entry may have gone, cleared with History, and its page
+            // may not have been noted yet.
+            let entry = match tab.entry.filter(|&entry| tab.noted.0 == tab.uri && self.history.has_entry(entry)) {
+                Some(entry) => Ok(entry),
+                None => self.history.visit(tab.entry, &tab.uri, &tab.title, seen).map(|(entry, _)| entry),
             };
-            let Some(entry) = entry else { continue };
             let saved = match &tab.page {
                 Some(page) => page.history(),
-                None => tab.history.take(),
+                None => tab.history.clone(),
             };
-            self.history.set_tab_history(entry, saved.as_deref()).ok();
-            self.history.settle(entry).ok();
-            log::debug!("moved a tab nobody looked at to History");
+            // Only once it's kept does the tab go.
+            match entry.and_then(|entry| self.history.settle(entry, saved.as_deref())) {
+                Ok(()) => {
+                    self.tabs.remove(index);
+                    log::debug!("moved a tab nobody looked at to History");
+                }
+                Err(error) => {
+                    self.tell_history_problem(format!("Michi couldn't move a tab to History: {error}"), cx);
+                    break;
+                }
+            }
         }
         self.profile.end_idle_processes();
         self.count_earlier();
@@ -99,13 +172,11 @@ impl Browser {
         let mut wanted = Vec::new();
         for tab in &mut self.tabs {
             let (Some(page), Some(page_id)) = (tab.page.clone(), tab.entry_page) else { continue };
-            if tab.loading || tab.text_for == tab.uri || tab.noted.0 != tab.uri {
+            if tab.loading || tab.text_for == Some(page_id) || tab.noted.0 != tab.uri {
                 continue;
             }
-            tab.text_for = tab.uri.clone();
-            let private = tab.pinned.is_some()
-                || michi_engine::url::host(&tab.uri).is_none_or(|host| store.deletes_on_close(&host));
-            if !private {
+            tab.text_for = Some(page_id);
+            if reads_text(tab.pinned.is_some(), &tab.uri, |host| store.deletes_on_close(host)) {
                 wanted.push((page, page_id));
             }
         }
@@ -117,12 +188,38 @@ impl Browser {
             let history = self.history.clone();
             cx.spawn(async move |_, _| {
                 let Ok(Ok(json)) = rx.recv().await else { return };
-                let Ok(text) = serde_json::from_str::<String>(&json) else { return };
-                if let Err(error) = history.set_text(page_id, &text) {
+                let Ok((url, text)) = serde_json::from_str::<(String, String)>(&json) else { return };
+                if let Err(error) = history.set_text(page_id, &url, &text) {
                     log::warn!("couldn't index a page for search: {error}");
                 }
             })
             .detach();
         }
+    }
+}
+
+/// Whether a tab's page text is read for search: not for pinned tabs, nor
+/// for sites whose data goes when their tab closes, nor for addresses
+/// with no host.
+fn reads_text(pinned: bool, uri: &str, deletes_on_close: impl Fn(&str) -> bool) -> bool {
+    !pinned && michi_engine::url::host(uri).is_some_and(|host| !deletes_on_close(&host))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_text_only_where_it_may() {
+        let deletes = |host: &str| host == "bank.example";
+        assert!(reads_text(false, "https://news.example/a", deletes));
+        assert!(!reads_text(true, "https://news.example/a", deletes));
+        assert!(!reads_text(false, "https://bank.example/", deletes));
+        assert!(!reads_text(false, "about:blank", deletes));
+    }
+
+    #[test]
+    fn reads_as_much_text_as_history_keeps() {
+        assert!(TEXT_SCRIPT.contains(&format!("slice(0, {})", history::MOST_TEXT)));
     }
 }

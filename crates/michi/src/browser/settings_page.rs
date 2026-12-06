@@ -810,7 +810,15 @@ impl SettingsPage {
         let mut history_ok = true;
         if clearing.history {
             let since = within.map(|within| crate::history::now() - within.as_secs() as i64);
-            history_ok = self.history.clear(since).is_ok();
+            history_ok = match self.history.clear(since) {
+                Ok(_) => true,
+                Err(error) => {
+                    log::warn!("couldn't clear History: {error}");
+                    false
+                }
+            };
+            // The icon database lists the pages visited, too.
+            self.profile.clear_page_icons();
         }
         let (tx, rx) = async_channel::bounded(1);
         if clearing.site_data || clearing.cache {
@@ -1002,7 +1010,7 @@ impl SettingsPage {
                 .gap(px(12.))
                 .child(title(&format!("Forget {}?", site.name)))
                 .child(description(
-                    "This deletes its cookies and stored data, which signs you out of it, and resets its permissions and zoom.",
+                    "This deletes its cookies and stored data, which signs you out of it, its History, and resets its permissions and zoom. Bookmarks stay.",
                 ))
                 .child(
                     div()
@@ -1047,6 +1055,9 @@ impl SettingsPage {
 
     fn forget(&mut self, site: &Site, cx: &mut Context<Self>) {
         sites::update(cx, |store| store.forget(site));
+        if let Err(error) = self.history.forget_site(&site.name) {
+            crate::store::tell(format!("Michi couldn't remove {}'s History: {error}", site.name));
+        }
         self.forgetting = false;
         self.site = None;
         if site.data.is_some() {

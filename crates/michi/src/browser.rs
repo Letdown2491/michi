@@ -283,6 +283,8 @@ pub struct Browser {
     recall: recall::Recall,
     /// How many tabs wait under Earlier, moved to History unseen.
     earlier: u32,
+    /// Whether the window has been told History isn't being kept.
+    history_problem: bool,
     /// The screen shown over the page, if one is.
     screen: Option<screens::Screen>,
 }
@@ -313,15 +315,19 @@ impl Browser {
         let engine = Rc::new(Engine::new()?);
         let (data_dir, cache_dir) = profile_dirs();
         cx.set_global(SettingsStore::load(&data_dir));
-        let history = Rc::new(History::open(&data_dir).unwrap_or_else(|error| {
-            log::warn!("couldn't open History, so it won't be kept: {error}");
-            History::in_memory()
-        }));
+        let (history, history_problem) = History::open_or_start_afresh(&data_dir);
+        let history = Rc::new(history);
+        if let Some(problem) = &history_problem {
+            log::warn!("{problem}");
+            crate::store::tell(problem.clone());
+        }
         if let Err(error) = history.fade(crate::history::now()) {
             log::warn!("couldn't let old History go: {error}");
         }
-        if settings::get(cx).forget_history_on_close {
-            history.clear(None).ok();
+        if settings::get(cx).forget_history_on_close
+            && let Err(error) = history.clear(None)
+        {
+            crate::store::tell(format!("Michi couldn't clear History as it started: {error}"));
         }
         if settings::get(cx).forget_on_close {
             // Also done as Michi closes, but WebKit may still be writing then.
@@ -332,13 +338,19 @@ impl Browser {
             if settings::get(cx).forget_on_close {
                 michi_engine::forget_site_data(&data_dir, &cache_dir);
             }
-            if settings::get(cx).forget_history_on_close {
-                quitting_history.clear(None).ok();
+            if settings::get(cx).forget_history_on_close
+                && let Err(error) = quitting_history.clear(None)
+            {
+                log::warn!("couldn't clear History as Michi closed: {error}");
             }
             async {}
         })
         .detach();
         let (profile, profile_dir) = open_profile()?;
+        if settings::get(cx).forget_history_on_close {
+            // The icon database lists the pages visited, as History did.
+            profile.clear_page_icons();
+        }
         cx.set_global(SiteStore::load(&profile_dir));
         cx.set_global(crate::extensions::ExtensionStore::load(&profile_dir));
         let profile = Rc::new(profile);
@@ -497,6 +509,7 @@ impl Browser {
             bookmark_editor: None,
             recall: Default::default(),
             earlier: 0,
+            history_problem: history_problem.is_some(),
             screen: None,
         };
         browser.count_earlier();
@@ -1035,6 +1048,7 @@ impl Browser {
                 if self.closed.len() == MOST_CLOSED {
                     self.closed.remove(0);
                 }
+                self.note_last_title(&tab);
                 if let Some(entry) = tab.entry {
                     self.history.set_tab_history(entry, history.as_deref()).ok();
                 }

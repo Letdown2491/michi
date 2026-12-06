@@ -1,20 +1,23 @@
 //! History and bookmarks, kept in the profile as `history.sqlite`.
 //!
-//! An entry is one tab's trail: the pages read in it, newest last, with
-//! the tab's back and forward history so it can come back as it was.
-//! Entries go once nobody has come back to them for [`KEPT_FOR`]. A
-//! bookmark is an entry of its own that stays, for one page.
+//! An entry is one tab's pages, newest last, with the tab's back and
+//! forward history so it can come back as it was. Pages go once they're
+//! [`HISTORY_LASTS`] old, and an entry goes with its last page. A bookmark
+//! is an entry of its own that stays, for one page.
 //!
-//! Page text is indexed for search, on this device only, in an index that
-//! keeps no copy of the text itself.
+//! Page text is indexed for search, on this device only. The index keeps
+//! the words, not the text as written, and deleting a page deletes its
+//! words. Deleted rows are overwritten rather than left in the file.
 
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
 use rusqlite::{Connection, OptionalExtension, params};
 
-/// How long an entry nobody comes back to stays.
-pub const KEPT_FOR: Duration = Duration::from_secs(90 * 24 * 60 * 60);
+/// How long a page stays in History. Bookmarks stay until removed.
+pub const HISTORY_LASTS: Duration = Duration::from_secs(90 * DAY);
+
+const DAY: u64 = 24 * 60 * 60;
 
 /// The most pages an entry remembers; older ones go first.
 const MOST_PAGES: i64 = 50;
@@ -22,9 +25,59 @@ const MOST_PAGES: i64 = 50;
 /// The most page text indexed for one page, in characters.
 pub const MOST_TEXT: usize = 20_000;
 
+/// The tables entries and pages, under a name, so a migration can build
+/// them anew. Ids are never reused, so a tab holding the id of an entry
+/// that's gone can't land in another's.
+fn entries_table(name: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    started INTEGER NOT NULL,
+    visited INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL,
+    site TEXT NOT NULL,
+    kept INTEGER NOT NULL DEFAULT 0,
+    name TEXT,
+    settled INTEGER NOT NULL DEFAULT 0,
+    history BLOB
+);"
+    )
+}
+
+fn pages_table(name: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {name} (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    entry INTEGER NOT NULL REFERENCES entries (id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    url TEXT NOT NULL,
+    title TEXT NOT NULL
+);"
+    )
+}
+
+/// Everything but the two tables.
 const SCHEMA: &str = "
-PRAGMA foreign_keys = ON;
-CREATE TABLE IF NOT EXISTS entries (
+CREATE INDEX IF NOT EXISTS entries_visited ON entries (visited);
+CREATE INDEX IF NOT EXISTS entries_url ON entries (url);
+CREATE INDEX IF NOT EXISTS pages_entry ON pages (entry);
+CREATE INDEX IF NOT EXISTS pages_at ON pages (at);
+CREATE TABLE IF NOT EXISTS tags (
+    entry INTEGER NOT NULL REFERENCES entries (id) ON DELETE CASCADE,
+    tag TEXT NOT NULL,
+    PRIMARY KEY (entry, tag)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS text USING fts5 (body, content = '', contentless_delete = 1);
+CREATE TRIGGER IF NOT EXISTS pages_text AFTER DELETE ON pages BEGIN
+    DELETE FROM text WHERE rowid = old.id;
+END;
+";
+
+/// The schema as an earlier Michi made it, for testing migrations.
+#[cfg(test)]
+const OLD_TABLES: &str = "
+CREATE TABLE entries (
     id INTEGER PRIMARY KEY,
     started INTEGER NOT NULL,
     visited INTEGER NOT NULL,
@@ -36,25 +89,13 @@ CREATE TABLE IF NOT EXISTS entries (
     settled INTEGER NOT NULL DEFAULT 0,
     history BLOB
 );
-CREATE INDEX IF NOT EXISTS entries_visited ON entries (visited);
-CREATE INDEX IF NOT EXISTS entries_url ON entries (url);
-CREATE TABLE IF NOT EXISTS pages (
+CREATE TABLE pages (
     id INTEGER PRIMARY KEY,
     entry INTEGER NOT NULL REFERENCES entries (id) ON DELETE CASCADE,
     at INTEGER NOT NULL,
     url TEXT NOT NULL,
     title TEXT NOT NULL
 );
-CREATE INDEX IF NOT EXISTS pages_entry ON pages (entry);
-CREATE TABLE IF NOT EXISTS tags (
-    entry INTEGER NOT NULL REFERENCES entries (id) ON DELETE CASCADE,
-    tag TEXT NOT NULL,
-    PRIMARY KEY (entry, tag)
-);
-CREATE VIRTUAL TABLE IF NOT EXISTS text USING fts5 (body, content = '', contentless_delete = 1);
-CREATE TRIGGER IF NOT EXISTS pages_text AFTER DELETE ON pages BEGIN
-    DELETE FROM text WHERE rowid = old.id;
-END;
 ";
 
 /// One entry, as the History screen and the address panel show it.
@@ -123,24 +164,86 @@ pub fn now() -> i64 {
 }
 
 impl History {
+    /// Opens the profile's History, making the profile's folder if it's
+    /// new.
     pub fn open(profile_dir: &Path) -> rusqlite::Result<Self> {
-        let db = Connection::open(profile_dir.join("history.sqlite"))?;
+        if let Err(error) = std::fs::create_dir_all(profile_dir) {
+            log::warn!("couldn't make {}: {error}", profile_dir.display());
+        }
+        let db = Connection::open(profile_dir.join(FILE))?;
         // A little less safe on power loss, a lot less writing to disk.
         db.pragma_update(None, "journal_mode", "WAL")?;
         db.pragma_update(None, "synchronous", "NORMAL")?;
+        // The write-ahead log shrinks back after a large write.
+        db.pragma_update(None, "journal_size_limit", 4 * 1024 * 1024)?;
         Self::with(db)
     }
 
+    /// Opens the profile's History. A file too broken to read is moved
+    /// aside and History starts afresh. Failing that, History is kept in
+    /// memory, and the second value says why, for the window.
+    pub fn open_or_start_afresh(profile_dir: &Path) -> (Self, Option<String>) {
+        let error = match Self::open(profile_dir) {
+            Ok(history) => return (history, None),
+            Err(error) => error,
+        };
+        let broken = matches!(
+            error.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseCorrupt | rusqlite::ErrorCode::NotADatabase)
+        );
+        if broken {
+            let file = profile_dir.join(FILE);
+            crate::store::set_aside(&file);
+            for extra in ["-wal", "-shm"] {
+                let mut name = file.clone().into_os_string();
+                name.push(extra);
+                std::fs::remove_file(name).ok();
+            }
+            if let Ok(history) = Self::open(profile_dir) {
+                let kept = "History couldn't be read, so Michi kept the file aside and started History afresh";
+                return (history, Some(kept.into()));
+            }
+        }
+        let problem = format!("Michi couldn't open History, so this session's won't be kept: {error}");
+        (Self::in_memory(), Some(problem))
+    }
+
     /// A History kept in memory only, for when the file can't be opened.
+    /// It has no search if SQLite lacks what search needs.
     pub fn in_memory() -> Self {
-        Self::with(Connection::open_in_memory().expect("SQLite can always open memory")).expect("the schema is valid")
+        let db = Connection::open_in_memory().expect("SQLite can always open memory");
+        match Self::with(db) {
+            Ok(history) => history,
+            Err(error) => {
+                log::warn!("History can't even be kept in memory: {error}");
+                Self { db: Connection::open_in_memory().expect("SQLite can always open memory") }
+            }
+        }
     }
 
     fn with(db: Connection) -> rusqlite::Result<Self> {
+        // Deleted History is overwritten, not left in the file, and the
+        // file gives the room back.
+        db.pragma_update(None, "secure_delete", "ON")?;
+        db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+        db.pragma_update(None, "foreign_keys", "ON")?;
+        db.execute_batch(&entries_table("entries"))?;
+        db.execute_batch(&pages_table("pages"))?;
         db.execute_batch(SCHEMA)?;
+        // Deleting a page deletes its words from the index, not only marks
+        // them deleted.
+        db.execute("INSERT INTO text (text, rank) VALUES ('secure-delete', 1)", [])?;
         let history = Self { db };
         history.migrate()?;
         Ok(history)
+    }
+
+    /// Runs `write` as one transaction: all of it is written, or none.
+    fn transaction<T>(&self, write: impl FnOnce() -> rusqlite::Result<T>) -> rusqlite::Result<T> {
+        let transaction = self.db.unchecked_transaction()?;
+        let value = write()?;
+        transaction.commit()?;
+        Ok(value)
     }
 
     /// Brings a History file from an earlier version up to date.
@@ -150,28 +253,63 @@ impl History {
             // Bookmarks were tabs' entries, marked to stay. Each becomes a
             // bookmark of its own for its page, and the tab's entry fades
             // like any other.
-            self.db.execute_batch("BEGIN")?;
-            let marked: Vec<i64> = {
-                let mut query = self.db.prepare(
-                    "SELECT id FROM entries e WHERE kept = 1 AND (SELECT count(*) FROM pages WHERE entry = e.id) > 1",
-                )?;
-                query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
-            };
-            for id in marked {
-                self.db.execute(
-                    "INSERT INTO entries (started, visited, url, title, site, kept, name)
-                     SELECT visited, visited, url, title, site, 1, name FROM entries WHERE id = ?1",
-                    [id],
-                )?;
-                let bookmark = self.db.last_insert_rowid();
-                self.db.execute(
-                    "INSERT INTO pages (entry, at, url, title) SELECT ?2, visited, url, title FROM entries WHERE id = ?1",
-                    params![id, bookmark],
-                )?;
-                self.db.execute("UPDATE tags SET entry = ?2 WHERE entry = ?1", params![id, bookmark])?;
-                self.db.execute("UPDATE entries SET kept = 0, name = NULL WHERE id = ?1", [id])?;
+            self.transaction(|| {
+                let marked: Vec<i64> = {
+                    let mut query = self.db.prepare(
+                        "SELECT id FROM entries e WHERE kept = 1 AND (SELECT count(*) FROM pages WHERE entry = e.id) > 1",
+                    )?;
+                    query.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+                };
+                for id in marked {
+                    self.db.execute(
+                        "INSERT INTO entries (started, visited, url, title, site, kept, name)
+                         SELECT visited, visited, url, title, site, 1, name FROM entries WHERE id = ?1",
+                        [id],
+                    )?;
+                    let bookmark = self.db.last_insert_rowid();
+                    self.db.execute(
+                        "INSERT INTO pages (entry, at, url, title) SELECT ?2, visited, url, title FROM entries WHERE id = ?1",
+                        params![id, bookmark],
+                    )?;
+                    self.db.execute("UPDATE tags SET entry = ?2 WHERE entry = ?1", params![id, bookmark])?;
+                    self.db.execute("UPDATE entries SET kept = 0, name = NULL WHERE id = ?1", [id])?;
+                }
+                self.db.execute_batch("PRAGMA user_version = 1")
+            })?;
+        }
+        if version < 2 {
+            // Ids were reused after deletes. The tables are built anew so
+            // they never are.
+            let reused: bool = self.db.query_row(
+                "SELECT sql NOT LIKE '%AUTOINCREMENT%' FROM sqlite_master WHERE name = 'entries'",
+                [],
+                |r| r.get(0),
+            )?;
+            if reused {
+                self.db.pragma_update(None, "foreign_keys", "OFF")?;
+                let rebuilt = self.transaction(|| {
+                    self.db.execute_batch(&format!(
+                        "{}{}
+                         INSERT INTO entries_new SELECT id, started, visited, url, title, site, kept, name, settled, history FROM entries;
+                         INSERT INTO pages_new SELECT id, entry, at, url, title FROM pages;
+                         DROP TABLE pages;
+                         DROP TABLE entries;
+                         ALTER TABLE entries_new RENAME TO entries;
+                         ALTER TABLE pages_new RENAME TO pages;
+                         {SCHEMA}",
+                        entries_table("entries_new"),
+                        pages_table("pages_new"),
+                    ))
+                });
+                self.db.pragma_update(None, "foreign_keys", "ON")?;
+                rebuilt?;
             }
-            self.db.execute_batch("PRAGMA user_version = 1; COMMIT")?;
+            self.db.execute_batch("PRAGMA user_version = 2")?;
+            // A file made before gives back its room only once vacuumed.
+            let vacuum: i64 = self.db.query_row("PRAGMA auto_vacuum", [], |r| r.get(0))?;
+            if vacuum != 2 {
+                self.db.execute_batch("PRAGMA auto_vacuum = INCREMENTAL; VACUUM")?;
+            }
         }
         Ok(())
     }
@@ -180,6 +318,10 @@ impl History {
     /// one. Gives the entry and the page: a new entry when the tab has
     /// none, or its entry has gone.
     pub fn visit(&self, entry: Option<i64>, url: &str, title: &str, at: i64) -> rusqlite::Result<(i64, i64)> {
+        self.transaction(|| self.note_visit(entry, url, title, at))
+    }
+
+    fn note_visit(&self, entry: Option<i64>, url: &str, title: &str, at: i64) -> rusqlite::Result<(i64, i64)> {
         let site = michi_engine::url::site_of(url).unwrap_or_default();
         let entry = match entry.filter(|&id| self.is_open_entry(id)) {
             Some(id) => id,
@@ -191,15 +333,22 @@ impl History {
                 self.db.last_insert_rowid()
             }
         };
-        let last: Option<(i64, String)> = self
+        let last: Option<(i64, String, i64)> = self
             .db
-            .query_row("SELECT id, url FROM pages WHERE entry = ?1 ORDER BY id DESC LIMIT 1", [entry], |r| {
-                Ok((r.get(0)?, r.get(1)?))
+            .query_row("SELECT id, url, at FROM pages WHERE entry = ?1 ORDER BY id DESC LIMIT 1", [entry], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })
             .optional()?;
         let page = match last {
-            Some((id, last_url)) if last_url == url => {
-                self.db.execute("UPDATE pages SET at = ?2, title = ?3 WHERE id = ?1", params![id, at, title])?;
+            // The same page, or a moment later the same place with other
+            // details, as a map changes its address while it's panned.
+            Some((id, last_url, last_at))
+                if same_page(&last_url, url) || (same_place(&last_url, url) && at - last_at < MOMENT) =>
+            {
+                self.db.execute(
+                    "UPDATE pages SET at = ?2, title = ?3, url = ?4 WHERE id = ?1",
+                    params![id, at, title, url],
+                )?;
                 id
             }
             _ => {
@@ -240,18 +389,27 @@ impl History {
         Ok(())
     }
 
-    /// Indexes a page's text for search.
-    pub fn set_text(&self, page: i64, text: &str) -> rusqlite::Result<()> {
+    /// Indexes a page's text for search, if `url` is still the page's
+    /// address: the text may have been read after the tab moved on, or
+    /// after the page was cleared from History.
+    pub fn set_text(&self, page: i64, url: &str, text: &str) -> rusqlite::Result<()> {
         let text: String = text.chars().take(MOST_TEXT).collect();
-        self.db.execute("DELETE FROM text WHERE rowid = ?1", [page])?;
-        self.db.execute("INSERT INTO text (rowid, body) VALUES (?1, ?2)", params![page, text])?;
-        Ok(())
+        self.transaction(|| {
+            let current: Option<String> =
+                self.db.query_row("SELECT url FROM pages WHERE id = ?1", [page], |r| r.get(0)).optional()?;
+            if !current.is_some_and(|current| same_page(&current, url)) {
+                return Ok(());
+            }
+            self.db.execute("DELETE FROM text WHERE rowid = ?1", [page])?;
+            self.db.execute("INSERT INTO text (rowid, body) VALUES (?1, ?2)", params![page, text])?;
+            Ok(())
+        })
     }
 
     /// Keeps a tab's back and forward history with its entry, for when it
-    /// comes back.
+    /// comes back. Not for bookmarks, which are a page, not a tab.
     pub fn set_tab_history(&self, entry: i64, history: Option<&[u8]>) -> rusqlite::Result<()> {
-        self.db.execute("UPDATE entries SET history = ?2 WHERE id = ?1", params![entry, history])?;
+        self.db.execute("UPDATE entries SET history = ?2 WHERE id = ?1 AND kept = 0", params![entry, history])?;
         Ok(())
     }
 
@@ -259,10 +417,20 @@ impl History {
         self.db.query_row("SELECT history FROM entries WHERE id = ?1", [entry], |r| r.get(0)).ok().flatten()
     }
 
-    /// Marks an entry as a tab that settled into History by itself.
-    pub fn settle(&self, entry: i64) -> rusqlite::Result<()> {
-        self.db.execute("UPDATE entries SET settled = 1 WHERE id = ?1", [entry])?;
-        Ok(())
+    /// Keeps a tab that settled into History by itself, with its back
+    /// and forward history. Fails if the entry has gone, so the tab isn't
+    /// let go into nothing.
+    pub fn settle(&self, entry: i64, history: Option<&[u8]>) -> rusqlite::Result<()> {
+        let changed = self.db.execute(
+            "UPDATE entries SET settled = 1, history = ?2 WHERE id = ?1 AND kept = 0",
+            params![entry, history],
+        )?;
+        if changed == 0 { Err(rusqlite::Error::QueryReturnedNoRows) } else { Ok(()) }
+    }
+
+    /// Whether an entry is there for a tab's visits to join.
+    pub fn has_entry(&self, id: i64) -> bool {
+        self.is_open_entry(id)
     }
 
     /// How many tabs settled into History since `since`.
@@ -288,6 +456,10 @@ impl History {
         if let Some(id) = self.bookmark_for(url) {
             return Ok(id);
         }
+        self.transaction(|| self.add_bookmark(url, title, at))
+    }
+
+    fn add_bookmark(&self, url: &str, title: &str, at: i64) -> rusqlite::Result<i64> {
         let site = michi_engine::url::site_of(url).unwrap_or_default();
         self.db.execute(
             "INSERT INTO entries (started, visited, url, title, site, kept) VALUES (?1, ?1, ?2, ?3, ?4, 1)",
@@ -471,58 +643,131 @@ impl History {
         rows.collect()
     }
 
-    /// Removes entries nobody came back to for [`KEPT_FOR`].
+    /// Removes the pages older than [`HISTORY_LASTS`], and the entries
+    /// left with none. Gives how many pages went.
     pub fn fade(&self, now: i64) -> rusqlite::Result<usize> {
-        self.db.execute("DELETE FROM entries WHERE kept = 0 AND visited < ?1", [now - KEPT_FOR.as_secs() as i64])
+        self.remove_pages("at < ?1", now - HISTORY_LASTS.as_secs() as i64)
     }
 
-    /// Clears History visited since `since`, or all of it. Bookmarks stay.
+    /// Clears the pages read since `since`, or all History. Bookmarks stay.
+    /// Gives how many pages went.
     pub fn clear(&self, since: Option<i64>) -> rusqlite::Result<usize> {
-        let removed = self.db.execute("DELETE FROM entries WHERE kept = 0 AND visited >= ?1", [since.unwrap_or(0)])?;
-        if since.is_none() {
-            // Bookmarks keep their page, and lose the trail to it.
-            self.db.execute("DELETE FROM pages WHERE id NOT IN (SELECT max(id) FROM pages GROUP BY entry)", [])?;
-            self.db.execute("UPDATE entries SET history = NULL", [])?;
+        let removed = match since {
+            Some(since) => self.remove_pages("at >= ?1", since)?,
+            None => {
+                let removed = self.transaction(|| {
+                    let removed: i64 = self.db.query_row(
+                        "SELECT count(*) FROM pages WHERE entry IN (SELECT id FROM entries WHERE kept = 0)",
+                        [],
+                        |r| r.get(0),
+                    )?;
+                    self.db.execute("DELETE FROM entries WHERE kept = 0", [])?;
+                    Ok(removed as usize)
+                })?;
+                self.tidy();
+                removed
+            }
+        };
+        Ok(removed)
+    }
+
+    /// Removes every page from `host`'s site, whichever tab read it, as
+    /// Delete on close does with the site's data. Bookmarks stay.
+    pub fn forget_site(&self, host: &str) -> rusqlite::Result<usize> {
+        let site = michi_engine::url::site(host).to_string();
+        let on_site = |url: &str| {
+            michi_engine::url::host(url).is_some_and(|host| {
+                let key = michi_engine::url::site(&host);
+                key == site || key.ends_with(&format!(".{site}"))
+            })
+        };
+        let pages: Vec<(i64, String)> = {
+            let mut query =
+                self.db.prepare("SELECT p.id, p.url FROM pages p JOIN entries e ON e.id = p.entry WHERE e.kept = 0")?;
+            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<rusqlite::Result<_>>()?
+        };
+        let ids: Vec<i64> = pages.into_iter().filter(|(_, url)| on_site(url)).map(|(id, _)| id).collect();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        self.remove_pages(&format!("id IN ({list}) AND ?1 = ?1"), 0)
+    }
+
+    /// Removes the pages of tabs' entries that match `clause`, which may
+    /// use `?1` for `value`. An entry left with no pages goes; one that
+    /// lost some forgets its back and forward history, which had them,
+    /// and shows its newest page left.
+    fn remove_pages(&self, clause: &str, value: i64) -> rusqlite::Result<usize> {
+        let removed = self.transaction(|| {
+            let within = format!("{clause} AND entry IN (SELECT id FROM entries WHERE kept = 0)");
+            let touched: Vec<i64> = {
+                let mut query = self.db.prepare(&format!("SELECT DISTINCT entry FROM pages WHERE {within}"))?;
+                query.query_map([value], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?
+            };
+            let removed = self.db.execute(&format!("DELETE FROM pages WHERE {within}"), [value])?;
+            for entry in touched {
+                let newest: Option<(String, String, i64)> = self
+                    .db
+                    .query_row(
+                        "SELECT url, title, at FROM pages WHERE entry = ?1 ORDER BY id DESC LIMIT 1",
+                        [entry],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()?;
+                match newest {
+                    None => self.db.execute("DELETE FROM entries WHERE id = ?1", [entry])?,
+                    Some((url, title, at)) => {
+                        let site = michi_engine::url::site_of(&url).unwrap_or_default();
+                        self.db.execute(
+                            "UPDATE entries SET url = ?2, title = ?3, site = ?4, visited = ?5, history = NULL
+                             WHERE id = ?1",
+                            params![entry, url, title, site, at],
+                        )?
+                    }
+                };
+            }
+            Ok(removed)
+        })?;
+        if removed > 0 {
+            self.tidy();
         }
         Ok(removed)
     }
 
-    /// Removes the History of `host`'s site, as Delete on close does with
-    /// its data. Bookmarks stay.
-    pub fn forget_site(&self, host: &str) -> rusqlite::Result<usize> {
-        let site = crate::sites::site_key(host);
-        self.db.execute("DELETE FROM entries WHERE kept = 0 AND (site = ?1 OR site LIKE '%.' || ?1)", [site])
+    /// After deleting: merges the search index, so deleted words leave
+    /// it, gives the freed room back, and empties the write-ahead log,
+    /// which held copies of what was deleted.
+    fn tidy(&self) {
+        let steps = [
+            self.db.execute("INSERT INTO text (text) VALUES ('optimize')", []).map(drop),
+            self.db.execute_batch("PRAGMA incremental_vacuum"),
+            self.db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(())),
+        ];
+        for error in steps.into_iter().filter_map(Result::err) {
+            log::warn!("couldn't tidy History after deleting from it: {error}");
+        }
     }
 
     /// Adds bookmarks, as an import does. A page bookmarked already gets
     /// the new tags. Gives how many were new.
     pub fn import(&self, bookmarks: &[Bookmark]) -> rusqlite::Result<usize> {
-        let mut added = 0;
-        self.db.execute_batch("BEGIN")?;
-        for bookmark in bookmarks {
-            let entry = match self.bookmark_for(&bookmark.url) {
-                Some(id) => id,
-                None => {
-                    let site = michi_engine::url::site_of(&bookmark.url).unwrap_or_default();
-                    self.db.execute(
-                        "INSERT INTO entries (started, visited, url, title, site, kept) VALUES (?1, ?1, ?2, ?3, ?4, 1)",
-                        params![bookmark.added, bookmark.url, bookmark.title, site],
-                    )?;
-                    let id = self.db.last_insert_rowid();
-                    self.db.execute(
-                        "INSERT INTO pages (entry, at, url, title) VALUES (?1, ?2, ?3, ?4)",
-                        params![id, bookmark.added, bookmark.url, bookmark.title],
-                    )?;
-                    added += 1;
-                    id
+        self.transaction(|| {
+            let mut added = 0;
+            for bookmark in bookmarks {
+                let entry = match self.bookmark_for(&bookmark.url) {
+                    Some(id) => id,
+                    None => {
+                        added += 1;
+                        self.add_bookmark(&bookmark.url, &bookmark.title, bookmark.added)?
+                    }
+                };
+                for tag in &bookmark.tags {
+                    self.add_tag(entry, tag)?;
                 }
-            };
-            for tag in &bookmark.tags {
-                self.add_tag(entry, tag)?;
             }
-        }
-        self.db.execute_batch("COMMIT")?;
-        Ok(added)
+            Ok(added)
+        })
     }
 
     /// Every bookmark, oldest first, for exporting.
@@ -537,9 +782,30 @@ impl History {
     }
 }
 
-/// Tags are kept in lower case, with single spaces.
+/// The name of History's file in the profile.
+pub const FILE: &str = "history.sqlite";
+
+/// How soon a change of address within one place counts as the same page.
+const MOMENT: i64 = 5;
+
+/// Whether two addresses are one page: the same but for the part after
+/// `#`, which only moves within it.
+fn same_page(a: &str, b: &str) -> bool {
+    let page = |url: &str| url.split('#').next().unwrap_or(url).to_string();
+    page(a) == page(b)
+}
+
+/// Whether two addresses are the same place: the same but for the query
+/// and the part after `#`.
+fn same_place(a: &str, b: &str) -> bool {
+    let place = |url: &str| url.split(['?', '#']).next().unwrap_or(url).to_string();
+    place(a) == place(b)
+}
+
+/// Tags are kept in lower case, with single spaces. A comma ends a tag, so
+/// none has one.
 pub fn normal_tag(tag: &str) -> String {
-    tag.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
+    tag.replace(',', " ").split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
 }
 
 /// A word to look for in page text: as a prefix, quoted so nothing in it
@@ -592,7 +858,7 @@ mod tests {
     fn lists_every_page_by_tab() {
         let h = History::in_memory();
         let (a, first) = h.visit(None, "https://a.org/", "A one", 100).unwrap();
-        h.set_text(first, "Thirty spokes share one hub.").unwrap();
+        h.set_text(first, "https://a.org/", "Thirty spokes share one hub.").unwrap();
         h.visit(Some(a), "https://a.org/two", "A two", 101).unwrap();
         let (b, _) = h.visit(None, "https://b.org/", "B one", 102).unwrap();
         h.bookmark("https://c.org/", "C", 103).unwrap();
@@ -606,6 +872,7 @@ mod tests {
     #[test]
     fn moves_marked_tabs_to_bookmarks_of_their_own() {
         let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(OLD_TABLES).unwrap();
         db.execute_batch(SCHEMA).unwrap();
         db.execute_batch(
             "INSERT INTO entries (id, started, visited, url, title, site, kept) VALUES (1, 1, 2, 'https://a.org/b', 'B', 'a.org', 1);
@@ -618,13 +885,47 @@ mod tests {
         let bookmark = h.bookmark_for("https://a.org/b").unwrap();
         assert_eq!(h.entry(bookmark).unwrap().tags, ["rust"]);
         assert_eq!(h.visits("", 10).len(), 2);
+        let version: i64 = h.db.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 2);
+        // Rebuilt so ids aren't reused, with nothing lost.
+        let sql: String =
+            h.db.query_row("SELECT sql FROM sqlite_master WHERE name = 'pages'", [], |r| r.get(0)).unwrap();
+        assert!(sql.contains("AUTOINCREMENT"));
+        h.unbookmark(bookmark).unwrap();
+        assert!(h.bookmark("https://z.org/", "Z", 3).unwrap() > bookmark);
+        // A second start changes nothing.
+        let again = History::with(h.db).unwrap();
+        assert_eq!(again.visits("", 10).len(), 2);
+        assert_eq!(again.entry(1).unwrap().pages, 2);
+    }
+
+    #[test]
+    fn opens_the_profiles_history_and_sets_a_broken_one_aside() {
+        let dir = std::env::temp_dir().join(format!("michi-history-{}", std::process::id()));
+        let profile = dir.join("new-profile");
+        let (h, problem) = History::open_or_start_afresh(&profile);
+        assert!(problem.is_none());
+        h.visit(None, "https://a.org/", "A", 1).unwrap();
+        drop(h);
+        assert_eq!(History::open(&profile).unwrap().visits("", 10).len(), 1);
+        std::fs::write(profile.join(FILE), b"not a database at all, not at all").unwrap();
+        for extra in ["-wal", "-shm"] {
+            std::fs::remove_file(profile.join(format!("{FILE}{extra}"))).ok();
+        }
+        let (h, problem) = History::open_or_start_afresh(&profile);
+        assert!(problem.is_some_and(|p| p.contains("afresh")));
+        assert!(h.visits("", 10).is_empty());
+        let aside =
+            std::fs::read_dir(&profile).unwrap().flatten().any(|f| f.file_name().to_string_lossy().contains("broken"));
+        assert!(aside);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
     fn finds_entries_by_title_address_and_text() {
         let h = History::in_memory();
         let (a, page) = h.visit(None, "https://a.org/essay", "The use of what is not there", 100).unwrap();
-        h.set_text(page, "Thirty spokes share one hub.").unwrap();
+        h.set_text(page, "https://a.org/essay", "Thirty spokes share one hub.").unwrap();
         let b = h.bookmark("https://niri.example/wiki", "Configuration", 101).unwrap();
         let find = |q: &str| -> Vec<i64> {
             h.entries(&Filter { query: q.into(), ..Default::default() }).iter().map(|e| e.id).collect()
@@ -639,31 +940,122 @@ mod tests {
         assert_eq!(kept, [b]);
     }
 
-    #[test]
-    fn fades_and_clears_but_keeps_bookmarks() {
-        let h = History::in_memory();
-        let day = 86_400;
-        let (old, _) = h.visit(None, "https://old.org/", "Old", 0).unwrap();
-        let kept = h.bookmark("https://kept.org/", "Kept", 0).unwrap();
-        let (new, page) = h.visit(None, "https://new.org/", "New", 100 * day).unwrap();
-        h.set_text(page, "words").unwrap();
-        assert_eq!(h.fade(100 * day).unwrap(), 1);
-        assert!(h.entry(old).is_none());
-        assert_eq!(h.clear(Some(99 * day)).unwrap(), 1);
-        assert!(h.entry(new).is_none());
-        assert!(h.entry(kept).is_some());
-        assert!(h.entries(&Filter { query: "words".into(), ..Default::default() }).is_empty());
+    /// The page ids still in the search index.
+    fn indexed(h: &History) -> Vec<i64> {
+        let mut query = h.db.prepare("SELECT rowid FROM text WHERE text MATCH 'words' ORDER BY rowid").unwrap();
+        query.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect()
     }
 
     #[test]
-    fn forgets_a_sites_history() {
+    fn fades_page_by_page() {
+        let h = History::in_memory();
+        let day = DAY as i64;
+        let (tab, old) = h.visit(None, "https://a.org/old", "Old", 0).unwrap();
+        h.set_text(old, "https://a.org/old", "words").unwrap();
+        let (_, new) = h.visit(Some(tab), "https://a.org/new", "New", 80 * day).unwrap();
+        let kept = h.bookmark("https://kept.org/", "Kept", 0).unwrap();
+        let (gone, _) = h.visit(None, "https://gone.org/", "Gone", day).unwrap();
+        assert_eq!(h.fade(95 * day).unwrap(), 2);
+        assert_eq!(h.pages(tab).iter().map(|p| p.id).collect::<Vec<_>>(), [new]);
+        assert!(h.entry(gone).is_none());
+        assert!(h.entry(kept).is_some());
+        assert!(indexed(&h).is_empty());
+    }
+
+    #[test]
+    fn clears_only_the_pages_read_since() {
+        let h = History::in_memory();
+        let day = DAY as i64;
+        let (tab, old) = h.visit(None, "https://a.org/old", "Old", day).unwrap();
+        h.visit(Some(tab), "https://a.org/new", "New", 10 * day).unwrap();
+        h.set_tab_history(tab, Some(b"back and forward")).unwrap();
+        assert_eq!(h.clear(Some(5 * day)).unwrap(), 1);
+        assert_eq!(h.pages(tab).iter().map(|p| p.id).collect::<Vec<_>>(), [old]);
+        let entry = h.entry(tab).unwrap();
+        assert_eq!((entry.url.as_str(), entry.visited), ("https://a.org/old", day));
+        // It held the cleared page.
+        assert_eq!(h.tab_history(tab), None);
+    }
+
+    #[test]
+    fn clears_all_history_and_its_words_but_keeps_bookmarks() {
+        let h = History::in_memory();
+        let (tab, page) = h.visit(None, "https://a.org/", "A", 1).unwrap();
+        h.set_text(page, "https://a.org/", "words").unwrap();
+        let kept = h.bookmark("https://a.org/", "A", 1).unwrap();
+        assert_eq!(indexed(&h), [page]);
+        assert_eq!(h.clear(None).unwrap(), 1);
+        assert!(h.entry(tab).is_none());
+        assert!(indexed(&h).is_empty());
+        assert_eq!(h.pages(kept).len(), 1);
+    }
+
+    #[test]
+    fn forgets_a_sites_pages_in_every_tab() {
         let h = History::in_memory();
         let (a, _) = h.visit(None, "https://mail.example.org/", "Mail", 1).unwrap();
         let (b, _) = h.visit(None, "https://www.example.org/", "Home", 1).unwrap();
-        let (c, _) = h.visit(None, "https://other.net/", "Other", 1).unwrap();
+        // Read on the site, then moved on.
+        let (c, bank) = h.visit(None, "https://example.org/account", "Account", 1).unwrap();
+        h.set_text(bank, "https://example.org/account", "words").unwrap();
+        let (_, news) = h.visit(Some(c), "https://news.net/", "News", 2).unwrap();
+        // Underscores are letters, not wildcards.
+        let (d, _) = h.visit(None, "https://axb.com/", "Not a_b", 1).unwrap();
+        let kept = h.bookmark("https://example.org/", "Kept", 1).unwrap();
         h.forget_site("example.org").unwrap();
+        h.forget_site("a_b.com").unwrap();
         assert!(h.entry(a).is_none() && h.entry(b).is_none());
-        assert!(h.entry(c).is_some());
+        assert_eq!(h.pages(c).iter().map(|p| p.id).collect::<Vec<_>>(), [news]);
+        assert!(indexed(&h).is_empty());
+        assert!(h.entry(d).is_some());
+        assert!(h.entry(kept).is_some());
+    }
+
+    #[test]
+    fn never_gives_an_id_twice() {
+        let h = History::in_memory();
+        let (old, old_page) = h.visit(None, "https://a.org/", "A", 1).unwrap();
+        h.clear(None).unwrap();
+        let (new, new_page) = h.visit(None, "https://b.org/", "B", 2).unwrap();
+        assert!(new > old && new_page > old_page);
+        // A tab still holding the old id gets an entry of its own.
+        let (other, _) = h.visit(Some(old), "https://c.org/", "C", 3).unwrap();
+        assert!(other != new && other != old);
+        assert!(h.settle(old, None).is_err());
+    }
+
+    #[test]
+    fn keeps_text_only_for_its_own_page() {
+        let h = History::in_memory();
+        let (tab, page) = h.visit(None, "https://a.org/", "A", 1).unwrap();
+        // Read after the tab moved on.
+        h.set_text(page, "https://b.org/", "words").unwrap();
+        assert!(indexed(&h).is_empty());
+        h.set_text(page, "https://a.org/#part", "words").unwrap();
+        assert_eq!(indexed(&h), [page]);
+        // Read after the page was cleared.
+        h.clear(None).unwrap();
+        h.set_text(page, "https://a.org/", "words").unwrap();
+        assert!(indexed(&h).is_empty());
+        assert!(h.entry(tab).is_none());
+    }
+
+    #[test]
+    fn notes_moves_within_a_page_as_the_page() {
+        let h = History::in_memory();
+        let (tab, page) = h.visit(None, "https://a.org/doc", "Doc", 100).unwrap();
+        assert_eq!(h.visit(Some(tab), "https://a.org/doc#part", "Doc", 200).unwrap().1, page);
+        // A map changing its address as it's panned.
+        let (_, map) = h.visit(Some(tab), "https://maps.org/?at=1", "Map", 300).unwrap();
+        assert_eq!(h.visit(Some(tab), "https://maps.org/?at=2", "Map", 302).unwrap().1, map);
+        // A search a while later is a page of its own.
+        assert_ne!(h.visit(Some(tab), "https://maps.org/?at=3", "Map", 400).unwrap().1, map);
+        assert_eq!(h.pages(tab).len(), 3);
+    }
+
+    #[test]
+    fn tags_hold_no_commas() {
+        assert_eq!(normal_tag(" Rust, Dev "), "rust dev");
     }
 
     #[test]
@@ -690,7 +1082,7 @@ mod tests {
     fn counts_settled_tabs() {
         let h = History::in_memory();
         let (a, _) = h.visit(None, "https://a.org/", "A", 50).unwrap();
-        h.settle(a).unwrap();
+        h.settle(a, None).unwrap();
         assert_eq!(h.settled_since(10), 1);
         h.visit(Some(a), "https://a.org/b", "B", 60).unwrap();
         assert_eq!(h.settled_since(10), 0);
