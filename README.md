@@ -108,6 +108,8 @@ dev/michi-dev                                        # a shell inside the contai
 
 The code is in two crates: `crates/michi-engine` connects to WPE WebKit and hands each rendered page frame to the app, and `crates/michi` is the browser itself, built on GPUI. `dev/pre-push` runs formatting, clippy and the tests. The design decisions and roadmap are in [PLAN.md](PLAN.md).
 
+`dev/drive/server.py` is an MCP server that lets a coding agent use Michi: it runs a release build in a headless compositor in the container, on a throwaway profile, and can type, click, scroll, use the clipboard and take screenshots, without touching your desktop. `.mcp.json` registers it for Claude Code in this folder.
+
 ## Licence
 
 Michi is MIT licensed, and it uses no GPL code. The crates it's built with and their licences are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). After changing dependencies, update that file with:

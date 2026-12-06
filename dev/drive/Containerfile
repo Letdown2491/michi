@@ -1,0 +1,13 @@
+# The container dev/drive/server.py runs Michi in: the development image, plus
+# a headless Wayland compositor and tools to type, click, read the clipboard
+# and take screenshots inside it. Nothing here reaches the desktop's own
+# session. dev/drive/server.py builds it when it's missing; rebuild it after
+# dev/michi-dev build with: podman build -t localhost/michi-drive -f dev/drive/Containerfile dev/drive
+#
+# These are development tools only and none of them ships with Michi.
+# wl-clipboard is GPL, like the compilers in the development image.
+FROM localhost/michi-dev:latest
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        cage wtype grim wl-clipboard procps \
+    && rm -rf /var/lib/apt/lists/*
