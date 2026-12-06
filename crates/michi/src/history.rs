@@ -435,9 +435,11 @@ impl History {
 
     /// How many tabs settled into History since `since`.
     pub fn settled_since(&self, since: i64) -> u32 {
-        self.db
-            .query_row("SELECT count(*) FROM entries WHERE settled = 1 AND visited >= ?1", [since], |r| r.get(0))
-            .unwrap_or(0)
+        logged(
+            self.db
+                .query_row("SELECT count(*) FROM entries WHERE settled = 1 AND visited >= ?1", [since], |r| r.get(0)),
+            "the tabs under Earlier",
+        )
     }
 
     pub fn entry(&self, id: i64) -> Option<Entry> {
@@ -481,10 +483,11 @@ impl History {
 
     /// The addresses of every bookmarked page.
     pub fn bookmarked(&self) -> std::collections::HashSet<String> {
-        let Ok(mut query) = self.db.prepare("SELECT url FROM entries WHERE kept = 1") else {
-            return Default::default();
+        let read = || -> rusqlite::Result<_> {
+            let mut query = self.db.prepare("SELECT url FROM entries WHERE kept = 1")?;
+            query.query_map([], |r| r.get(0))?.collect()
         };
-        query.query_map([], |r| r.get(0)).map(|rows| rows.filter_map(Result::ok).collect()).unwrap_or_default()
+        logged(read(), "bookmarks")
     }
 
     /// Pages read, for History: the newest tabs first, and each tab's pages
@@ -507,17 +510,19 @@ impl History {
              WHERE {} ORDER BY e.visited DESC, e.id DESC, p.id DESC LIMIT {limit}",
             clauses.join(" AND ")
         );
-        let Ok(mut statement) = self.db.prepare(&sql) else { return Vec::new() };
-        statement
-            .query_map(rusqlite::params_from_iter(values), |r| {
-                Ok(Visit {
-                    page: Page { id: r.get(0)?, at: r.get(1)?, url: r.get(2)?, title: r.get(3)? },
-                    entry: r.get(4)?,
-                    entry_visited: r.get(5)?,
-                })
-            })
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        let read = || -> rusqlite::Result<_> {
+            let mut statement = self.db.prepare(&sql)?;
+            statement
+                .query_map(rusqlite::params_from_iter(values), |r| {
+                    Ok(Visit {
+                        page: Page { id: r.get(0)?, at: r.get(1)?, url: r.get(2)?, title: r.get(3)? },
+                        entry: r.get(4)?,
+                        entry_visited: r.get(5)?,
+                    })
+                })?
+                .collect()
+        };
+        logged(read(), "History")
     }
 
     /// Names a bookmark; an empty name gives it its page's title again.
@@ -551,31 +556,29 @@ impl History {
 
     /// Every tag, with how many bookmarks have it, most used first.
     pub fn tags(&self) -> Vec<(String, u32)> {
-        let Ok(mut query) = self.db.prepare(
-            "SELECT tag, count(*) AS n FROM tags JOIN entries ON entries.id = tags.entry
-             WHERE entries.kept = 1 GROUP BY tag ORDER BY n DESC, tag",
-        ) else {
-            return Vec::new();
+        let read = || -> rusqlite::Result<_> {
+            let mut query = self.db.prepare(
+                "SELECT tag, count(*) AS n FROM tags JOIN entries ON entries.id = tags.entry
+                 WHERE entries.kept = 1 GROUP BY tag ORDER BY n DESC, tag",
+            )?;
+            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect()
         };
-        query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        logged(read(), "tags")
     }
 
     pub fn bookmark_count(&self) -> u32 {
-        self.db.query_row("SELECT count(*) FROM entries WHERE kept = 1", [], |r| r.get(0)).unwrap_or(0)
+        logged(self.db.query_row("SELECT count(*) FROM entries WHERE kept = 1", [], |r| r.get(0)), "bookmarks")
     }
 
     /// The pages read in an entry, oldest first.
     pub fn pages(&self, entry: i64) -> Vec<Page> {
-        let Ok(mut query) = self.db.prepare("SELECT id, at, url, title FROM pages WHERE entry = ?1 ORDER BY id") else {
-            return Vec::new();
+        let read = || -> rusqlite::Result<_> {
+            let mut query = self.db.prepare("SELECT id, at, url, title FROM pages WHERE entry = ?1 ORDER BY id")?;
+            query
+                .query_map([entry], |r| Ok(Page { id: r.get(0)?, at: r.get(1)?, url: r.get(2)?, title: r.get(3)? }))?
+                .collect()
         };
-        query
-            .query_map([entry], |r| Ok(Page { id: r.get(0)?, at: r.get(1)?, url: r.get(2)?, title: r.get(3)? }))
-            .map(|rows| rows.filter_map(Result::ok).collect())
-            .unwrap_or_default()
+        logged(read(), "a tab's pages")
     }
 
     /// Entries, newest first, bookmarks first when searching.
@@ -604,7 +607,7 @@ impl History {
         }
         let clause = if clauses.is_empty() { "1".to_string() } else { clauses.join(" AND ") };
         let order = if filter.query.trim().is_empty() { "e.visited DESC" } else { "e.kept DESC, e.visited DESC" };
-        self.entries_where_ordered(&clause, rusqlite::params_from_iter(values), order, limit).unwrap_or_default()
+        logged(self.entries_where_ordered(&clause, rusqlite::params_from_iter(values), order, limit), "History")
     }
 
     fn entries_where(&self, clause: &str, values: impl rusqlite::Params, limit: usize) -> rusqlite::Result<Vec<Entry>> {
@@ -780,6 +783,15 @@ impl History {
         all.reverse();
         all
     }
+}
+
+/// What a read gave, or nothing, with what went wrong in the log: a
+/// History that can't be read shows as empty, but leaves a trace.
+fn logged<T: Default>(result: rusqlite::Result<T>, what: &str) -> T {
+    result.unwrap_or_else(|error| {
+        log::warn!("couldn't read {what} from History: {error}");
+        T::default()
+    })
 }
 
 /// The name of History's file in the profile.

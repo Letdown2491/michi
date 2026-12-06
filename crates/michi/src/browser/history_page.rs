@@ -22,6 +22,21 @@ use michi_engine::Profile;
 use crate::history::{Entry, Filter, HISTORY_LASTS, History, Visit, now};
 use crate::theme::*;
 
+/// The most pages or bookmarks listed at once. Search reaches the rest.
+const MOST_SHOWN: usize = 600;
+
+/// How long typing pauses before History is searched.
+const SEARCH_PAUSE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The most sites whose icons are kept.
+const MOST_ICONS: usize = 300;
+
+/// How long before asking again for an icon WebKit didn't have.
+const ASK_AGAIN: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+/// The largest bookmarks file read: far more than any browser writes.
+const MOST_IMPORT: u64 = 64 * 1024 * 1024;
+
 pub(super) const HISTORY_URI: &str = "michi:history";
 pub(super) const BOOKMARKS_URI: &str = "michi:bookmarks";
 
@@ -68,10 +83,17 @@ pub(super) struct HistoryPage {
     /// Entries whose tabs are open.
     open: Vec<i64>,
     scroll: gpui::ScrollHandle,
-    /// Icons by site, once WebKit has said; `None` for none kept.
+    /// Icons by site, and whether they're dark. `None` while WebKit is
+    /// asked, or when it had none, until [`ASK_AGAIN`] after it said so.
     icons: HashMap<String, Option<(Arc<RenderImage>, bool)>>,
+    /// When WebKit said a site had no icon.
+    no_icon: HashMap<String, std::time::Instant>,
     /// What the last import or export did.
     status: Option<String>,
+    /// Counts what's typed in the search, to search once typing pauses.
+    typed: u64,
+    /// Whether there's more than the list shows.
+    more: bool,
 }
 
 impl EventEmitter<HistoryEvent> for HistoryPage {}
@@ -81,7 +103,19 @@ impl HistoryPage {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search titles, addresses and page text"));
         cx.subscribe(&query, |page, _, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
-                page.refresh(cx);
+                // Searched once typing pauses, not on every key.
+                page.typed += 1;
+                let typed = page.typed;
+                cx.spawn(async move |page, cx| {
+                    cx.background_executor().timer(SEARCH_PAUSE).await;
+                    page.update(cx, |page, cx| {
+                        if page.typed == typed {
+                            page.refresh(cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
             }
         })
         .detach();
@@ -100,7 +134,10 @@ impl HistoryPage {
             open: Vec::new(),
             scroll: gpui::ScrollHandle::new(),
             icons: HashMap::new(),
+            no_icon: HashMap::new(),
             status: None,
+            typed: 0,
+            more: false,
         }
     }
 
@@ -153,10 +190,15 @@ impl HistoryPage {
         self.bookmarked = self.history.bookmarked();
         if bookmarks {
             self.visits.clear();
-            self.entries = self.history.entries(&Filter { query, kept_only: true, tag: self.tag.clone(), limit: 1000 });
+            self.entries =
+                self.history.entries(&Filter { query, kept_only: true, tag: self.tag.clone(), limit: MOST_SHOWN + 1 });
+            self.more = self.entries.len() > MOST_SHOWN;
+            self.entries.truncate(MOST_SHOWN);
         } else {
             self.entries.clear();
-            self.visits = self.history.visits(&query, 1500);
+            self.visits = self.history.visits(&query, MOST_SHOWN + 1);
+            self.more = self.visits.len() > MOST_SHOWN;
+            self.visits.truncate(MOST_SHOWN);
         }
         self.find_icons(cx);
         cx.notify();
@@ -179,7 +221,17 @@ impl HistoryPage {
     fn find_icon(&mut self, url: &str, cx: &mut Context<Self>) {
         let site = site_of(url);
         if self.icons.contains_key(&site) {
-            return;
+            match self.no_icon.get(&site) {
+                Some(said) if said.elapsed() >= ASK_AGAIN => {
+                    self.no_icon.remove(&site);
+                }
+                _ => return,
+            }
+        }
+        // Icons are kept for the sites shown lately, not every site ever.
+        if self.icons.len() >= MOST_ICONS {
+            self.icons.clear();
+            self.no_icon.clear();
         }
         self.icons.insert(site.clone(), None);
         let (tx, rx) = async_channel::bounded(1);
@@ -187,12 +239,18 @@ impl HistoryPage {
             tx.try_send(icon).ok();
         });
         cx.spawn(async move |page, cx| {
-            let Ok(Some(icon)) = rx.recv().await else { return };
-            let dark = crate::tabs::too_dark(&icon.bgra);
-            let Some(image) = crate::tabs::render_image(icon) else { return };
-            page.update(cx, |page, cx| {
-                page.icons.insert(site, Some((image, dark)));
-                cx.notify();
+            let found = rx.recv().await.ok().flatten().and_then(|icon| {
+                let dark = crate::tabs::too_dark(&icon.bgra);
+                crate::tabs::render_image(icon).map(|image| (image, dark))
+            });
+            page.update(cx, |page, cx| match found {
+                Some(found) => {
+                    page.icons.insert(site, Some(found));
+                    cx.notify();
+                }
+                None => {
+                    page.no_icon.insert(site, std::time::Instant::now());
+                }
             })
             .ok();
         })
@@ -218,7 +276,7 @@ impl HistoryPage {
             None => self.history.bookmark(url, title, now()).map(|_| ()),
         };
         if let Err(error) = done {
-            log::warn!("couldn't change a bookmark: {error}");
+            self.status = Some(format!("Couldn't change the bookmark: {error}."));
         }
         self.refresh(cx);
         cx.emit(HistoryEvent::BookmarksChanged);
@@ -234,17 +292,28 @@ impl HistoryPage {
         cx.spawn(async move |page, cx| {
             let Ok(Ok(Some(paths))) = answer.await else { return };
             let Some(path) = paths.into_iter().next() else { return };
-            page.update(cx, |page, cx| {
-                page.status = Some(match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        let bookmarks = crate::bookmarks_file::read(&String::from_utf8_lossy(&bytes));
-                        match page.history.import(&bookmarks) {
-                            Ok(0) if bookmarks.is_empty() => "That file has no bookmarks in it.".into(),
-                            Ok(added) => format!("Imported {}.", count(added, "new bookmark", "new bookmarks")),
-                            Err(error) => format!("Couldn't import the bookmarks: {error}."),
-                        }
+            // Read and parsed away from the window, which keeps drawing.
+            let read = cx
+                .background_executor()
+                .spawn(async move {
+                    let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                    if size > MOST_IMPORT {
+                        return Err(format!("{} is too large to be a bookmarks file.", path.display()));
                     }
-                    Err(error) => format!("Couldn't read {}: {error}.", path.display()),
+                    match std::fs::read(&path) {
+                        Ok(bytes) => Ok(crate::bookmarks_file::read(&String::from_utf8_lossy(&bytes))),
+                        Err(error) => Err(format!("Couldn't read {}: {error}.", path.display())),
+                    }
+                })
+                .await;
+            page.update(cx, |page, cx| {
+                page.status = Some(match read {
+                    Ok(bookmarks) => match page.history.import(&bookmarks) {
+                        Ok(0) if bookmarks.is_empty() => "That file has no bookmarks in it.".into(),
+                        Ok(added) => format!("Imported {}.", count(added, "new bookmark", "new bookmarks")),
+                        Err(error) => format!("Couldn't import the bookmarks: {error}."),
+                    },
+                    Err(problem) => problem,
                 });
                 page.refresh(cx);
                 cx.emit(HistoryEvent::BookmarksChanged);
@@ -486,20 +555,7 @@ impl HistoryPage {
     }
 
     fn icon_sized(&self, url: &str, title: &str, size: f32) -> AnyElement {
-        match self.icons.get(&site_of(url)).cloned().flatten() {
-            Some((image, true)) => div()
-                .size(px(size))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(5.))
-                .bg(rgb(ICON_TILE))
-                .child(gpui::img(image).size(px(size * 0.8)))
-                .into_any_element(),
-            Some((image, false)) => gpui::img(image).size(px(size)).flex_shrink_0().into_any_element(),
-            None => super::site_tile(url, title, size).into_any_element(),
-        }
+        super::site_icon(self.icons.get(&site_of(url)).cloned().flatten(), url, title, size)
     }
 
     fn render_entries(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -576,7 +632,17 @@ impl Render for HistoryPage {
                 .child(small_button("export", "Export…").on_click(cx.listener(|page, _, _, cx| page.export(cx))))
                 .child(small_button("import", "Import…").on_click(cx.listener(|page, _, _, cx| page.import(cx))));
         }
-        let entries = self.render_entries(cx);
+        let mut entries = self.render_entries(cx);
+        if self.more {
+            entries.push(
+                div()
+                    .py(px(16.))
+                    .px(px(10.))
+                    .text_color(rgb(MUTED))
+                    .child(format!("Showing the newest {MOST_SHOWN}. Search to find older ones."))
+                    .into_any_element(),
+            );
+        }
         div()
             .id("history-screen")
             .size_full()
@@ -798,7 +864,8 @@ fn day_label(secs: i64, now: i64) -> String {
     }
 }
 
-/// When an entry was visited, as its row shows it.
+/// A time as a row shows it: the hour for today and yesterday, the day
+/// for this year, and the month before that.
 pub(super) fn time_label(secs: i64, now: i64) -> String {
     let same_year = local(secs).map(|d| d.year()) == local(now).map(|d| d.year());
     match days_ago(secs, now) {

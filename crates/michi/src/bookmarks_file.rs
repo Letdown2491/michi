@@ -29,7 +29,12 @@ pub fn read(html: &str) -> Vec<Bookmark> {
     let mut rest = html;
     while let Some(at) = rest.find('<') {
         rest = &rest[at..];
-        let Some(end) = rest.find('>') else { break };
+        // A tag ends at the first `>`; a `<` before it starts another.
+        let Some(end) = rest[1..].find(['<', '>']).map(|end| end + 1) else { break };
+        if rest.as_bytes()[end] == b'<' {
+            rest = &rest[end..];
+            continue;
+        }
         let tag = &rest[1..end];
         let after = &rest[end + 1..];
         let name = tag.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
@@ -93,27 +98,47 @@ pub fn write(bookmarks: &[Bookmark]) -> String {
     out
 }
 
-/// An attribute's value, by its name in any case.
+/// An attribute's value, by its name in any case. Quoted values are
+/// skipped whole, so a name inside another attribute's value isn't found.
 fn attribute(tag: &str, name: &str) -> Option<String> {
-    let lower = tag.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(at) = lower[from..].find(name) {
-        let start = from + at;
-        from = start + name.len();
-        let before = lower[..start].chars().next_back();
-        if !before.is_some_and(char::is_whitespace) {
-            continue;
+    // Past the element's own name.
+    let mut rest = tag.trim_start();
+    rest = rest.find(char::is_whitespace).map_or("", |at| &rest[at..]);
+    loop {
+        rest = rest.trim_start();
+        if rest.is_empty() {
+            return None;
         }
-        let rest = tag[from..].trim_start();
-        let Some(rest) = rest.strip_prefix('=') else { continue };
-        let rest = rest.trim_start();
-        let value = match rest.chars().next() {
-            Some(quote @ ('"' | '\'')) => rest[1..].split(quote).next().unwrap_or_default(),
-            _ => rest.split_whitespace().next().unwrap_or_default(),
+        let key_end = rest.find(|c: char| c == '=' || c.is_whitespace()).unwrap_or(rest.len());
+        let key = &rest[..key_end];
+        rest = rest[key_end..].trim_start();
+        let value = match rest.strip_prefix('=') {
+            Some(after) => {
+                let after = after.trim_start();
+                match after.chars().next() {
+                    Some(quote @ ('"' | '\'')) => {
+                        let inner = &after[1..];
+                        let close = inner.find(quote).unwrap_or(inner.len());
+                        rest = inner.get(close + 1..).unwrap_or("");
+                        &inner[..close]
+                    }
+                    _ => {
+                        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+                        rest = &after[end..];
+                        &after[..end]
+                    }
+                }
+            }
+            None => "",
         };
-        return Some(value.to_string());
+        if key.eq_ignore_ascii_case(name) {
+            return Some(value.to_string());
+        }
+        if key.is_empty() {
+            // Nothing to read: a stray `=`.
+            rest = rest.get(1..).unwrap_or("");
+        }
     }
-    None
 }
 
 fn decode(text: &str) -> String {
@@ -122,7 +147,8 @@ fn decode(text: &str) -> String {
     while let Some(at) = rest.find('&') {
         out.push_str(&rest[..at]);
         rest = &rest[at..];
-        let Some(end) = rest.find(';').filter(|&end| end <= 10) else {
+        // Entities are short, so the search for their end is too.
+        let Some(end) = rest.bytes().take(12).position(|b| b == b';') else {
             out.push('&');
             rest = &rest[1..];
             continue;
@@ -209,6 +235,39 @@ mod tests {
         );
         assert_eq!(read[2].title, "Mail & archives");
         assert_eq!(read[0].added, 1_700_000_000);
+    }
+
+    #[test]
+    fn reads_attributes_only_as_attributes() {
+        let html = r#"<DL><DT><A TITLE=" href=https://evil.example/ " HREF="https://good.example/" ICON="data:image/png;base64,AAAA">Good</A></DL>"#;
+        let read = read(html);
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].url, "https://good.example/");
+        assert_eq!(attribute("A HREF=https://a.org/ ADD_DATE=5", "add_date").as_deref(), Some("5"));
+        assert_eq!(
+            attribute("H3 PERSONAL_TOOLBAR_FOLDER=\"true\"", "personal_toolbar_folder").as_deref(),
+            Some("true")
+        );
+        assert_eq!(attribute("A HREF", "href").as_deref(), Some(""));
+    }
+
+    #[test]
+    fn reads_a_hostile_file_in_good_time() {
+        let html = "<".repeat(200_000) + &"&".repeat(200_000) + ">";
+        let started = std::time::Instant::now();
+        assert!(read(&html).is_empty());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn keeps_tags_with_commas_apart() {
+        let bookmarks = vec![Bookmark {
+            url: "https://a.org/".into(),
+            title: "A".into(),
+            added: 1,
+            tags: vec![normal_tag("c, d")],
+        }];
+        assert_eq!(read(&write(&bookmarks))[0].tags, ["c d"]);
     }
 
     #[test]
