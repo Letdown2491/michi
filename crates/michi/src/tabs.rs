@@ -35,8 +35,15 @@ pub struct Tab {
     icons_version: usize,
     /// When the tab was last hidden; `None` while it's shown.
     pub hidden_since: Option<Instant>,
-    /// The history of a page put away to save memory, for when it's back.
+    /// The history of a page put away to save memory, or from the last
+    /// session, for when it's back.
     pub history: Option<Vec<u8>>,
+    /// The tab's history as the session file keeps it, in base64: read
+    /// again each time a page finishes loading or changes address, rather
+    /// than each time the session is saved.
+    pub saved_history: Option<Rc<str>>,
+    /// Changes with `saved_history`, so the session knows to save it.
+    pub history_version: u64,
 }
 
 impl Tab {
@@ -57,6 +64,8 @@ impl Tab {
             icons_version: 0,
             hidden_since: Some(Instant::now()),
             history: None,
+            saved_history: None,
+            history_version: 0,
         }
     }
 
@@ -100,12 +109,26 @@ impl Tab {
         if loading != self.loading {
             log::debug!("{} {uri} ({:.0}%)", if loading { "loading" } else { "loaded" }, progress * 100.);
         }
+        if !loading && (loading != self.loading || uri != self.uri) {
+            self.set_saved_history(page.history().map(|bytes| crate::base64::encode(&bytes).into()));
+        }
         self.title = title;
         self.uri = uri;
         self.loading = loading;
         self.progress = progress;
         self.security = security;
         changed | self.refresh_icon(&page)
+    }
+
+    pub fn set_saved_history(&mut self, history: Option<Rc<str>>) {
+        thread_local! {
+            static VERSION: Cell<u64> = const { Cell::new(0) };
+        }
+        self.saved_history = history;
+        self.history_version = VERSION.with(|v| {
+            v.set(v.get() + 1);
+            v.get()
+        });
     }
 
     /// Picks up a new icon from the page. The old one stays while the tab is
@@ -302,13 +325,26 @@ pub struct SessionStore {
     path: PathBuf,
     /// What was last written, so unchanged sessions aren't written again.
     written: RefCell<String>,
+    /// A hash of what the last save was made from. The session is saved on
+    /// every render, so it's only made again when this changes.
+    made_from: Cell<u64>,
 }
 
-/// A saved session: open tabs as `(url, title)`, and which tab was active.
+/// A saved session: the open tabs, and which tab was active.
 #[derive(Debug, Default, PartialEq)]
 pub struct Session {
-    pub open: Vec<(String, String)>,
+    pub open: Vec<SavedTab>,
     pub active: Active,
+}
+
+/// An open tab as the session file keeps it.
+#[derive(Debug, PartialEq)]
+pub struct SavedTab {
+    pub url: String,
+    pub title: String,
+    /// Its back and forward history, in base64, as `Page::history` gives
+    /// it.
+    pub history: Option<Rc<str>>,
 }
 
 /// The tab that was active, by its place in its section.
@@ -322,7 +358,7 @@ pub enum Active {
 
 impl SessionStore {
     pub fn new(profile_dir: &Path) -> Self {
-        Self { path: profile_dir.join("session.json"), written: RefCell::default() }
+        Self { path: profile_dir.join("session.json"), written: RefCell::default(), made_from: Cell::new(0) }
     }
 
     pub fn load(&self) -> Session {
@@ -337,6 +373,11 @@ impl SessionStore {
 
     /// Saves the tabs, if they've changed since the last save.
     pub fn save(&self, tabs: &[Tab], active: u64) {
+        let made_from = session_hash(tabs, active);
+        if made_from == self.made_from.get() {
+            return;
+        }
+        self.made_from.set(made_from);
         let text = session_json(tabs, active);
         if *self.written.borrow() == text {
             return;
@@ -349,6 +390,17 @@ impl SessionStore {
     }
 }
 
+/// What the session file is made from, hashed.
+fn session_hash(tabs: &[Tab], active: u64) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    active.hash(&mut hasher);
+    for tab in tabs {
+        (tab.id, &tab.uri, tab.title.as_ref(), tab.pinned.is_some(), tab.history_version).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
 fn session_json(tabs: &[Tab], active: u64) -> String {
     let open: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_none() && !tab.uri.is_empty()).collect();
     let pinned: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_some()).collect();
@@ -357,8 +409,16 @@ fn session_json(tabs: &[Tab], active: u64) -> String {
         (_, Some(index)) => serde_json::json!({ "open": index }),
         _ => serde_json::Value::Null,
     };
-    let open: Vec<_> =
-        open.iter().map(|tab| serde_json::json!({ "url": tab.uri, "title": tab.title.as_ref() })).collect();
+    let open: Vec<_> = open
+        .iter()
+        .map(|tab| {
+            let mut saved = serde_json::json!({ "url": tab.uri, "title": tab.title.as_ref() });
+            if let Some(history) = &tab.saved_history {
+                saved["history"] = serde_json::Value::String(history.to_string());
+            }
+            saved
+        })
+        .collect();
     serde_json::to_string_pretty(&serde_json::json!({ "open": open, "active": active }))
         .expect("JSON values always serialize")
 }
@@ -369,7 +429,11 @@ fn parse_session(text: &str) -> Option<Session> {
         .as_array()?
         .iter()
         .filter_map(|tab| {
-            Some((tab["url"].as_str()?.to_string(), tab["title"].as_str().unwrap_or_default().to_string()))
+            Some(SavedTab {
+                url: tab["url"].as_str()?.to_string(),
+                title: tab["title"].as_str().unwrap_or_default().to_string(),
+                history: tab["history"].as_str().map(Rc::from),
+            })
         })
         .collect();
     let index = |key: &str| value["active"][key].as_u64().map(|i| i as usize);
@@ -401,10 +465,17 @@ mod session_tests {
             tab(3, "", false),
             tab(4, "https://b.org/", false),
         ];
+        let mut tabs = tabs;
+        tabs[3].saved_history = Some("aGlzdG9yeQ==".into());
         let session = parse_session(&session_json(&tabs, 4)).unwrap();
+        let saved = |url: &str, title: &str, history: Option<&str>| SavedTab {
+            url: url.into(),
+            title: title.into(),
+            history: history.map(Rc::from),
+        };
         assert_eq!(
             session.open,
-            [("https://a.org/".into(), "Title 2".into()), ("https://b.org/".into(), "Title 4".into())]
+            [saved("https://a.org/", "Title 2", None), saved("https://b.org/", "Title 4", Some("aGlzdG9yeQ=="))]
         );
         assert_eq!(session.active, Active::Open(1));
         assert_eq!(parse_session(&session_json(&tabs, 1)).unwrap().active, Active::Pinned(0));

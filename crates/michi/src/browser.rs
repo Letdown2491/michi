@@ -416,10 +416,13 @@ impl Browser {
         }
         let pinned_ids: Vec<u64> = browser.tabs.iter().map(|tab| tab.id).collect();
         let mut open_ids = Vec::new();
-        for (url, title) in session.open {
+        for saved in session.open {
             let mut tab = Tab::new(browser.take_id());
-            tab.uri = url;
-            tab.title = title.into();
+            tab.uri = saved.url;
+            tab.title = saved.title.into();
+            // Its back and forward history comes back with its page.
+            tab.history = saved.history.as_deref().and_then(crate::base64::decode);
+            tab.set_saved_history(saved.history);
             open_ids.push(tab.id);
             browser.tabs.push(tab);
         }
