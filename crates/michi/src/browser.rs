@@ -34,6 +34,7 @@ mod privacy;
 mod recall;
 mod screens;
 mod settings_page;
+mod tooltip;
 mod visits;
 mod zoom;
 
@@ -1544,9 +1545,10 @@ pub(super) fn site_tile(uri: &str, label: &str, size: f32) -> impl IntoElement {
         .child(letter)
 }
 
-fn icon_button(id: impl Into<SharedString>, path: &'static str, _label: &'static str) -> gpui::Stateful<gpui::Div> {
+fn icon_button(id: impl Into<SharedString>, path: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id.into())
+        .tooltip(tooltip::tip(label))
         .size(px(32.))
         .flex()
         .items_center()
@@ -1588,13 +1590,13 @@ impl Render for Browser {
             .items_center()
             .gap(px(2.))
             .child(
-                icon_button("back", "icons/arrow-left.svg", "Back")
+                icon_button("back", "icons/arrow-left.svg", "Back (Alt+Left)")
                     .when(!can_back, |b| b.opacity(0.45))
                     .on_click(cx.listener(|b, _, w, cx| b.back(&Back, w, cx))),
             )
             .when(!collapsed, |nav| {
                 nav.child(
-                    icon_button("forward", "icons/arrow-right.svg", "Forward")
+                    icon_button("forward", "icons/arrow-right.svg", "Forward (Alt+Right)")
                         .when(!can_forward, |b| b.opacity(0.45))
                         .on_click(cx.listener(|b, _, w, cx| b.forward(&Forward, w, cx))),
                 )
@@ -1607,7 +1609,7 @@ impl Render for Browser {
                     cx.notify();
                 }))
             } else {
-                icon_button("reload", "icons/refresh-cw.svg", "Reload")
+                icon_button("reload", "icons/refresh-cw.svg", "Reload (Ctrl+R)")
                     .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx)))
             });
 
@@ -1639,12 +1641,12 @@ impl Render for Browser {
             .when(collapsed, |strip| {
                 strip
                     .child(
-                        icon_button("back-strip", "icons/arrow-left.svg", "Back")
+                        icon_button("back-strip", "icons/arrow-left.svg", "Back (Alt+Left)")
                             .when(!can_back, |b| b.opacity(0.45))
                             .on_click(cx.listener(|b, _, w, cx| b.back(&Back, w, cx))),
                     )
                     .child(
-                        icon_button("reload-strip", "icons/refresh-cw.svg", "Reload")
+                        icon_button("reload-strip", "icons/refresh-cw.svg", "Reload (Ctrl+R)")
                             .on_click(cx.listener(|b, _, w, cx| b.reload(&Reload, w, cx))),
                     )
             })
@@ -1668,9 +1670,14 @@ impl Render for Browser {
                         let badge = if security == Security::Local {
                             badge
                         } else {
-                            badge.rounded(px(5.)).pr(px(4.)).hover(|s| s.bg(rgb(SELECTED))).on_click(
-                                cx.listener(|b, _: &gpui::ClickEvent, window, cx| b.toggle_privacy(window, cx)),
-                            )
+                            badge
+                                .rounded(px(5.))
+                                .pr(px(4.))
+                                .hover(|s| s.bg(rgb(SELECTED)))
+                                .tooltip(tooltip::tip("Site info and privacy"))
+                                .on_click(
+                                    cx.listener(|b, _: &gpui::ClickEvent, window, cx| b.toggle_privacy(window, cx)),
+                                )
                         };
                         field.child(badge).child(self.render_address_path(cx))
                     }),
@@ -1690,6 +1697,7 @@ impl Render for Browser {
                         .text_color(rgb(MUTED))
                         .hover(|s| s.bg(rgb(SELECTED)))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .tooltip(tooltip::tip("Reset zoom (Ctrl+0)"))
                         .on_click(cx.listener(|b, _, w, cx| b.zoom_reset(&ZoomReset, w, cx)))
                         .child(format!("{:.0}%", level * 100.)),
                 )
@@ -2030,6 +2038,7 @@ impl Browser {
                             .when(!active, |b| b.opacity(0.))
                             .hover(|s| s.bg(rgb(0x353430)).opacity(1.))
                             .child(svg().path("icons/close.svg").size(px(12.)).text_color(rgb(SOFT)))
+                            .tooltip(tooltip::tip("Close tab (Ctrl+W)"))
                             .on_click(cx.listener(move |b, _: &ClickEvent, w, cx| {
                                 cx.stop_propagation();
                                 b.close(id, w, cx)
@@ -2112,6 +2121,7 @@ impl Browser {
         let pinned = self.tabs.iter().filter(|tab| tab.pinned.is_some()).map(|tab| {
             let id = tab.id;
             cell(("pinned", id).into(), id == self.active)
+                .tooltip(tooltip::tip(tab_tip(tab)))
                 .on_drag(DraggedTab { id, label: tab.label() }, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
                 .drag_over::<DraggedTab>(|s, _, _, _| s.border_t_2().border_color(rgb(SEAL)))
                 .on_drop(cx.listener(move |b, dragged: &DraggedTab, _, cx| b.move_tab(dragged.id, Some(id), true, cx)))
@@ -2131,6 +2141,7 @@ impl Browser {
             let active = id == self.active;
             let aged = !active && crate::tabs::age(tab.seen, now).is_some();
             cell(("tab", id).into(), active)
+                .tooltip(tooltip::tip(tab_tip(tab)))
                 .relative()
                 .when(active, |c| {
                     c.child(
@@ -2195,6 +2206,7 @@ impl Browser {
                     .children(open)
                     .child(
                         cell("new-tab".into(), false)
+                            .tooltip(tooltip::tip("New tab (Ctrl+T)"))
                             .child(svg().path("icons/plus.svg").size(px(14.)).text_color(rgb(SOFT)))
                             .on_click(cx.listener(|b, _, w, cx| b.new_tab(&NewTab, w, cx))),
                     ),
@@ -2269,10 +2281,21 @@ fn security_badge(security: Security) -> impl IntoElement {
     }
 }
 
+/// What a tab in the folded tab list says when pointed at: its title, its
+/// site, and its unread count.
+fn tab_tip(tab: &Tab) -> String {
+    let mut text = tab.label().to_string();
+    if let Some(site) = michi_engine::url::site_of(&tab.uri).filter(|site| !text.contains(site.as_str())) {
+        text = format!("{text} · {site}");
+    }
+    text
+}
+
 fn window_controls() -> impl IntoElement {
-    let control = |id: &'static str, path: &'static str| {
+    let control = |id: &'static str, path: &'static str, label: &'static str| {
         div()
             .id(id)
+            .tooltip(tooltip::tip(label))
             .size(px(32.))
             .flex()
             .items_center()
@@ -2289,7 +2312,15 @@ fn window_controls() -> impl IntoElement {
         .pl(px(10.))
         .border_l_1()
         .border_color(rgb(EDGE))
-        .child(control("minimize", "icons/window-minimize.svg").on_click(|_, window, _| window.minimize_window()))
-        .child(control("maximize", "icons/window-maximize.svg").on_click(|_, window, _| window.zoom_window()))
-        .child(control("close-window", "icons/window-close.svg").on_click(|_, window, _| window.remove_window()))
+        .child(
+            control("minimize", "icons/window-minimize.svg", "Minimize")
+                .on_click(|_, window, _| window.minimize_window()),
+        )
+        .child(
+            control("maximize", "icons/window-maximize.svg", "Maximize").on_click(|_, window, _| window.zoom_window()),
+        )
+        .child(
+            control("close-window", "icons/window-close.svg", "Close window")
+                .on_click(|_, window, _| window.remove_window()),
+        )
 }

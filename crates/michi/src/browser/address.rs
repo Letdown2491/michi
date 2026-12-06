@@ -167,10 +167,11 @@ impl Browser {
         if links.is_empty() {
             return None;
         }
-        let button = |id: &'static str, url: &str| {
+        let button = |id: &'static str, url: &str, label: String| {
             let url = url.to_string();
             div()
                 .id(id)
+                .tooltip(super::tooltip::tip(label))
                 .h(px(32.))
                 .min_w(px(32.))
                 .flex()
@@ -185,18 +186,19 @@ impl Browser {
         let icon = |path: &'static str| svg().path(path).size(px(16.)).text_color(rgb(STATUS));
         let mut row = div().flex().items_center().gap(px(2.));
         if let Some(link) = &links.prev {
-            row = row.child(button("page-prev", &link.url).child(icon("icons/chevron-left.svg")));
+            row =
+                row.child(button("page-prev", &link.url, "Previous page".into()).child(icon("icons/chevron-left.svg")));
         }
         if let Some(link) = &links.next {
-            row = row.child(button("page-next", &link.url).child(icon("icons/chevron-right.svg")));
+            row = row.child(button("page-next", &link.url, "Next page".into()).child(icon("icons/chevron-right.svg")));
         }
         if let Some(link) = links.feeds.first() {
-            row = row.child(button("page-feed", &link.url).child(icon("icons/rss.svg")));
+            row = row.child(button("page-feed", &link.url, "This site's feed".into()).child(icon("icons/rss.svg")));
         }
         for (i, link) in links.languages.iter().take(2).enumerate() {
             let id = if i == 0 { "page-language-1" } else { "page-language-2" };
             row = row.child(
-                button(id, &link.url)
+                button(id, &link.url, format!("Read in {}", language(&link.kind)))
                     .px(px(8.))
                     .font_family(MONO)
                     .text_size(px(12.))

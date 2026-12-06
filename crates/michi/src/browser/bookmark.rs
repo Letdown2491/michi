@@ -117,6 +117,11 @@ impl Browser {
         Some(
             div()
                 .id("bookmark-page")
+                .tooltip(super::tooltip::tip(if kept {
+                    "Edit bookmark (Ctrl+D)"
+                } else {
+                    "Bookmark this page (Ctrl+D)"
+                }))
                 .size(px(32.))
                 .flex()
                 .items_center()

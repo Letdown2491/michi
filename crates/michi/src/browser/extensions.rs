@@ -1910,6 +1910,7 @@ impl Browser {
                 let click_host = host.clone();
                 div()
                     .id(gpui::SharedString::from(format!("extension-{host}")))
+                    .when(!open, |b| b.tooltip(super::tooltip::tip(extension.name.clone())))
                     .relative()
                     .size(px(32.))
                     .flex()

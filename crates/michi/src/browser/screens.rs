@@ -65,6 +65,7 @@ impl Browser {
         let (width, height) = (page.size.width + beside, page.size.height);
         let close = div()
             .id("close-screen")
+            .tooltip(super::tooltip::tip("Close (Esc)"))
             .absolute()
             .top(px(14.))
             .right(px(14.))

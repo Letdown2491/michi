@@ -127,6 +127,7 @@ impl Browser {
                 .child(
                     div()
                         .id("downloads")
+                        .when(!self.downloads.open, |b| b.tooltip(super::tooltip::tip("Downloads")))
                         .size(px(32.))
                         .flex()
                         .items_center()
