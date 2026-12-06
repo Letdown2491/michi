@@ -23,6 +23,22 @@
       <caption>A page, with the tabs listed on the left</caption>
       <image>https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/main.png</image>
     </screenshot>
+    <screenshot>
+      <caption>Ctrl+L finds open tabs, bookmarks and History as you type</caption>
+      <image>https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/address.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>History, with the pages read in one tab kept together</caption>
+      <image>https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/history.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Bookmarks with tags rather than folders</caption>
+      <image>https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/bookmarks.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Privacy and site data beside the page, from the padlock</caption>
+      <image>https://raw.githubusercontent.com/Letdown2491/michi/main/packaging/screenshots/privacy.png</image>
+    </screenshot>
   </screenshots>
   <launchable type="desktop-id">io.github.Letdown2491.michi.desktop</launchable>
   <provides>

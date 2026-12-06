@@ -22,6 +22,22 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them.
 - Find in page, downloads with progress, desktop notifications, and tabs restored after a restart.
 
+## A closer look
+
+Ctrl+L, which a new tab opens, finds your open tabs, bookmarks and History as you type.
+
+![The address panel searching for "rust", with an open tab, a bookmark and a History entry found](packaging/screenshots/address.png)
+
+History keeps the pages read in one tab together, and Bookmarks use tags.
+
+![The History screen, listing today's and yesterday's pages](packaging/screenshots/history.png)
+
+![The Bookmarks screen, with tags above the list](packaging/screenshots/bookmarks.png)
+
+The padlock opens Privacy and site data beside the page: the connection, what was blocked, and what the site stores.
+
+![The privacy panel beside a news site, listing 22 blocked requests](packaging/screenshots/privacy.png)
+
 ## Requirements
 
 - Linux with a Wayland desktop. X11 isn't supported.
