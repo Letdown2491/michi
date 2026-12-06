@@ -312,6 +312,8 @@ impl Browser {
             .border_color(rgb(EDGE))
             .font_family(MONO)
             .text_size(px(12.))
+            .child(screen("screen-history", super::history_page::HISTORY_URI))
+            .child(screen("screen-bookmarks", super::history_page::BOOKMARKS_URI))
             .child(screen("screen-settings", SETTINGS_URI))
             .when(on_web, |footer| footer.child(screen("screen-privacy", PRIVACY_URI)))
             .child(div().ml_auto().py(px(6.)).text_color(rgb(MUTED)).child("Every screen has an address"));
