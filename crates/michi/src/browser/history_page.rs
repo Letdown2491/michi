@@ -171,27 +171,44 @@ impl HistoryPage {
             .chain(self.visits.iter().map(|visit| visit.page.url.clone()))
             .collect();
         for url in urls {
-            let site = site_of(&url);
-            if self.icons.contains_key(&site) {
-                continue;
-            }
-            self.icons.insert(site.clone(), None);
-            let (tx, rx) = async_channel::bounded(1);
-            self.profile.page_icon(&url, move |icon| {
-                tx.try_send(icon).ok();
-            });
-            cx.spawn(async move |page, cx| {
-                let Ok(Some(icon)) = rx.recv().await else { return };
-                let dark = crate::tabs::too_dark(&icon.bgra);
-                let Some(image) = crate::tabs::render_image(icon) else { return };
-                page.update(cx, |page, cx| {
-                    page.icons.insert(site, Some((image, dark)));
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
+            self.find_icon(&url, cx);
         }
+    }
+
+    /// Looks up the icon of `url`'s site, once.
+    fn find_icon(&mut self, url: &str, cx: &mut Context<Self>) {
+        let site = site_of(url);
+        if self.icons.contains_key(&site) {
+            return;
+        }
+        self.icons.insert(site.clone(), None);
+        let (tx, rx) = async_channel::bounded(1);
+        self.profile.page_icon(url, move |icon| {
+            tx.try_send(icon).ok();
+        });
+        cx.spawn(async move |page, cx| {
+            let Ok(Some(icon)) = rx.recv().await else { return };
+            let dark = crate::tabs::too_dark(&icon.bgra);
+            let Some(image) = crate::tabs::render_image(icon) else { return };
+            page.update(cx, |page, cx| {
+                page.icons.insert(site, Some((image, dark)));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// A site's icon for elsewhere in Michi, such as the address panel,
+    /// looked up the first time it's asked for.
+    pub(super) fn site_icon(&mut self, url: &str, title: &str, size: f32, cx: &mut Context<Self>) -> AnyElement {
+        self.find_icon(url, cx);
+        self.icon_sized(url, title, size)
+    }
+
+    /// Sets the search to `text`.
+    pub(super) fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.update(cx, |input, cx| input.set_value(text.to_string(), window, cx));
     }
 
     /// Bookmarks a page, or removes its bookmark.
@@ -465,20 +482,23 @@ impl HistoryPage {
     }
 
     fn icon_for(&self, url: &str, title: &str) -> AnyElement {
-        const SIZE: f32 = 22.;
+        self.icon_sized(url, title, 22.)
+    }
+
+    fn icon_sized(&self, url: &str, title: &str, size: f32) -> AnyElement {
         match self.icons.get(&site_of(url)).cloned().flatten() {
             Some((image, true)) => div()
-                .size(px(SIZE))
+                .size(px(size))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded(px(5.))
                 .bg(rgb(ICON_TILE))
-                .child(gpui::img(image).size(px(SIZE * 0.8)))
+                .child(gpui::img(image).size(px(size * 0.8)))
                 .into_any_element(),
-            Some((image, false)) => gpui::img(image).size(px(SIZE)).flex_shrink_0().into_any_element(),
-            None => super::site_tile(url, title, SIZE).into_any_element(),
+            Some((image, false)) => gpui::img(image).size(px(size)).flex_shrink_0().into_any_element(),
+            None => super::site_tile(url, title, size).into_any_element(),
         }
     }
 

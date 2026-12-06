@@ -2,7 +2,7 @@
 //! typed, the pages read in this tab; as you type, open tabs, then
 //! bookmarks, then History.
 
-use gpui::{AnyElement, Context, ParentElement, Styled, Window, div, prelude::*, px, rgb};
+use gpui::{AnyElement, Context, ParentElement, Styled, Window, div, prelude::*, px, rgb, svg};
 
 use super::Browser;
 use crate::history::Filter;
@@ -20,13 +20,19 @@ pub(super) enum Target {
     Entry(i64),
     /// Go to this page in the tab shown.
     Page(String),
+    /// Open History searched for this.
+    AllHistory(String),
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Found {
     pub title: String,
+    /// Its page's address, for its site's icon.
+    pub url: String,
     pub address: String,
     pub when: Option<String>,
+    /// Whether it's bookmarked.
+    pub kept: bool,
     pub target: Target,
 }
 
@@ -72,6 +78,7 @@ impl Browser {
         let Some(tab) = self.tab(self.active) else { return Vec::new() };
         let Some(entry) = tab.entry else { return Vec::new() };
         let now = crate::history::now();
+        let bookmarked = self.history.bookmarked();
         let pages: Vec<Found> = self
             .history
             .pages(entry)
@@ -81,8 +88,10 @@ impl Browser {
             .take(8)
             .map(|page| Found {
                 title: if page.title.is_empty() { page.url.clone() } else { page.title },
+                url: page.url.clone(),
                 address: michi_engine::url::display(&page.url),
                 when: Some(when(page.at, now)),
+                kept: bookmarked.contains(&page.url),
                 target: Target::Page(page.url),
             })
             .collect();
@@ -109,22 +118,41 @@ impl Browser {
             .take(MOST)
             .map(|tab| Found {
                 title: tab.label().to_string(),
+                url: tab.uri.clone(),
                 address: michi_engine::url::display(&tab.uri),
-                when: Some(if tab.pinned.is_some() { "pinned".into() } else { "open".into() }),
+                when: Some(if tab.pinned.is_some() { "pinned".into() } else { "switch to".into() }),
+                kept: tab.bookmark.is_some(),
                 target: Target::Tab(tab.id),
             })
             .collect();
         let now = crate::history::now();
         let found = self.history.entries(&Filter { query: typed.to_string(), limit: 60, ..Default::default() });
+        let bookmarked = self.history.bookmarked();
         let as_found = |entry: &crate::history::Entry| Found {
-            title: entry.title.clone(),
+            title: if entry.pages > 1 {
+                format!("{} · {} pages", entry.title, entry.pages)
+            } else {
+                entry.title.clone()
+            },
+            url: entry.url.clone(),
             address: michi_engine::url::display(&entry.url),
             when: Some(when(entry.visited, now)),
+            kept: entry.kept || bookmarked.contains(&entry.url),
             target: Target::Entry(entry.id),
         };
         let bookmarks: Vec<Found> = found.iter().filter(|e| e.kept).take(MOST).map(as_found).collect();
-        let history: Vec<Found> =
+        let mut history: Vec<Found> =
             found.iter().filter(|e| !e.kept && !open_entries.contains(&e.id)).take(MOST).map(as_found).collect();
+        if !history.is_empty() {
+            history.push(Found {
+                title: format!("All history for “{typed}”"),
+                url: String::new(),
+                address: String::new(),
+                when: Some("michi:history".into()),
+                kept: false,
+                target: Target::AllHistory(typed.to_string()),
+            });
+        }
         [("OPEN TABS", tabs), ("BOOKMARKS", bookmarks), ("HISTORY", history)]
             .into_iter()
             .filter(|(_, found)| !found.is_empty())
@@ -162,10 +190,14 @@ impl Browser {
             Target::Tab(id) => self.activate(id, window, cx),
             Target::Entry(entry) => self.reopen_entry(entry, window, cx),
             Target::Page(url) => self.follow(url, window, cx),
+            Target::AllHistory(text) => {
+                self.open_history_view(super::history_page::View::History, window, cx);
+                self.history_page.update(cx, |page, cx| page.search_for(&text, window, cx));
+            }
         }
     }
 
-    pub(super) fn render_recall(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_recall(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.recall.groups.is_empty() {
             return None;
         }
@@ -176,6 +208,14 @@ impl Browser {
             for result in found {
                 let chosen = self.recall.chosen == Some(index);
                 let target = result.target.clone();
+                let icon = match &result.target {
+                    Target::AllHistory(_) => div()
+                        .size(px(16.))
+                        .flex_shrink_0()
+                        .child(svg().path("icons/history.svg").size(px(16.)).text_color(rgb(STATUS)))
+                        .into_any_element(),
+                    _ => self.history_page.update(cx, |page, cx| page.site_icon(&result.url, &result.title, 16., cx)),
+                };
                 list = list.child(
                     div()
                         .id(("recall", index))
@@ -187,6 +227,7 @@ impl Browser {
                         .rounded(px(6.))
                         .when(chosen, |row| row.bg(rgb(0x24231f)))
                         .hover(|s| s.bg(rgb(0x24231f)))
+                        .child(icon)
                         .child(
                             div()
                                 .flex_1()
@@ -195,15 +236,20 @@ impl Browser {
                                 .flex_col()
                                 .gap(px(2.))
                                 .child(div().truncate().text_color(rgb(TEXT_STRONG)).child(result.title.clone()))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .font_family(MONO)
-                                        .text_size(px(11.))
-                                        .text_color(rgb(MUTED))
-                                        .child(result.address.clone()),
-                                ),
+                                .when(!result.address.is_empty(), |text| {
+                                    text.child(
+                                        div()
+                                            .truncate()
+                                            .font_family(MONO)
+                                            .text_size(px(11.))
+                                            .text_color(rgb(MUTED))
+                                            .child(result.address.clone()),
+                                    )
+                                }),
                         )
+                        .when(result.kept, |row| {
+                            row.child(svg().path("icons/bookmark-filled.svg").size(px(13.)).text_color(rgb(WARNING)))
+                        })
                         .children(result.when.clone().map(|when| {
                             div()
                                 .flex_shrink_0()

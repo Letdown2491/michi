@@ -316,7 +316,7 @@ impl Browser {
             .child(screen("screen-bookmarks", super::history_page::BOOKMARKS_URI))
             .child(screen("screen-settings", SETTINGS_URI))
             .when(on_web, |footer| footer.child(screen("screen-privacy", PRIVACY_URI)))
-            .child(div().ml_auto().py(px(6.)).text_color(rgb(MUTED)).child("Every screen has an address"));
+            .child(div().ml_auto().py(px(6.)).text_color(rgb(MUTED)).child("Enter opens · Ctrl+D bookmarks this page"));
 
         let panel = div()
             .id("address-panel")
