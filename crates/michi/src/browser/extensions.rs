@@ -2313,7 +2313,8 @@ mod tests {
         // Every key Michi binds is kept from extensions.
         for binding in crate::browser::key_bindings() {
             let keystroke = &binding.keystrokes()[0];
-            if keystroke.key() == "escape" {
+            // Escape closes the find bar only, and the unbound keys go to the page.
+            if keystroke.key() == "escape" || gpui::is_no_action(binding.action()) {
                 continue;
             }
             let reserved = RESERVED_KEYS.iter().any(|keys| shortcut_matches(keys, keystroke.inner()));

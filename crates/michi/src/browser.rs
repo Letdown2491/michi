@@ -77,6 +77,9 @@ actions!(
 #[action(namespace = michi, no_json)]
 pub struct SelectTab(pub usize);
 
+/// The key context of the page area.
+const PAGE_CONTEXT: &str = "Page";
+
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     use gpui::KeyBinding;
     vec![
@@ -109,6 +112,12 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-shift-g", FindPrevious, None),
         KeyBinding::new("shift-f3", FindPrevious, None),
         KeyBinding::new("escape", CloseFind, Some("FindBar")),
+        // gpui-kit binds Tab and Shift+Tab to move between its own controls, and
+        // Ctrl+C to its own Copy, for the whole window. On the page they belong
+        // to WebKit: moving between a form's fields, and copying from the page.
+        KeyBinding::new("tab", gpui::NoAction, Some(PAGE_CONTEXT)),
+        KeyBinding::new("shift-tab", gpui::NoAction, Some(PAGE_CONTEXT)),
+        KeyBinding::new("ctrl-c", gpui::NoAction, Some(PAGE_CONTEXT)),
         KeyBinding::new("ctrl-=", ZoomIn, None),
         KeyBinding::new("ctrl-+", ZoomIn, None),
         KeyBinding::new("ctrl-shift-=", ZoomIn, None),
@@ -1812,6 +1821,7 @@ impl Render for Browser {
         let privacy = self.render_privacy(cx);
         let page_area = div()
             .id("page")
+            .key_context(PAGE_CONTEXT)
             .flex_1()
             .min_w_0()
             .min_h_0()
