@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+#!/usr/bin/env -S python3 -I
 """An MCP server that lets an agent drive Michi while developing it.
 
 Michi runs in a podman container, inside cage, a headless Wayland compositor,
@@ -16,7 +16,8 @@ It runs the release binary that `dev/michi-dev cargo build --release` makes,
 and michi_build makes it. The container image comes from
 dev/drive/Containerfile and is built the first time it's needed.
 
-The repo's .mcp.json registers it for Claude Code.
+The repo's .mcp.json registers it for Claude Code. In a harness that takes
+only a command, give this file's absolute path: it runs itself.
 
 It speaks MCP over stdio and needs only Python's standard library.
 """
