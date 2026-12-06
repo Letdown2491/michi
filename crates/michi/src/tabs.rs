@@ -77,11 +77,16 @@ pub struct Blocked {
     /// The page the requests were for, without its fragment.
     pub page: String,
     pub hosts: Vec<(String, u32)>,
+    /// Requests to hosts past the most listed.
+    pub others: u32,
 }
+
+/// The most hosts listed for a page. A page can name any host it likes.
+const MOST_HOSTS: usize = 100;
 
 impl Blocked {
     pub fn total(&self) -> u32 {
-        self.hosts.iter().map(|(_, n)| n).sum()
+        self.hosts.iter().map(|(_, n)| n).sum::<u32>() + self.others
     }
 
     /// Counts a request stopped on `page`, starting again for a new page.
@@ -90,13 +95,29 @@ impl Blocked {
         if self.page != page {
             self.page = page.to_string();
             self.hosts.clear();
+            self.others = 0;
         }
         let host = michi_engine::url::host(url).unwrap_or_else(|| url.to_string());
-        match self.hosts.iter_mut().find(|(h, _)| *h == host) {
-            Some((_, count)) => *count += 1,
-            None => self.hosts.push((host, 1)),
+        let mut at = match self.hosts.iter().position(|(h, _)| *h == host) {
+            Some(at) => {
+                self.hosts[at].1 += 1;
+                at
+            }
+            None if self.hosts.len() < MOST_HOSTS => {
+                self.hosts.push((host, 1));
+                self.hosts.len() - 1
+            }
+            None => {
+                self.others = self.others.saturating_add(1);
+                return;
+            }
+        };
+        // Most first: only the one counted can have moved up.
+        let before = |a: &(String, u32), b: &(String, u32)| a.1 > b.1 || (a.1 == b.1 && a.0 < b.0);
+        while at > 0 && before(&self.hosts[at], &self.hosts[at - 1]) {
+            self.hosts.swap(at, at - 1);
+            at -= 1;
         }
-        self.hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     }
 }
 
@@ -711,6 +732,21 @@ mod session_tests {
         assert_eq!(blocked.hosts[0], ("ads.example".to_string(), 2));
         blocked.add("https://a.org/y", "https://ads.example/1.js");
         assert_eq!(blocked.total(), 1);
+    }
+
+    #[test]
+    fn lists_hosts_most_first_and_only_so_many() {
+        let mut blocked = Blocked::default();
+        for host in ["b", "a", "c", "c", "a", "c"] {
+            blocked.add("https://p.org/", &format!("https://{host}.example/"));
+        }
+        let order: Vec<&str> = blocked.hosts.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(order, ["c.example", "a.example", "b.example"]);
+        for i in 0..1000 {
+            blocked.add("https://p.org/", &format!("https://{i}.example/"));
+        }
+        assert_eq!(blocked.hosts.len(), MOST_HOSTS);
+        assert_eq!(blocked.total(), 1006);
     }
 
     #[test]
