@@ -1614,6 +1614,9 @@ fn icon_button(id: impl Into<SharedString>, path: &'static str, label: &'static 
         .rounded(px(6.))
         .text_color(rgb(STATUS))
         .hover(|s| s.bg(rgb(RAISED)))
+        // In the strip above the page, a press would otherwise start moving
+        // the window, and the button would never see its click.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(svg().path(path).size(px(16.)).text_color(rgb(STATUS)))
 }
 
