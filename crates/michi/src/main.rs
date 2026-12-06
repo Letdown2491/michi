@@ -1,6 +1,7 @@
 //! Michi: a web browser with a GPUI interface and the WPE WebKit engine.
 
 mod assets;
+mod base64;
 mod blocklists;
 mod browser;
 mod extensions;

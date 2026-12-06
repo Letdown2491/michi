@@ -2199,33 +2199,9 @@ fn icon_from(extension: &Extension, details: &Value) -> Option<std::sync::Arc<gp
     let data = pick(&details["imageData"])?;
     let width = data["width"].as_u64()? as u32;
     let height = data["height"].as_u64()? as u32;
-    let rgba = decode_base64(data["rgba"].as_str()?)?;
+    let rgba = crate::base64::decode(data["rgba"].as_str()?)?;
     let image = image::RgbaImage::from_raw(width, height, rgba)?;
     Some(extensions::bgra_image(image))
-}
-
-fn decode_base64(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::with_capacity(text.len() * 3 / 4);
-    let mut buffer = 0u32;
-    let mut bits = 0;
-    for byte in text.bytes() {
-        let value = match byte {
-            b'A'..=b'Z' => byte - b'A',
-            b'a'..=b'z' => byte - b'a' + 26,
-            b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => continue,
-            _ => return None,
-        } as u32;
-        buffer = buffer << 6 | value;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((buffer >> bits) as u8);
-        }
-    }
-    Some(out)
 }
 
 /// Keys an extension can't take: Michi's own shortcuts, and editing.
@@ -2320,10 +2296,5 @@ mod tests {
             let reserved = RESERVED_KEYS.iter().any(|keys| shortcut_matches(keys, keystroke.inner()));
             assert!(reserved, "{keystroke:?} isn't reserved");
         }
-    }
-
-    #[test]
-    fn decodes_base64() {
-        assert_eq!(decode_base64("aGVsbG8="), Some(b"hello".to_vec()));
     }
 }
