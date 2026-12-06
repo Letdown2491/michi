@@ -1246,9 +1246,22 @@ impl Browser {
                 if !new.is_empty() {
                     let added = new.clone();
                     extensions::update(cx, |store| store.change(&host, |e| e.granted.extend(added)));
-                    self.ext.host.fire(&host, "permissions.onAdded", json!([{ "permissions": new, "origins": [] }]));
                 }
-                let origins_ok = self.has_permissions(&extension, &json!({ "origins": details["origins"] }));
+                let origins = details["origins"].as_array().cloned().unwrap_or_default();
+                let origins_ok = self.has_permissions(&extension, &json!({ "origins": origins }));
+                // Sites are given in Settings, not here, so the origins asked
+                // for are either there already or refused. Those already
+                // there are still announced: an extension that asks is one
+                // that thinks it lacks them, and some, such as Proton Pass,
+                // only check again when they hear of a change.
+                let origins = if origins_ok { origins } else { Vec::new() };
+                if !new.is_empty() || !origins.is_empty() {
+                    self.ext.host.fire(
+                        &host,
+                        "permissions.onAdded",
+                        json!([{ "permissions": new, "origins": origins }]),
+                    );
+                }
                 ok(reply, json!(origins_ok));
             }
             "permissions.getAll" => {
