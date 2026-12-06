@@ -4,6 +4,7 @@ mod assets;
 mod base64;
 mod blocklists;
 mod browser;
+mod console;
 mod extensions;
 mod keys;
 mod niri;
@@ -26,7 +27,15 @@ use browser::Browser;
 const APP_ID: &str = "io.github.Letdown2491.michi";
 
 fn main() -> Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+    // First, before any web process starts, as they take Michi's standard
+    // error when they do.
+    let console = console::watch();
+    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    if let Some(log) = console.as_ref().and_then(|c| c.log.try_clone().ok()) {
+        logger.target(env_logger::Target::Pipe(Box::new(log)));
+    }
+    logger.init();
+    let blocked = console.map(|c| c.blocked);
     // WebKit names its processes after the program name when it's a valid
     // app ID. Otherwise it makes one up, and inside Flatpak the portal then
     // refuses to start the sandboxed web processes.
@@ -49,7 +58,7 @@ fn main() -> Result<()> {
             ..Default::default()
         };
         let opened = cx.open_window(options, |window, cx| {
-            let browser = cx.new(|cx| match Browser::new(uris.clone(), window, cx) {
+            let browser = cx.new(|cx| match Browser::new(uris.clone(), blocked.clone(), window, cx) {
                 Ok(browser) => browser,
                 Err(error) => {
                     log::error!("couldn't start: {error:#}");

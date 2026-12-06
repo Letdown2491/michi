@@ -1,11 +1,12 @@
-//! What Michi remembers about each site: its zoom, kept as `zoom.json`, and
-//! the permissions it was given or refused, kept as `permissions.json`.
+//! What Michi remembers about each site: its zoom, kept as `zoom.json`, the
+//! permissions it was given or refused, kept as `permissions.json`, and
+//! whether its data goes when its tab closes, kept as `delete-on-close.json`.
 //!
 //! Both are keyed by host. A lookup for `mail.example.org` also finds an
 //! answer given for `example.org`, so a choice made for a whole site in the
 //! settings covers its subdomains.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use gpui::{App, BorrowAppContext, Global};
@@ -68,6 +69,8 @@ pub struct SiteStore {
     dir: PathBuf,
     zoom: BTreeMap<String, f64>,
     permissions: Permissions,
+    /// Sites whose cookies and data go when their last tab closes.
+    delete_on_close: BTreeSet<String>,
 }
 
 impl Global for SiteStore {}
@@ -92,7 +95,12 @@ impl SiteStore {
     /// A store that remembers nothing, for tests.
     #[cfg(test)]
     pub fn empty() -> Self {
-        Self { dir: PathBuf::new(), zoom: BTreeMap::new(), permissions: BTreeMap::new() }
+        Self {
+            dir: PathBuf::new(),
+            zoom: BTreeMap::new(),
+            permissions: BTreeMap::new(),
+            delete_on_close: BTreeSet::new(),
+        }
     }
 
     pub fn load(profile_dir: &Path) -> Self {
@@ -100,15 +108,23 @@ impl SiteStore {
             dir: profile_dir.to_path_buf(),
             zoom: crate::store::load(&profile_dir.join("zoom.json")),
             permissions: crate::store::load(&profile_dir.join("permissions.json")),
+            delete_on_close: crate::store::load(&profile_dir.join("delete-on-close.json")),
         }
     }
 
-    fn save(&self, before: (&BTreeMap<String, f64>, &Permissions)) {
+    fn save(&self, before: (&BTreeMap<String, f64>, &Permissions, &BTreeSet<String>)) {
         if *before.0 != self.zoom {
             let _ = crate::store::save(&self.dir.join("zoom.json"), &self.zoom, "site zoom levels");
         }
         if *before.1 != self.permissions {
             let _ = crate::store::save(&self.dir.join("permissions.json"), &self.permissions, "site permissions");
+        }
+        if *before.2 != self.delete_on_close {
+            let _ = crate::store::save(
+                &self.dir.join("delete-on-close.json"),
+                &self.delete_on_close,
+                "which sites' data to delete",
+            );
         }
     }
 
@@ -225,6 +241,26 @@ impl SiteStore {
             self.permissions.remove(host);
         }
     }
+
+    /// Whether `host`'s cookies and data go when its last tab closes.
+    pub fn deletes_on_close(&self, host: &str) -> bool {
+        and_parents(site_key(host)).any(|h| self.delete_on_close.contains(h))
+    }
+
+    /// The sites whose data goes when their last tab closes.
+    pub fn deleted_on_close(&self) -> impl Iterator<Item = &str> {
+        self.delete_on_close.iter().map(String::as_str)
+    }
+
+    /// Sets whether `host`'s site deletes its data when its last tab closes.
+    pub fn set_delete_on_close(&mut self, host: &str, delete: bool) {
+        for h in and_parents(site_key(host)) {
+            self.delete_on_close.remove(h);
+        }
+        if delete {
+            self.delete_on_close.insert(site_key(host).to_string());
+        }
+    }
 }
 
 /// A site as the settings show it.
@@ -244,9 +280,10 @@ pub fn get(cx: &App) -> &SiteStore {
 /// Changes what's remembered about sites, and saves it.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut SiteStore)) {
     cx.update_global::<SiteStore, _>(|store, _| {
-        let (zoom, permissions) = (store.zoom.clone(), store.permissions.clone());
+        let (zoom, permissions, delete) =
+            (store.zoom.clone(), store.permissions.clone(), store.delete_on_close.clone());
         change(store);
-        store.save((&zoom, &permissions));
+        store.save((&zoom, &permissions, &delete));
     });
 }
 
@@ -255,7 +292,7 @@ mod tests {
     use super::*;
 
     fn store() -> SiteStore {
-        SiteStore { dir: PathBuf::new(), zoom: BTreeMap::new(), permissions: BTreeMap::new() }
+        SiteStore::empty()
     }
 
     fn data(domain: &str) -> SiteData {

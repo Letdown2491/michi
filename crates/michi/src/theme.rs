@@ -6,6 +6,8 @@ use gpui::{InteractiveElement, ParentElement, Styled, div, px, rgb};
 
 /// The interface's typeface.
 pub const FONT: &str = "Noto Sans";
+/// For addresses and figures, as in the mockup.
+pub const MONO: &str = "Noto Sans Mono";
 
 /// The window and pages Michi draws itself.
 pub const BG: u32 = 0x121211;
@@ -33,6 +35,8 @@ pub const SEAL: u32 = 0xc8431f;
 pub const WARNING: u32 = 0xe0a24a;
 /// The tile under a site's icon too dark to see on the tab list.
 pub const ICON_TILE: u32 = 0xd6d1c5;
+/// A count of blocked requests.
+pub const BLOCKED: u32 = 0xef7a55;
 /// Menus, lists and questions shown over everything else.
 pub const POPOVER: u32 = 0x1b1a18;
 pub const POPOVER_LINE: u32 = 0x3a3936;

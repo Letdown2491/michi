@@ -17,7 +17,7 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle, RawWindowHandle};
 
 use crate::presenter::Presenter;
 use crate::settings::{self, PageColors, SettingsStore, Startup};
-use crate::sites::SiteStore;
+use crate::sites::{self, SiteStore};
 use crate::tabs::{Active, PinnedStore, SessionStore, Tab, TabSink, UiState, address_for};
 use crate::{blocklists, keys, niri, pump};
 
@@ -26,8 +26,8 @@ mod extensions;
 mod find_bar;
 mod page_menu;
 mod permission_prompt;
+mod privacy;
 mod settings_page;
-mod site_info;
 mod zoom;
 
 use downloads::Downloads;
@@ -256,10 +256,8 @@ pub struct Browser {
     ext: extensions::Extensions,
     /// Tabs closed lately, the last closed last, for reopening.
     closed: Vec<ClosedTab>,
-    /// The site info panel, while it's open.
-    site_info: Option<site_info::SiteInfo>,
-    /// When a click outside last closed the site info panel.
-    site_info_closed: Option<std::time::Instant>,
+    /// The privacy and site data panel, while it's open.
+    privacy: Option<privacy::Privacy>,
 }
 
 /// A tab closed lately: enough to bring it back as it was.
@@ -278,7 +276,12 @@ impl Browser {
     /// Opens Michi's window. Addresses given on the command line open as
     /// tabs in that order, the first one shown; with none, last time's tabs
     /// come back.
-    pub fn new(uris: Vec<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<Self> {
+    pub fn new(
+        uris: Vec<String>,
+        blocked: Option<async_channel::Receiver<crate::console::Blocked>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Self> {
         let engine = Rc::new(Engine::new()?);
         let (data_dir, cache_dir) = profile_dirs();
         cx.set_global(SettingsStore::load(&data_dir));
@@ -438,8 +441,7 @@ impl Browser {
             answers: Rc::default(),
             ext,
             closed: Vec::new(),
-            site_info: None,
-            site_info_closed: None,
+            privacy: None,
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -541,6 +543,44 @@ impl Browser {
             pump::run(presenters, cx, |cx| sync_after_dispatch(&this, window_handle, cx)).await;
         })
         .detach();
+
+        // Sites that delete their data on close, closed when Michi last quit.
+        let marked: Vec<String> = sites::get(cx).deleted_on_close().map(String::from).collect();
+        for site in marked {
+            browser.delete_site_data(&site);
+        }
+        if let Some(blocked) = blocked {
+            cx.spawn(async move |this, cx| {
+                while let Ok(first) = blocked.recv().await {
+                    // Count everything waiting, then draw once.
+                    let mut all = vec![first];
+                    while let Ok(more) = blocked.try_recv() {
+                        all.push(more);
+                    }
+                    let counted = this.update(cx, |browser, cx| {
+                        let mut shown = false;
+                        for request in all {
+                            let page = request.page.split('#').next().unwrap_or_default();
+                            if let Some(tab) = browser
+                                .tabs
+                                .iter_mut()
+                                .find(|tab| tab.uri.split('#').next() == Some(page) || tab.blocked.page == page)
+                            {
+                                tab.blocked.add(&request.page, &request.url);
+                                shown |= tab.id == browser.active;
+                            }
+                        }
+                        if shown && browser.privacy.is_some() {
+                            cx.notify();
+                        }
+                    });
+                    if counted.is_err() {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
 
         Ok(browser)
     }
@@ -662,7 +702,6 @@ impl Browser {
     fn activate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.page_menu = None;
-        self.site_info = None;
         if id != self.active {
             self.close_find(&CloseFind, window, cx);
         }
@@ -785,6 +824,12 @@ impl Browser {
             self.address_shown.clear();
             return self.open_settings(&OpenSettings, window, cx);
         }
+        if uri == privacy::PRIVACY_URI || uri.starts_with(&format!("{}?", privacy::PRIVACY_URI)) {
+            // The panel is about the page shown, whatever site it names.
+            self.address_shown.clear();
+            self.show_address(window, cx);
+            return self.open_privacy(window, cx);
+        }
         if let Some(page) = self.active_page() {
             page.load_uri(&uri);
             if let Some(tab) = self.tab_mut(self.active) {
@@ -830,6 +875,7 @@ impl Browser {
     fn close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         let was_active = id == self.active;
+        let closed_host = michi_engine::url::host(&self.tabs[index].uri);
         if self.tabs[index].pinned.is_some() {
             // Closing a pinned tab only puts its page away.
             let tab = &mut self.tabs[index];
@@ -859,6 +905,9 @@ impl Browser {
         }
         // Its web process would otherwise linger in WebKit's cache.
         self.profile.end_idle_processes();
+        if let Some(host) = closed_host.filter(|host| sites::get(cx).deletes_on_close(host)) {
+            self.delete_site_data(&host);
+        }
         if was_active {
             *self.current.borrow_mut() = None;
             // The tab below, or failing that the one above.
@@ -1391,9 +1440,9 @@ impl Render for Browser {
                         let badge = if security == Security::Local {
                             badge
                         } else {
-                            badge.rounded(px(5.)).pr(px(4.)).hover(|s| s.bg(rgb(SELECTED))).on_click(cx.listener(
-                                |b, event: &gpui::ClickEvent, window, cx| b.toggle_site_info(event, window, cx),
-                            ))
+                            badge.rounded(px(5.)).pr(px(4.)).hover(|s| s.bg(rgb(SELECTED))).on_click(
+                                cx.listener(|b, _: &gpui::ClickEvent, window, cx| b.toggle_privacy(window, cx)),
+                            )
                         };
                         field.child(badge).child(Input::new(&self.address).appearance(false))
                     }),
@@ -1462,9 +1511,11 @@ impl Render for Browser {
         let key_page = self.current.clone();
         let key_up_page = self.current.clone();
         let key_engine = self.engine.clone();
+        let privacy = self.render_privacy(cx);
         let page_area = div()
             .id("page")
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .track_focus(&self.page_focus)
             .on_key_down(move |event: &KeyDownEvent, _, cx| {
@@ -1540,7 +1591,7 @@ impl Render for Browser {
                     .child(strip)
                     .child(progress_bar)
                     .children(render_save_problem(cx))
-                    .child(page_area),
+                    .child(div().flex_1().min_h_0().flex().child(page_area).children(privacy)),
             );
 
         root = root.children(self.render_overlays(window));
@@ -1549,9 +1600,6 @@ impl Render for Browser {
         }
         if let Some(menu) = self.render_page_menu(cx) {
             root = root.child(menu);
-        }
-        if let Some(panel) = self.render_site_info(cx) {
-            root = root.child(panel);
         }
         if let Some((id, position)) = self.menu
             && let Some(tab) = self.tab(id)

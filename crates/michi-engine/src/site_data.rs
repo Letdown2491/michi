@@ -28,7 +28,26 @@ const COOKIES: wk::WebKitWebsiteDataTypes = wk::WEBKIT_WEBSITE_DATA_COOKIES;
 const CACHE: wk::WebKitWebsiteDataTypes =
     wk::WEBKIT_WEBSITE_DATA_DISK_CACHE | wk::WEBKIT_WEBSITE_DATA_MEMORY_CACHE | wk::WEBKIT_WEBSITE_DATA_HSTS_CACHE;
 
+type Counted = Box<dyn FnOnce(usize)>;
+
 impl Profile {
+    /// Counts the cookies a request to `uri` would carry: the site's own.
+    pub fn cookie_count(&self, uri: &str, done: impl FnOnce(usize) + 'static) {
+        let uri = crate::c_string(uri);
+        let done: Box<Counted> = Box::new(Box::new(done));
+        unsafe {
+            let manager = wk::webkit_network_session_get_cookie_manager(self.session);
+            wk::webkit_cookie_manager_get_cookies(
+                manager,
+                uri.as_ptr(),
+                std::ptr::null_mut(),
+                Some(counted),
+                Box::into_raw(done).cast(),
+            );
+        }
+        crate::wake();
+    }
+
     /// Lists what every site has stored.
     pub fn site_data(&self, done: impl FnOnce(Vec<SiteData>) + 'static) {
         let done: Box<Fetched> = Box::new(Box::new(done));
@@ -160,4 +179,22 @@ unsafe extern "C" fn removed(source: *mut GObject, result: *mut gio_sys::GAsyncR
     }
     unsafe { free_list(list) };
     done(ok);
+}
+
+unsafe extern "C" fn counted(source: *mut GObject, result: *mut gio_sys::GAsyncResult, data: gpointer) {
+    let done = unsafe { Box::from_raw(data as *mut Counted) };
+    let mut error = std::ptr::null_mut();
+    let list = unsafe { wk::webkit_cookie_manager_get_cookies_finish(source.cast(), result, &mut error) };
+    if !error.is_null() {
+        unsafe { glib_sys::g_error_free(error) };
+    }
+    let count = unsafe { glib_sys::g_list_length(list) } as usize;
+    unsafe {
+        glib_sys::g_list_free_full(list, Some(free_cookie));
+    }
+    done(count);
+}
+
+unsafe extern "C" fn free_cookie(cookie: gpointer) {
+    unsafe { soup3_sys::soup_cookie_free(cookie.cast()) }
 }

@@ -100,11 +100,11 @@ impl Page {
                 shared.cast(),
                 Some(free_content),
             );
-            if std::env::var_os("MICHI_CONSOLE").is_some() {
-                // For debugging pages and extensions: console messages go to stdout.
-                let settings = wk::webkit_web_view_get_settings(web_view);
-                wk::webkit_settings_set_enable_write_console_messages_to_stdout(settings, 1);
-            }
+            // Console messages go to standard error, despite the setting's
+            // name: the only place WebKit reports what the content blocker
+            // stopped. The embedder reads them there.
+            let settings = wk::webkit_web_view_get_settings(web_view);
+            wk::webkit_settings_set_enable_write_console_messages_to_stdout(settings, 1);
             save_power(web_view);
             // Clicks are noted first, as HTTPS-only may take a click over.
             let gesture: *mut crate::profile::LastGesture = Box::into_raw(Box::default());

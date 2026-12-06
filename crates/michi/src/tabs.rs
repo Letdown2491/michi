@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use gpui::{RenderImage, SharedString};
 use michi_engine::url::site_of;
@@ -47,6 +47,43 @@ pub struct Tab {
     pub saved_history: Option<Rc<str>>,
     /// Changes with `saved_history`, so the session knows to save it.
     pub history_version: u64,
+    /// The site the page is on, and when the tab came to it.
+    pub site_since: Option<(String, SystemTime)>,
+    /// What the content blocker stopped on the page, by host.
+    pub blocked: Blocked,
+}
+
+/// What the content blocker stopped on a page, by host, most first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Blocked {
+    /// The page the requests were for, without its fragment.
+    pub page: String,
+    pub hosts: Vec<(String, u32)>,
+}
+
+impl Blocked {
+    pub fn total(&self) -> u32 {
+        self.hosts.iter().map(|(_, n)| n).sum()
+    }
+
+    /// Counts a request stopped on `page`, starting again for a new page.
+    pub fn add(&mut self, page: &str, url: &str) {
+        let page = without_fragment(page);
+        if self.page != page {
+            self.page = page.to_string();
+            self.hosts.clear();
+        }
+        let host = michi_engine::url::host(url).unwrap_or_else(|| url.to_string());
+        match self.hosts.iter_mut().find(|(h, _)| *h == host) {
+            Some((_, count)) => *count += 1,
+            None => self.hosts.push((host, 1)),
+        }
+        self.hosts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    }
+}
+
+fn without_fragment(uri: &str) -> &str {
+    uri.split_once('#').map_or(uri, |(page, _)| page)
 }
 
 impl Tab {
@@ -70,6 +107,8 @@ impl Tab {
             history: None,
             saved_history: None,
             history_version: 0,
+            site_since: None,
+            blocked: Blocked::default(),
         }
     }
 
@@ -115,6 +154,10 @@ impl Tab {
         }
         if !loading && (loading != self.loading || uri != self.uri) {
             self.set_saved_history(page.history().map(|bytes| crate::base64::encode(&bytes).into()));
+        }
+        let site = site_of(&uri);
+        if site.is_some() && self.site_since.as_ref().map(|(s, _)| s) != site.as_ref() {
+            self.site_since = site.map(|site| (site, SystemTime::now()));
         }
         self.title = title;
         self.uri = uri;
@@ -521,5 +564,17 @@ mod session_tests {
         assert_eq!(session.active, Active::Open(1));
         assert_eq!(parse_session(&session_json(&tabs, 1)).unwrap().active, Active::Pinned(0));
         assert_eq!(parse_session(&session_json(&tabs, 3)).unwrap().active, Active::None);
+    }
+
+    #[test]
+    fn counts_blocked_requests_for_each_page() {
+        let mut blocked = Blocked::default();
+        blocked.add("https://a.org/x#top", "https://ads.example/1.js");
+        blocked.add("https://a.org/x", "https://track.example/p.gif");
+        blocked.add("https://a.org/x", "https://ads.example/2.js");
+        assert_eq!(blocked.total(), 3);
+        assert_eq!(blocked.hosts[0], ("ads.example".to_string(), 2));
+        blocked.add("https://a.org/y", "https://ads.example/1.js");
+        assert_eq!(blocked.total(), 1);
     }
 }
