@@ -6,7 +6,7 @@
 //! that stays. Entries grow dimmer as nobody comes back to them, and go
 //! after [`KEPT_FOR`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -73,7 +73,9 @@ pub(super) struct HistoryPage {
     /// Entries whose tabs are open.
     open: Vec<i64>,
     /// The entry whose trail is shown, with its pages.
-    expanded: Option<(i64, Vec<Page>)>,
+    expanded: HashSet<i64>,
+    /// The pages read in each entry shown, oldest first.
+    trails: HashMap<i64, Vec<Page>>,
     /// Icons by site, once WebKit has said; `None` for none kept.
     icons: HashMap<String, Option<(Arc<RenderImage>, bool)>>,
     /// What the last import or export did.
@@ -102,7 +104,8 @@ impl HistoryPage {
             tags: Vec::new(),
             bookmarks: 0,
             open: Vec::new(),
-            expanded: None,
+            expanded: HashSet::new(),
+            trails: HashMap::new(),
             icons: HashMap::new(),
             status: None,
         }
@@ -153,9 +156,8 @@ impl HistoryPage {
             tag: if bookmarks { self.tag.clone() } else { None },
             limit: 500,
         });
-        if let Some((id, pages)) = &mut self.expanded {
-            *pages = self.history.pages(*id);
-        }
+        let ids: Vec<i64> = self.entries.iter().filter(|e| e.pages > 1).map(|e| e.id).collect();
+        self.trails = self.history.trails(&ids);
         self.find_icons(cx);
         cx.notify();
     }
@@ -196,10 +198,9 @@ impl HistoryPage {
     }
 
     fn toggle_trail(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.expanded = match &self.expanded {
-            Some((shown, _)) if *shown == id => None,
-            _ => Some((id, self.history.pages(id))),
-        };
+        if !self.expanded.remove(&id) {
+            self.expanded.insert(id);
+        }
         cx.notify();
     }
 
@@ -365,7 +366,7 @@ impl HistoryPage {
         let age_days = ((now - entry.visited).max(0) / DAY) as f32;
         let color = if entry.kept || open { TEXT } else { faded(age_days) };
         let left = KEPT_FOR.as_secs() as i64 / DAY - age_days as i64;
-        let expanded = self.expanded.as_ref().filter(|(shown, _)| *shown == id).map(|(_, pages)| pages);
+        let expanded = self.expanded.contains(&id);
 
         let mut meta = div()
             .flex()
@@ -376,23 +377,7 @@ impl HistoryPage {
             .text_color(rgb(MUTED))
             .child(div().font_family(MONO).child(entry.site.clone()));
         if entry.pages > 1 {
-            meta = meta.child(
-                div()
-                    .id(("pages", id as u64))
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(rgb(TEXT)))
-                    .child(format!("· {} pages", entry.pages))
-                    .child(
-                        svg()
-                            .path(if expanded.is_some() { "icons/chevron-up.svg" } else { "icons/chevron-down.svg" })
-                            .size(px(12.))
-                            .text_color(rgb(MUTED)),
-                    )
-                    .on_click(cx.listener(move |page, _, _, cx| page.toggle_trail(id, cx))),
-            );
+            meta = meta.child(format!("· {} pages", entry.pages));
         }
         for tag in &entry.tags {
             meta = meta.child(
@@ -489,9 +474,14 @@ impl HistoryPage {
             )
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::Reopen(id))));
 
-        let Some(pages) = expanded else { return row.into_any_element() };
-        // The trail, newest first, as the tab went.
-        let trail = pages.iter().rev().enumerate().map(|(i, page)| {
+        // The pages read before, newest first, as the tab went.
+        let Some(pages) = self.trails.get(&id).filter(|pages| pages.len() > 1) else {
+            return row.into_any_element();
+        };
+        const SHOWN: usize = 4;
+        let earlier = &pages[..pages.len() - 1];
+        let hidden = if expanded { 0 } else { earlier.len().saturating_sub(SHOWN) };
+        let trail = earlier.iter().rev().take(earlier.len() - hidden).map(|page| {
             let url = page.url.clone();
             let title = if page.title.is_empty() { page.url.clone() } else { page.title.clone() };
             div()
@@ -507,15 +497,16 @@ impl HistoryPage {
                         .top(px(5.))
                         .size(px(9.))
                         .rounded(px(4.5))
-                        .when(i == 0, |dot| dot.bg(rgb(SEAL)))
-                        .when(i > 0, |dot| dot.border_1().border_color(rgb(MUTED)).bg(rgb(BG))),
+                        .border_1()
+                        .border_color(rgb(MUTED))
+                        .bg(rgb(BG)),
                 )
                 .child(
                     div()
                         .min_w_0()
                         .truncate()
                         .text_size(px(13.))
-                        .text_color(rgb(if i == 0 { TEXT_STRONG } else { STATUS }))
+                        .text_color(rgb(STATUS))
                         .cursor_pointer()
                         .hover(|s| s.text_color(rgb(TEXT_STRONG)))
                         .child(title),
@@ -530,6 +521,16 @@ impl HistoryPage {
                 )
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::OpenPage(url.clone()))))
         });
+        let more = (expanded || hidden > 0).then(|| {
+            div()
+                .id(("more", id as u64))
+                .text_size(px(12.))
+                .text_color(rgb(MUTED))
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(TEXT)))
+                .child(if expanded { "Show fewer".to_string() } else { format!("Show {hidden} more") })
+                .on_click(cx.listener(move |page, _, _, cx| page.toggle_trail(id, cx)))
+        });
         div()
             .flex()
             .flex_col()
@@ -537,7 +538,7 @@ impl HistoryPage {
             .child(
                 div()
                     .ml(px(46.))
-                    .mt(px(4.))
+                    .mt(px(2.))
                     .mb(px(8.))
                     .py(px(2.))
                     .pl(px(14.))
@@ -547,7 +548,8 @@ impl HistoryPage {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .children(trail),
+                    .children(trail)
+                    .children(more),
             )
             .into_any_element()
     }

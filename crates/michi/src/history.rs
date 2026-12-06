@@ -306,6 +306,24 @@ impl History {
             .unwrap_or_default()
     }
 
+    /// The pages read in each of `entries`, oldest first.
+    pub fn trails(&self, entries: &[i64]) -> std::collections::HashMap<i64, Vec<Page>> {
+        let mut trails: std::collections::HashMap<i64, Vec<Page>> = std::collections::HashMap::new();
+        if entries.is_empty() {
+            return trails;
+        }
+        let ids = entries.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT entry, id, at, url, title FROM pages WHERE entry IN ({ids}) ORDER BY id");
+        let Ok(mut query) = self.db.prepare(&sql) else { return trails };
+        let rows = query.query_map([], |r| {
+            Ok((r.get::<_, i64>(0)?, Page { id: r.get(1)?, at: r.get(2)?, url: r.get(3)?, title: r.get(4)? }))
+        });
+        for (entry, page) in rows.into_iter().flatten().flatten() {
+            trails.entry(entry).or_default().push(page);
+        }
+        trails
+    }
+
     /// Entries, newest first, bookmarks first when searching.
     pub fn entries(&self, filter: &Filter) -> Vec<Entry> {
         let limit = if filter.limit == 0 { 500 } else { filter.limit };
@@ -500,6 +518,18 @@ mod tests {
         let kept: Vec<i64> =
             h.entries(&Filter { kept_only: true, ..Default::default() }).iter().map(|e| e.id).collect();
         assert_eq!(kept, [b]);
+    }
+
+    #[test]
+    fn reads_trails_together() {
+        let h = History::in_memory();
+        let (a, _) = h.visit(None, "https://a.org/", "A", 1).unwrap();
+        h.visit(Some(a), "https://a.org/b", "B", 2).unwrap();
+        let (b, _) = h.visit(None, "https://b.org/", "C", 3).unwrap();
+        let trails = h.trails(&[a, b]);
+        let titles = |id| trails[&id].iter().map(|p| p.title.as_str()).collect::<Vec<_>>();
+        assert_eq!(titles(a), ["A", "B"]);
+        assert_eq!(titles(b), ["C"]);
     }
 
     #[test]
