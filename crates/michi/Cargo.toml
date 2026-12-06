@@ -14,7 +14,10 @@ gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast"
 glib.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-ureq = "3"
+# Only for downloading the blocklists. TLS by rustls with ring, rather than
+# ureq's default of aws-lc, which would build a second crypto library in C.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
 env_logger.workspace = true

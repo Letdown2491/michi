@@ -7,6 +7,7 @@ mod bookmarks_file;
 mod browser;
 mod console;
 mod extensions;
+mod fetch;
 mod history;
 mod keys;
 mod niri;

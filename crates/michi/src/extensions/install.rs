@@ -51,12 +51,7 @@ fn slug(input: &str) -> Result<String> {
 /// name, and unpacks it into `into`. Blocks; run it off the main thread.
 pub fn download(input: &str, into: &Path) -> Result<Downloaded> {
     let slug = slug(input)?;
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(300)))
-        .user_agent("Michi")
-        .https_only(true)
-        .build()
-        .into();
+    let agent = crate::fetch::agent(Duration::from_secs(300));
     let mut response = agent.get(format!("{AMO}/api/v5/addons/addon/{slug}/")).call().map_err(|error| match error {
         ureq::Error::StatusCode(404) => anyhow::anyhow!("there's no add-on called {slug} on Firefox Add-ons"),
         error => anyhow::Error::new(error).context("couldn't reach Firefox Add-ons"),

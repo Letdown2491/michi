@@ -84,13 +84,13 @@ SOFTWARE.
 | async-broadcast | 0.7.2 | MIT | [48d36a6709db](#text-48d36a6709db) |
 | async-channel | 2.5.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-executor | 1.14.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| async-fs | 2.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| async-fs | 2.3.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-io | 2.6.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-lock | 3.5.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-net | 2.0.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| async-process | 2.5.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| async-process | 2.6.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-recursion | 1.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| async-signal | 0.2.14 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| async-signal | 0.2.15 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-task | 4.8.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-trait | 0.1.92 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | atomic-waker | 1.1.2 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a), [20746cc8a2fd](#text-20746cc8a2fd) |
@@ -149,7 +149,9 @@ SOFTWARE.
 | digest | 0.10.7 | MIT | [9c5127ab88e8](#text-9c5127ab88e8) |
 | digest | 0.11.3 | MIT | [c8d7f4fd612a](#text-c8d7f4fd612a) |
 | dirs | 5.0.1 | MIT | [f25a5b606859](#text-f25a5b606859) |
+| dirs | 6.0.0 | MIT | [f25a5b606859](#text-f25a5b606859) |
 | dirs-sys | 0.4.1 | MIT | [f25a5b606859](#text-f25a5b606859) |
+| dirs-sys | 0.5.0 | MIT | [f25a5b606859](#text-f25a5b606859) |
 | displaydoc | 0.2.7 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | dlib | 0.5.3 | MIT | [10e5daea68c3](#text-10e5daea68c3) |
 | document-features | 0.2.12 | MIT | [431b0387e5da](#text-431b0387e5da) |
@@ -189,7 +191,7 @@ SOFTWARE.
 | foldhash | 0.2.0 | Zlib | [b1181a40b2a7](#text-b1181a40b2a7) |
 | font-types | 0.11.3 | MIT | [163aebd02543](#text-163aebd02543) |
 | font-types | 0.12.7 | MIT | [f03893164caa](#text-f03893164caa) |
-| fontconfig-parser | 0.5.8 | MIT | [d8760bc3517a](#text-d8760bc3517a) |
+| fontconfig-parser | 0.5.9 | MIT | [d8760bc3517a](#text-d8760bc3517a) |
 | fontdb | 0.23.0 | MIT | [c80c671db143](#text-c80c671db143) |
 | fontdb | 0.24.0 | MIT | [c80c671db143](#text-c80c671db143) |
 | form_urlencoded | 1.2.3 | MIT | [33ed9a8ecf55](#text-33ed9a8ecf55) |
@@ -317,7 +319,7 @@ SOFTWARE.
 | markup5ever_rcdom | 0.3.0 | MIT | [35af0fd88338](#text-35af0fd88338) |
 | maybe-rayon | 0.1.1 | MIT | [0492c8a4e61d](#text-0492c8a4e61d) |
 | md-5 | 0.10.6 | MIT | [4031faf6212e](#text-4031faf6212e) |
-| memchr | 2.8.3 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
+| memchr | 2.8.4 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | memmap2 | 0.9.12 | MIT | [c18ee669bac9](#text-c18ee669bac9) |
 | mime | 0.3.18 | MIT | [a302dc760d97](#text-a302dc760d97) |
 | mime_guess | 2.0.5 | MIT | [e3c1a4eb6fce](#text-e3c1a4eb6fce) |
@@ -418,7 +420,6 @@ SOFTWARE.
 | rgb | 0.8.53 | MIT | [c7d50fa44b04](#text-c7d50fa44b04) |
 | ring | 0.17.14 | Apache-2.0 AND ISC | [edb9c6dbff46](#text-edb9c6dbff46), [473867fcf89f](#text-473867fcf89f), [07414b6c33f3](#text-07414b6c33f3) |
 | ropey | 2.0.0-beta.1 | MIT | [c82a6c158e79](#text-c82a6c158e79) |
-| roxmltree | 0.20.0 | MIT | [92f2a160c78f](#text-92f2a160c78f) |
 | roxmltree | 0.21.2 | MIT | [92f2a160c78f](#text-92f2a160c78f) |
 | rusqlite | 0.43.0 | MIT | [6061b8ea5b16](#text-6061b8ea5b16) |
 | rust-embed | 8.14.0 | MIT | [351ed35020f7](#text-351ed35020f7) |
@@ -457,7 +458,7 @@ SOFTWARE.
 | sha2 | 0.10.9 | MIT | [4031faf6212e](#text-4031faf6212e) |
 | sha2 | 0.11.3 | MIT | [535a6aa345e8](#text-535a6aa345e8) |
 | shellexpand | 3.1.2 | MIT | [a06b0bda1e40](#text-a06b0bda1e40) |
-| signal-hook-registry | 1.4.8 | MIT | [aaac889d0a4a](#text-aaac889d0a4a) |
+| signal-hook-registry | 1.4.9 | MIT | [aaac889d0a4a](#text-aaac889d0a4a) |
 | simd-adler32 | 0.3.10 | MIT | [627eff66d6c4](#text-627eff66d6c4) |
 | simd_helpers | 0.1.1 | MIT | [164f326a0806](#text-164f326a0806) |
 | simdutf8 | 0.1.5 | MIT | [1847e0e06981](#text-1847e0e06981) |
@@ -529,8 +530,8 @@ SOFTWARE.
 | unicode-vo | 0.1.0 | MIT | [c1ecaa7721a2](#text-c1ecaa7721a2) |
 | unicode-width | 0.2.3 | MIT | [20cec30ad778](#text-20cec30ad778), [033a9383ff21](#text-033a9383ff21) |
 | untrusted | 0.9.0 | ISC | [a1fff3442978](#text-a1fff3442978) |
-| ureq | 3.5.2 | MIT | [299aa079a485](#text-299aa079a485) |
-| ureq-proto | 0.7.1 | MIT | [bdcf37a4554a](#text-bdcf37a4554a) |
+| ureq | 3.6.0 | MIT | [299aa079a485](#text-299aa079a485) |
+| ureq-proto | 0.7.2 | MIT | [bdcf37a4554a](#text-bdcf37a4554a) |
 | url | 2.5.9 | MIT | [7a8093fb4a93](#text-7a8093fb4a93) |
 | usvg | 0.49.0 | MIT | [bf23df5f4fa1](#text-bf23df5f4fa1) |
 | utf-8 | 0.7.6 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |

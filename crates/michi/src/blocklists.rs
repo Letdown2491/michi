@@ -160,8 +160,7 @@ fn touch(path: &Path) {
 /// Finds uBOL's latest release and, unless it's `current`, downloads and
 /// converts its lists. Runs on a background thread.
 fn fetch(current: Option<&str>, lists: &[&str]) -> Result<Option<Update>> {
-    let agent: ureq::Agent =
-        ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(120))).user_agent("Michi").build().into();
+    let agent = crate::fetch::agent(Duration::from_secs(120));
     let get = |url: &str| -> Result<String> {
         agent
             .get(url)
