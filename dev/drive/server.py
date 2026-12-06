@@ -19,10 +19,15 @@ dev/drive/Containerfile and is built the first time it's needed.
 The repo's .mcp.json registers it for Claude Code. In a harness that takes
 only a command, give this file's absolute path: it runs itself.
 
+Screenshots are saved under target/drive/shots. Set MICHI_DRIVE_TEXT_ONLY=1
+for a model that can't read images, or start it as dev/drive/server-text-only.py:
+replies then name the saved file instead of carrying the image.
+
 It speaks MCP over stdio and needs only Python's standard library.
 """
 
 import base64
+import itertools
 import json
 import os
 import shutil
@@ -38,6 +43,12 @@ IMAGE = "localhost/michi-drive:latest"
 DEV_IMAGE = "localhost/michi-dev:latest"
 CONTAINER = f"michi-drive-{os.getpid()}"
 DRIVE = REPO / "target" / "drive"
+SHOTS = DRIVE / "shots"
+# For models that can't read images: screenshots are saved and named, never sent.
+# Started as server-text-only.py, a link to this file, it is text only too:
+# for harnesses that take a command but no environment.
+TEXT_ONLY = os.environ.get("MICHI_DRIVE_TEXT_ONLY", "") not in ("", "0") or "text-only" in Path(sys.argv[0]).name
+_shot_number = itertools.count(1)
 # The compositor's runtime directory, shared with the host so this server can
 # reach the Wayland socket itself.
 RUNTIME = DRIVE / "rt"
@@ -178,15 +189,23 @@ def need_michi():
 
 
 def screenshot_content():
-    shot = inside(["grim", "-"], timeout=30)
-    return {"type": "image", "data": base64.b64encode(shot.stdout).decode(), "mimeType": "image/png"}
+    """A screenshot, saved under target/drive/shots, and the image itself
+    unless the server is text only."""
+    shot = inside(["grim", "-"], timeout=30).stdout
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    path = SHOTS / f"{time.strftime('%H%M%S')}-{next(_shot_number):03}.png"
+    path.write_bytes(shot)
+    content = [{"type": "text", "text": f"Screenshot saved at {path}."}]
+    if not TEXT_ONLY:
+        content.append({"type": "image", "data": base64.b64encode(shot).decode(), "mimeType": "image/png"})
+    return content
 
 
 def finish(arguments, text):
     """The text, and a screenshot when the call asked for one."""
     content = [{"type": "text", "text": text}]
     if arguments.get("screenshot"):
-        content.append(screenshot_content())
+        content += screenshot_content()
     return content
 
 
@@ -437,7 +456,7 @@ def tool_start(arguments):
     time.sleep(float(arguments.get("settle_s", 3)))
     width, height = output_size()
     where = "in a window on the desktop" if visible else "headless"
-    return finish(arguments | {"screenshot": arguments.get("screenshot", True)}, f"Michi is running {where}, at {width}x{height}.")
+    return finish(arguments, f"Michi is running {where}, at {width}x{height}.")
 
 
 def tool_stop(arguments):
@@ -447,7 +466,7 @@ def tool_stop(arguments):
 
 def tool_screenshot(arguments):
     need_michi()
-    return [screenshot_content()]
+    return screenshot_content()
 
 
 def key_args(combo):
@@ -562,7 +581,7 @@ def tool_log(arguments):
 
 AFTER = {
     "wait_ms": {"type": "integer", "description": "How long to wait afterwards, in milliseconds (default 300)."},
-    "screenshot": {"type": "boolean", "description": "Return a screenshot taken after the wait."},
+    "screenshot": {"type": "boolean", "description": "Also take a screenshot after the wait. Leave it off unless you need to see the result."},
 }
 
 TOOLS = {
@@ -572,10 +591,10 @@ TOOLS = {
         "keep_profile": {"type": "boolean", "description": "Keep the profile from the last run: tabs, History, settings."},
         "visible": {"type": "boolean", "description": "Show Michi in a window on the developer's desktop, so they can watch. Input still goes only to Michi."},
         "settle_s": {"type": "number", "description": "Seconds to wait after starting (default 3)."},
-        "screenshot": {"type": "boolean", "description": "Return a screenshot (default true)."},
+        "screenshot": {"type": "boolean", "description": "Return a screenshot of the window once it's up."},
     }),
     "michi_stop": (tool_stop, "Quits Michi.", {}),
-    "michi_screenshot": (tool_screenshot, "Takes a screenshot of the whole window.", {}),
+    "michi_screenshot": (tool_screenshot, "Takes a screenshot of the whole window and saves it under target/drive/shots. Only call it when you need to see the window.", {}),
     "michi_key": (tool_key, "Presses keys, one after another: \"tab\", \"ctrl+l\", \"ctrl+shift+t\", \"enter\", \"f5\".", {
         "keys": {"description": "One key or a list of keys.", "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]},
     } | AFTER),
