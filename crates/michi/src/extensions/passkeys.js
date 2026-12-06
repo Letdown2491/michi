@@ -16,7 +16,24 @@ if (!navigator.credentials && window.isSecureContext) (() => {
   class PublicKeyCredential extends Credential {
     static isConditionalMediationAvailable() { return Promise.resolve(false); }
     static isUserVerifyingPlatformAuthenticatorAvailable() { return Promise.resolve(false); }
-    static getClientCapabilities() { return Promise.resolve({}); }
+    // Sites ask this before offering passkeys. The extension replaces the two
+    // checks above, not this one, so it answers from them.
+    static async getClientCapabilities() {
+      const ask = async (check) => { try { return !!(await check.call(PublicKeyCredential)); } catch { return false; } };
+      const conditional = await ask(PublicKeyCredential.isConditionalMediationAvailable);
+      const platform = await ask(PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable);
+      return {
+        conditionalCreate: conditional,
+        conditionalGet: conditional,
+        hybridTransport: false,
+        passkeyPlatformAuthenticator: platform,
+        userVerifyingPlatformAuthenticator: platform,
+        relatedOrigins: false,
+        signalAllAcceptedCredentials: false,
+        signalCurrentUserDetails: false,
+        signalUnknownCredential: false,
+      };
+    }
     static parseCreationOptionsFromJSON(o) {
       return { ...o, challenge: bytes(o.challenge), user: { ...o.user, id: bytes(o.user.id) }, excludeCredentials: ids(o.excludeCredentials) };
     }
