@@ -608,9 +608,17 @@ impl Browser {
         browser.engine.on_copy(move |text| events.borrow_mut().push(PageEvent::Copied(text)));
 
         cx.spawn(async move |this, cx| {
+            // History fades at start, then hourly while Michi stays open.
+            let mut ticks: u32 = 0;
             loop {
                 cx.background_executor().timer(std::time::Duration::from_secs(30)).await;
+                ticks = ticks.wrapping_add(1);
                 let checked = this.update(cx, |browser, cx| {
+                    if ticks.is_multiple_of(120)
+                        && let Err(error) = browser.history.fade(crate::history::now())
+                    {
+                        log::warn!("couldn't let old History go: {error}");
+                    }
                     browser.settle_idle_tabs(cx);
                     browser.put_away_idle_tabs();
                     browser.restart_crashed_backgrounds();
