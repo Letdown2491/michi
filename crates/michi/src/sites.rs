@@ -89,6 +89,12 @@ pub fn site_key(host: &str) -> &str {
 }
 
 impl SiteStore {
+    /// A store that remembers nothing, for tests.
+    #[cfg(test)]
+    pub fn empty() -> Self {
+        Self { dir: PathBuf::new(), zoom: BTreeMap::new(), permissions: BTreeMap::new() }
+    }
+
     pub fn load(profile_dir: &Path) -> Self {
         Self {
             dir: profile_dir.to_path_buf(),

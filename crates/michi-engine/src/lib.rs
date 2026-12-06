@@ -41,7 +41,7 @@ pub use file_chooser::FileChooser;
 pub use filters::{ContentFilter, FilterStore};
 pub use frame::{DmaBuf, DmaBufPlane, Frame, take_destroyed_buffers};
 pub use https::escape as escape_html;
-pub use page::{Button, Modifiers, NewPage, Page, ScrollDelta, Security};
+pub use page::{Button, Certificate, CertificateProblem, Modifiers, NewPage, Page, ScrollDelta, Security};
 pub use permissions::{Permission, PermissionRequest};
 pub use platform::Engine;
 pub use privacy::{ClearData, CookiePolicy, forget_site_data};

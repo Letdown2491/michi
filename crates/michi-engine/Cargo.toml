@@ -9,7 +9,7 @@ version.workspace = true
 [dependencies]
 glib-sys.workspace = true
 gobject-sys.workspace = true
-gio-sys.workspace = true
+gio-sys = { workspace = true, features = ["v2_70"] }
 serde.workspace = true
 serde_json.workspace = true
 wpe-platform-sys.workspace = true

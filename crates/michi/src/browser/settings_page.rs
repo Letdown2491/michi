@@ -154,6 +154,17 @@ impl SettingsPage {
     }
 
     /// Puts the cursor in the settings search.
+    /// Shows a site's settings, as the site info panel asks.
+    pub(super) fn show_site(&mut self, name: String, cx: &mut Context<Self>) {
+        self.section = Section::Sites;
+        self.site = Some(name);
+        self.forgetting = false;
+        self.open = None;
+        // What it stores may have changed since the list was read.
+        self.site_data = None;
+        cx.notify();
+    }
+
     pub(super) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.update(cx, |input, cx| {
             input.focus(window, cx);
@@ -1310,7 +1321,7 @@ fn summary(store: &SiteStore, site: &Site) -> String {
 }
 
 /// What a site stores, in a sentence.
-fn stored_summary(data: &SiteData) -> String {
+pub(super) fn stored_summary(data: &SiteData) -> String {
     let mut text = stored_kinds(data);
     if data.bytes > 0 {
         text.push_str(&format!(" ({} cached)", super::downloads::size(data.bytes)));

@@ -27,6 +27,7 @@ mod find_bar;
 mod page_menu;
 mod permission_prompt;
 mod settings_page;
+mod site_info;
 mod zoom;
 
 use downloads::Downloads;
@@ -255,6 +256,10 @@ pub struct Browser {
     ext: extensions::Extensions,
     /// Tabs closed lately, the last closed last, for reopening.
     closed: Vec<ClosedTab>,
+    /// The site info panel, while it's open.
+    site_info: Option<site_info::SiteInfo>,
+    /// When a click outside last closed the site info panel.
+    site_info_closed: Option<std::time::Instant>,
 }
 
 /// A tab closed lately: enough to bring it back as it was.
@@ -433,6 +438,8 @@ impl Browser {
             answers: Rc::default(),
             ext,
             closed: Vec::new(),
+            site_info: None,
+            site_info_closed: None,
         };
 
         for (url, title) in browser.pinned_store.load() {
@@ -655,6 +662,7 @@ impl Browser {
     fn activate(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         self.page_menu = None;
+        self.site_info = None;
         if id != self.active {
             self.close_find(&CloseFind, window, cx);
         }
@@ -1379,7 +1387,15 @@ impl Render for Browser {
                     .children(permission_prompt)
                     .when_some(find_field, |field, find| field.child(find))
                     .when(!self.find.open, |field| {
-                        field.child(security_badge(security)).child(Input::new(&self.address).appearance(false))
+                        let badge = div().id("site-info-button").child(security_badge(security));
+                        let badge = if security == Security::Local {
+                            badge
+                        } else {
+                            badge.rounded(px(5.)).pr(px(4.)).hover(|s| s.bg(rgb(SELECTED))).on_click(cx.listener(
+                                |b, event: &gpui::ClickEvent, window, cx| b.toggle_site_info(event, window, cx),
+                            ))
+                        };
+                        field.child(badge).child(Input::new(&self.address).appearance(false))
                     }),
             )
             .when_some(self.active_zoom(cx), |strip, level| {
@@ -1533,6 +1549,9 @@ impl Render for Browser {
         }
         if let Some(menu) = self.render_page_menu(cx) {
             root = root.child(menu);
+        }
+        if let Some(panel) = self.render_site_info(cx) {
+            root = root.child(panel);
         }
         if let Some((id, position)) = self.menu
             && let Some(tab) = self.tab(id)

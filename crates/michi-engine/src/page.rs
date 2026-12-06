@@ -734,6 +734,105 @@ impl Page {
         let answered = unsafe { wk::webkit_web_view_get_tls_info(self.web_view, &mut certificate, &mut errors) != 0 };
         if answered && errors != 0 { Security::NotSecure } else { Security::Secure }
     }
+
+    /// What the certificate of a page loaded over HTTPS says.
+    pub fn certificate(&self) -> Option<Certificate> {
+        if !self.uri().unwrap_or_default().starts_with("https://") {
+            return None;
+        }
+        let mut certificate = ptr::null_mut();
+        let mut errors = 0;
+        unsafe {
+            if wk::webkit_web_view_get_tls_info(self.web_view, &mut certificate, &mut errors) == 0
+                || certificate.is_null()
+            {
+                return None;
+            }
+            let issuer = gio_sys::g_tls_certificate_get_issuer_name(certificate.cast());
+            let issuer = if issuer.is_null() {
+                None
+            } else {
+                let name = std::ffi::CStr::from_ptr(issuer).to_string_lossy().into_owned();
+                glib_sys::g_free(issuer.cast());
+                issuer_name(&name)
+            };
+            let until = gio_sys::g_tls_certificate_get_not_valid_after(certificate.cast());
+            let valid_until = (!until.is_null()).then(|| {
+                let seconds = glib_sys::g_date_time_to_unix(until);
+                glib_sys::g_date_time_unref(until);
+                seconds
+            });
+            Some(Certificate { issuer, valid_until, problems: CertificateProblem::from_flags(errors) })
+        }
+    }
+}
+
+/// What a page's certificate says, for showing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Certificate {
+    /// Who issued it: its organisation, or failing that its common name.
+    pub issuer: Option<String>,
+    /// When it stops being valid, in seconds since 1970.
+    pub valid_until: Option<i64>,
+    pub problems: Vec<CertificateProblem>,
+}
+
+/// Something wrong with a certificate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CertificateProblem {
+    /// It wasn't issued by an authority the system trusts.
+    UntrustedIssuer,
+    /// It's for a different site.
+    WrongSite,
+    NotYetValid,
+    Expired,
+    Revoked,
+    /// It uses weak cryptography.
+    Weak,
+    Other,
+}
+
+impl CertificateProblem {
+    fn from_flags(flags: u32) -> Vec<Self> {
+        let known = [
+            (gio_sys::G_TLS_CERTIFICATE_UNKNOWN_CA, Self::UntrustedIssuer),
+            (gio_sys::G_TLS_CERTIFICATE_BAD_IDENTITY, Self::WrongSite),
+            (gio_sys::G_TLS_CERTIFICATE_NOT_ACTIVATED, Self::NotYetValid),
+            (gio_sys::G_TLS_CERTIFICATE_EXPIRED, Self::Expired),
+            (gio_sys::G_TLS_CERTIFICATE_REVOKED, Self::Revoked),
+            (gio_sys::G_TLS_CERTIFICATE_INSECURE, Self::Weak),
+        ];
+        let mut problems: Vec<Self> = known.iter().filter(|(flag, _)| flags & flag != 0).map(|(_, p)| *p).collect();
+        let rest = flags & !known.iter().fold(0, |all, (flag, _)| all | flag);
+        if rest != 0 {
+            problems.push(Self::Other);
+        }
+        problems
+    }
+}
+
+/// The name to show from a certificate's issuer, given as a distinguished
+/// name such as `CN=R11,O=Let's Encrypt,C=US`: its organisation, or else its
+/// common name.
+fn issuer_name(dn: &str) -> Option<String> {
+    let mut parts = Vec::new();
+    let mut part = String::new();
+    let mut chars = dn.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => part.extend(chars.next()),
+            ',' => parts.push(std::mem::take(&mut part)),
+            _ => part.push(c),
+        }
+    }
+    parts.push(part);
+    let value = |key: &str| {
+        parts.iter().find_map(|p| {
+            let (k, v) = p.split_once('=')?;
+            (k.trim().eq_ignore_ascii_case(key) && !v.trim().is_empty()).then(|| v.trim().to_string())
+        })
+    };
+    value("O").or_else(|| value("CN"))
 }
 
 /// How a page reached us.
@@ -893,5 +992,23 @@ mod tests {
         assert!(opens_new_tab(LEFT_BUTTON, ctrl));
         assert!(!opens_new_tab(LEFT_BUTTON, 0));
         assert!(!opens_new_tab(3, ctrl));
+    }
+
+    #[test]
+    fn names_certificate_issuers() {
+        assert_eq!(issuer_name("CN=R11,O=Let's Encrypt,C=US").as_deref(), Some("Let's Encrypt"));
+        assert_eq!(issuer_name("CN=Example Root").as_deref(), Some("Example Root"));
+        assert_eq!(issuer_name(r"CN=x,O=Acme\, Inc.,C=US").as_deref(), Some("Acme, Inc."));
+        assert_eq!(issuer_name("C=US"), None);
+    }
+
+    #[test]
+    fn reads_certificate_problems() {
+        assert_eq!(CertificateProblem::from_flags(0), vec![]);
+        let flags = gio_sys::G_TLS_CERTIFICATE_EXPIRED | gio_sys::G_TLS_CERTIFICATE_BAD_IDENTITY | 1 << 10;
+        assert_eq!(
+            CertificateProblem::from_flags(flags),
+            vec![CertificateProblem::WrongSite, CertificateProblem::Expired, CertificateProblem::Other]
+        );
     }
 }
