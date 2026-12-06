@@ -510,6 +510,15 @@ impl Browser {
         self.tabs.iter().find(|t| t.page.as_ref().is_some_and(|p| p.content_id() == page))
     }
 
+    /// The tab `page` shows in: its own, or for an extension frame Michi
+    /// draws over a page, that page's, as for a frame inside it.
+    fn tab_holding(&self, page: u64) -> Option<&Tab> {
+        self.tab_for_page(page).or_else(|| {
+            let overlay = self.ext.overlays.values().find(|o| o.page.content_id() == page)?;
+            self.tab_for_page(overlay.owner_page)
+        })
+    }
+
     /// Whether `page` is one Michi has open: a tab, a popup, an extension
     /// frame or a background page.
     fn page_is_live(&self, page: u64) -> bool {
@@ -600,7 +609,7 @@ impl Browser {
         if let Some(origin) = michi_engine::url::origin(&caller.url) {
             sender["origin"] = json!(origin);
         }
-        if let Some(tab) = self.tab_for_page(caller.page) {
+        if let Some(tab) = self.tab_holding(caller.page) {
             sender["tab"] = self.tab_json(tab, None);
         }
         sender
@@ -1108,7 +1117,7 @@ impl Browser {
             },
             "tabs.getCurrent" => {
                 let tab =
-                    self.tab_for_page(caller.page).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
+                    self.tab_holding(caller.page).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
                 ok(reply, tab);
             }
             "tabs.create" => {
