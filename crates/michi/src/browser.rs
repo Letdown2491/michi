@@ -212,7 +212,8 @@ pub struct Browser {
     pinned_store: PinnedStore,
     session_store: SessionStore,
     address: Entity<InputState>,
-    /// What the address bar shows while you're not typing in it.
+    /// The address of the page shown, as WebKit has it. The address bar
+    /// shows it as `url::display` makes it readable while you aren't typing.
     address_shown: String,
     page_focus: FocusHandle,
     menu: Option<(u64, Point<Pixels>)>,
@@ -346,7 +347,7 @@ impl Browser {
         cx.subscribe_in(&address, window, |browser, _, event: &InputEvent, window, cx| match event {
             InputEvent::PressEnter { .. } => browser.go_to_typed_address(window, cx),
             InputEvent::Blur => {
-                let shown = browser.address_shown.clone();
+                let shown = michi_engine::url::display(&browser.address_shown);
                 browser.address.update(cx, |input, cx| input.set_value(shown, window, cx));
             }
             _ => {}
@@ -700,6 +701,7 @@ impl Browser {
         if shown != self.address_shown {
             self.address_shown = shown.clone();
             if !self.address.read(cx).focus_handle(cx).is_focused(window) {
+                let shown = michi_engine::url::display(&shown);
                 self.address.update(cx, |input, cx| input.set_value(shown, window, cx));
             }
         }
@@ -707,7 +709,15 @@ impl Browser {
 
     fn go_to_typed_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let typed = self.address.read(cx).value().to_string();
-        let Some(uri) = address_for(&typed, settings::get(cx).search_template()) else { return };
+        // The address shown, unchanged: load it exactly, not as decoded.
+        let unchanged =
+            !self.address_shown.is_empty() && typed.trim() == michi_engine::url::display(&self.address_shown);
+        let uri = if unchanged {
+            Some(self.address_shown.clone())
+        } else {
+            address_for(&typed, settings::get(cx).search_template())
+        };
+        let Some(uri) = uri else { return };
         if uri == SETTINGS_URI {
             self.address_shown.clear();
             return self.open_settings(&OpenSettings, window, cx);

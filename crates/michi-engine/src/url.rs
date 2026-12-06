@@ -90,6 +90,239 @@ pub fn within(host: &str, domain: &str) -> bool {
     host == domain || host.strip_suffix(domain).is_some_and(|rest| rest.ends_with('.'))
 }
 
+/// An `http` or `https` address as people read it, for the address bar:
+/// percent-encoded text in other languages decoded, and hosts in Japanese,
+/// Chinese, Korean or accented Latin shown in their own letters rather than
+/// as punycode (`xn--…`).
+///
+/// Anything that could make one address look like another stays encoded:
+/// ASCII escapes such as `%2F` and `%20`, spaces, control, invisible and
+/// direction characters, look-alike slashes and dots, and hosts in other
+/// scripts or mixing scripts. Other addresses come back unchanged. The text
+/// is still a valid address, so typing it in again loads the same page.
+pub fn display(uri: &str) -> String {
+    let Some(p) = parts(uri) else { return uri.to_string() };
+    if p.scheme != "http" && p.scheme != "https" {
+        return uri.to_string();
+    }
+    let Some((scheme, after)) = uri.split_once("://") else { return uri.to_string() };
+    let authority = &after[..after.len() - p.rest.len()];
+    let (user, host_port) = match authority.rsplit_once('@') {
+        Some((user, rest)) => (Some(user), rest),
+        None => (None, authority),
+    };
+    let (host, port) = match host_port.starts_with('[') {
+        true => (host_port, ""),
+        false => host_port.split_at(host_port.find(':').unwrap_or(host_port.len())),
+    };
+    let host: Vec<String> = host
+        .split('.')
+        .map(|label| {
+            let lower = label.to_ascii_lowercase();
+            match lower.strip_prefix("xn--").and_then(punycode_decode) {
+                Some(decoded) if readable_label(&decoded) => decoded,
+                _ => label.to_string(),
+            }
+        })
+        .collect();
+    let user = user.map(|u| format!("{u}@")).unwrap_or_default();
+    format!("{scheme}://{user}{}{port}{}", host.join("."), decode_text(p.rest))
+}
+
+/// Decodes the percent escapes that spell readable characters outside
+/// ASCII, leaving every other escape as it was.
+fn decode_text(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        // A run of escapes of bytes from 0x80 up, with where each starts.
+        let mut run: Vec<(u8, usize)> = Vec::new();
+        let mut j = i;
+        while let Some(byte) = escaped_byte(bytes, j).filter(|b| *b >= 0x80) {
+            run.push((byte, j));
+            j += 3;
+        }
+        if run.is_empty() {
+            let len = text[i..].chars().next().map_or(1, char::len_utf8);
+            out.push_str(&text[i..i + len]);
+            i += len;
+            continue;
+        }
+        let raw: Vec<u8> = run.iter().map(|(b, _)| *b).collect();
+        let mut at = 0;
+        while at < raw.len() {
+            let valid = match std::str::from_utf8(&raw[at..]) {
+                Ok(all) => all,
+                Err(error) => std::str::from_utf8(&raw[at..at + error.valid_up_to()]).unwrap_or(""),
+            };
+            for c in valid.chars() {
+                let start = run[at].1;
+                let len = c.len_utf8();
+                if readable_char(c) {
+                    out.push(c);
+                } else {
+                    out.push_str(&text[start..start + 3 * len]);
+                }
+                at += len;
+            }
+            if at < raw.len() && valid.is_empty() {
+                // A byte that starts no character: keep its escape.
+                let start = run[at].1;
+                out.push_str(&text[start..start + 3]);
+                at += 1;
+            }
+        }
+        i = j;
+    }
+    out
+}
+
+fn escaped_byte(bytes: &[u8], at: usize) -> Option<u8> {
+    if bytes.get(at) != Some(&b'%') {
+        return None;
+    }
+    let hex = std::str::from_utf8(bytes.get(at + 1..at + 3)?).ok()?;
+    u8::from_str_radix(hex, 16).ok()
+}
+
+/// Whether a decoded character can be shown as itself: not one that's
+/// invisible, changes text direction, or looks like part of an address.
+fn readable_char(c: char) -> bool {
+    !c.is_control()
+        && !c.is_whitespace()
+        && !matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{FFA0}'
+            | '\u{FFF0}'..='\u{FFFF}' | '\u{E0000}'..='\u{E0FFF}'
+            | '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..
+            // Look-alike slashes, dots, colons and the like.
+            | '\u{2024}' | '\u{2044}' | '\u{2215}' | '\u{2236}' | '\u{29F8}' | '\u{3002}' | '\u{FE52}'
+            | '\u{FE55}' | '\u{FF0E}' | '\u{FF0F}' | '\u{FF1A}' | '\u{FF1F}' | '\u{FF03}' | '\u{FF20}')
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Ascii,
+    Latin,
+    Han,
+    Kana,
+    Hangul,
+}
+
+fn script(c: char) -> Option<Script> {
+    Some(match c {
+        'a'..='z' | '0'..='9' | '-' => Script::Ascii,
+        // Latin-1 and Latin Extended-A letters, and Vietnamese, without
+        // the ones that pass for ASCII letters.
+        '\u{00E0}'..='\u{017E}' if !matches!(c, '\u{00F7}' | '\u{0131}' | '\u{0138}' | '\u{0140}') => Script::Latin,
+        '\u{1EA1}'..='\u{1EF9}' => Script::Latin,
+        '\u{3041}'..='\u{3096}' | '\u{309D}' | '\u{309E}' | '\u{30A1}'..='\u{30FA}' | '\u{30FC}'..='\u{30FE}' => {
+            Script::Kana
+        }
+        '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{3005}' => Script::Han,
+        '\u{AC00}'..='\u{D7A3}' => Script::Hangul,
+        _ => return None,
+    })
+}
+
+/// Whether a host label can be shown in its own letters: lower-case ASCII
+/// with accented Latin, or Chinese, Japanese or Korean text with ASCII
+/// digits and hyphens. Every other script, and every mix of these, stays
+/// punycode.
+fn readable_label(label: &str) -> bool {
+    let mut seen = Vec::new();
+    for c in label.chars() {
+        let Some(script) = script(c) else { return false };
+        if !seen.contains(&script) {
+            seen.push(script);
+        }
+    }
+    let has = |s| seen.contains(&s);
+    let latin = has(Script::Latin);
+    let cjk = has(Script::Han) || has(Script::Kana) || has(Script::Hangul);
+    if !latin && !cjk || latin && cjk || has(Script::Kana) && has(Script::Hangul) {
+        return false;
+    }
+    // Characters that pass for a slash or a hyphen next to ASCII letters.
+    let ascii_letters = label.chars().any(|c| c.is_ascii_lowercase());
+    !(cjk
+        && ascii_letters
+        && label.chars().any(|c| {
+            matches!(
+                c,
+                '\u{30CE}'
+                    | '\u{30FC}'
+                    | '\u{4E00}'
+                    | '\u{4E28}'
+                    | '\u{4E36}'
+                    | '\u{4E3F}'
+                    | '\u{4E5B}'
+                    | '\u{30FD}'
+                    | '\u{30FE}'
+            )
+        }))
+}
+
+/// Decodes a punycode label (RFC 3492), without its `xn--`.
+fn punycode_decode(input: &str) -> Option<String> {
+    const BASE: u32 = 36;
+    const TMIN: u32 = 1;
+    const TMAX: u32 = 26;
+    let (basic, extended) = match input.rfind('-') {
+        Some(at) => (&input[..at], &input[at + 1..]),
+        None => ("", input),
+    };
+    if !basic.is_ascii() || extended.is_empty() {
+        return None;
+    }
+    let mut out: Vec<char> = basic.chars().collect();
+    let (mut n, mut i, mut bias) = (128u32, 0u32, 72u32);
+    let mut digits = extended.bytes();
+    loop {
+        let old_i = i;
+        let mut w = 1u32;
+        let mut k = BASE;
+        loop {
+            let digit = match digits.next()? {
+                b @ b'a'..=b'z' => b - b'a',
+                b @ b'A'..=b'Z' => b - b'A',
+                b @ b'0'..=b'9' => b - b'0' + 26,
+                _ => return None,
+            } as u32;
+            i = i.checked_add(digit.checked_mul(w)?)?;
+            let t = k.saturating_sub(bias).clamp(TMIN, TMAX);
+            if digit < t {
+                break;
+            }
+            w = w.checked_mul(BASE - t)?;
+            k += BASE;
+        }
+        let len = out.len() as u32 + 1;
+        bias = adapt(i - old_i, len, old_i == 0);
+        n = n.checked_add(i / len)?;
+        i %= len;
+        out.insert(i as usize, char::from_u32(n)?);
+        i += 1;
+        if digits.len() == 0 {
+            break;
+        }
+    }
+    Some(out.into_iter().collect())
+}
+
+fn adapt(delta: u32, points: u32, first: bool) -> u32 {
+    let mut delta = if first { delta / 700 } else { delta / 2 };
+    delta += delta / points;
+    let mut k = 0;
+    while delta > (36 - 1) * 26 / 2 {
+        delta /= 36 - 1;
+        k += 36;
+    }
+    k + 36 * delta / (delta + 38)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -123,5 +356,53 @@ mod tests {
         assert!(within("a.example.com", "example.com"));
         assert!(within("example.com", "example.com"));
         assert!(!within("badexample.com", "example.com"));
+    }
+
+    #[test]
+    fn decodes_punycode() {
+        assert_eq!(punycode_decode("mnchen-3ya").as_deref(), Some("münchen"));
+        assert_eq!(punycode_decode("wgv71a119e").as_deref(), Some("日本語"));
+        assert_eq!(punycode_decode("bcher-kva").as_deref(), Some("bücher"));
+        assert_eq!(punycode_decode("80ak6aa92e").as_deref(), Some("аррӏе"));
+        assert_eq!(punycode_decode("!!"), None);
+        assert_eq!(punycode_decode("abc-"), None);
+    }
+
+    #[test]
+    fn shows_addresses_readably() {
+        assert_eq!(
+            display("https://en.wikipedia.org/wiki/Kumano_Kod%C5%8D"),
+            "https://en.wikipedia.org/wiki/Kumano_Kodō"
+        );
+        assert_eq!(
+            display("https://ja.wikipedia.org/wiki/%E7%86%8A%E9%87%8E?q=%E5%8F%A4#%E9%81%93"),
+            "https://ja.wikipedia.org/wiki/熊野?q=古#道"
+        );
+        assert_eq!(display("https://xn--wgv71a119e.jp/"), "https://日本語.jp/");
+        assert_eq!(display("https://www.XN--MNCHEN-3YA.de:8080/a"), "https://www.münchen.de:8080/a");
+        // ASCII escapes, spaces and broken UTF-8 stay as they were.
+        assert_eq!(display("https://a.org/a%20b%2Fc%3F"), "https://a.org/a%20b%2Fc%3F");
+        assert_eq!(display("https://a.org/%C3%A9%E2%80%AE%C3"), "https://a.org/é%E2%80%AE%C3");
+        assert_eq!(display("https://a.org/%e3%81%82%e2%81%84x"), "https://a.org/あ%e2%81%84x");
+        assert_eq!(display("https://a.org/%FF%C3%A9"), "https://a.org/%FFé");
+        // Look-alike and mixed-script hosts stay punycode.
+        assert_eq!(display("https://xn--80ak6aa92e.com/"), "https://xn--80ak6aa92e.com/");
+        assert_eq!(display("https://u:p@a.org/%C3%A9"), "https://u:p@a.org/é");
+        assert_eq!(display("http://[::1]:80/%C3%A9"), "http://[::1]:80/é");
+        assert_eq!(display("file:///tmp/%C3%A9"), "file:///tmp/%C3%A9");
+        assert_eq!(display("about:blank"), "about:blank");
+    }
+
+    #[test]
+    fn judges_host_labels() {
+        assert!(readable_label("münchen"));
+        assert!(readable_label("日本語"));
+        assert!(readable_label("ひらがな2"));
+        assert!(readable_label("한국어"));
+        assert!(!readable_label("example"));
+        assert!(!readable_label("аррӏе"));
+        assert!(!readable_label("mün日本"));
+        assert!(!readable_label("google\u{30CE}com"));
+        assert!(!readable_label("ひら한"));
     }
 }
