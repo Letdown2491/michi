@@ -13,7 +13,17 @@ dev="$repo/dev/michi-dev"
 echo "pre-push: checking formatting"
 "$dev" cargo fmt --check
 echo "pre-push: running clippy"
-"$dev" cargo clippy -q --all-targets -- -D warnings
+"$dev" cargo clippy -q --locked --all-targets -- -D warnings
 echo "pre-push: running the tests"
-"$dev" cargo test -q
+"$dev" cargo test -q --locked
+echo "pre-push: checking the third-party notices are current"
+meta="$(mktemp)"
+notices="$(mktemp)"
+trap 'rm -f "$meta" "$notices"' EXIT
+"$dev" cargo metadata -q --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu > "$meta"
+python3 -I "$repo/dev/notices.py" "$meta" > "$notices"
+if ! cmp -s "$notices" "$repo/THIRD-PARTY-NOTICES.md"; then
+    echo "pre-push: THIRD-PARTY-NOTICES.md is out of date. Make it again with dev/notices.py, as it says at its top." >&2
+    exit 1
+fi
 echo "pre-push: all good"

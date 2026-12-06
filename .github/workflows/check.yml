@@ -1,0 +1,67 @@
+# Checks every push and pull request as dev/pre-push does locally:
+# formatting, lints, tests, and that THIRD-PARTY-NOTICES.md is current.
+# It builds in the same container as dev/michi-dev, with the toolchain that
+# rust-toolchain.toml names.
+name: Check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the development container
+        run: docker build -t michi-dev -f dev/Containerfile dev
+
+      - name: Restore crates and build output
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: check-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'dev/Containerfile') }}
+          restore-keys: check-
+
+      - name: Install the toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Check
+        run: |
+          docker run --rm \
+            --volume "$PWD:/src" \
+            --volume "$HOME/.cargo:/root/.cargo" \
+            --volume "$HOME/.rustup:/root/.rustup" \
+            michi-dev sh -c '
+              set -e
+              rustup component add rustfmt clippy
+              cargo fmt --check
+              cargo clippy -q --locked --all-targets -- -D warnings
+              cargo test -q --locked
+              cargo metadata -q --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu > /tmp/meta.json
+              cp /tmp/meta.json /src/target/meta.json
+            '
+          sudo chown -R "$(id -u):$(id -g)" target ~/.cargo
+
+      - name: Check the third-party notices are current
+        run: |
+          python3 -I dev/notices.py target/meta.json > target/notices.md
+          if ! cmp -s target/notices.md THIRD-PARTY-NOTICES.md; then
+            echo "::error::THIRD-PARTY-NOTICES.md is out of date. Make it again with dev/notices.py, as it says at its top."
+            exit 1
+          fi

@@ -120,7 +120,8 @@ def texts(package, chosen):
     # Metadata made in dev/michi-dev names the container's paths.
     if folder.startswith("/root/.cargo/") and not os.path.isdir(folder):
         folder = os.path.expanduser("~/.cargo/") + folder[len("/root/.cargo/"):]
-    found = []
+    offered = {lic for choice in alternatives(package.get("license") or "") for lic in choice}
+    found, licensed = [], False
     for entry in sorted(os.listdir(folder)):
         upper = entry.upper()
         if not re.match(r"^(LICEN[CS]E|COPYING|NOTICE|COPYRIGHT|UNLICENSE)", upper):
@@ -128,14 +129,20 @@ def texts(package, chosen):
         path = os.path.join(folder, entry)
         if not os.path.isfile(path):
             continue
-        # With a choice of files, only the chosen licences' and notices.
+        # With a choice of licences, leave out only the texts of those not
+        # taken. Other files, such as LICENSE-BORINGSSL or LICENSE-WHATWG,
+        # are notices for code the crate carries, and always apply.
         suffix = re.sub(r"^(LICEN[CS]E|COPYING)[-_.]?", "", upper).split(".")[0]
         if suffix and suffix not in ("MD", "TXT") and upper.startswith(("LICEN", "COPYING")):
-            if not any(suffix.replace("_", "-").startswith(lic.upper().split(" ")[0].split("-")[0]) for lic in chosen):
+            names = lambda lic: suffix.replace("_", "-").startswith(lic.upper().split(" ")[0].split("-")[0])
+            if any(names(lic) for lic in offered) and not any(names(lic) for lic in chosen):
                 continue
+            licensed |= any(names(lic) for lic in chosen)
+        elif upper.startswith(("LICEN", "COPYING", "UNLICENSE")):
+            licensed = True
         with open(path, encoding="utf-8", errors="replace") as file:
             found.append(file.read().strip())
-    return found
+    return found, licensed
 
 
 def main():
@@ -158,16 +165,19 @@ def main():
     for package in sorted((packages[i] for i in shipped), key=lambda p: (p["name"], p["version"])):
         chosen = choose(package)
         refs = []
-        for text in texts(package, chosen):
+        shipped_texts, licensed = texts(package, chosen)
+        for text in shipped_texts:
             key = hashlib.sha256(text.encode()).hexdigest()[:12]
             bodies.setdefault(key, text)
             refs.append(key)
-        rows.append((package, chosen, refs))
+        rows.append((package, chosen, refs, licensed))
 
-    # Crates that ship no texts get their licence's standard text: MIT with
-    # their authors named, others as another crate ships it.
-    for index, (package, chosen, refs) in enumerate(rows):
-        if refs:
+    # Crates that ship no licence text, only other notices or nothing, get
+    # their licence's standard text: MIT with their authors named, others
+    # as another crate ships it.
+    for index, (package, chosen, refs, licensed) in enumerate(rows):
+        if licensed:
+            rows[index] = (package, chosen, refs)
             continue
         for lic in chosen:
             if lic == "MIT":
@@ -191,6 +201,11 @@ def main():
     out.write("the licence named here. This file is made by `dev/notices.py`. The Flatpak also ships WPE WebKit (LGPL 2.1 ")
     out.write("and BSD) and WOFF2 (MIT), with their licences in `share/licenses/io.github.Letdown2491.michi/`; the other ")
     out.write("libraries Michi loads come with the Flatpak runtime or the system and carry their own notices.\n\n")
+    # Michi's own icons come from Lucide, whose notice goes with them.
+    lucide = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates/michi/assets/icons/LICENSE-LUCIDE")
+    with open(lucide, encoding="utf-8") as file:
+        out.write("## Michi's icons\n\nMichi's icons are from Lucide, under the ISC licence:\n\n")
+        out.write(f"```text\n{file.read().strip()}\n```\n\n## Crates\n\n")
     out.write("| Crate | Version | Licence | Texts |\n|---|---|---|---|\n")
     for package, chosen, refs in rows:
         links = ", ".join(f"[{r}](#text-{r})" for r in refs) or "none shipped"
