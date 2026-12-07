@@ -33,8 +33,8 @@ tag="${1:?usage: packaging/release.sh vX.Y.Z}"
 version="${tag#v}"
 app=io.github.Letdown2491.michi
 registry=ghcr.io/letdown2491/michi
-# Orchard v0.5.4. Sign.yml builds the same commit; change both together.
-orchard_rev=4532b711eb857d36feee9e3a1568fc816ce3a933
+# Orchard v0.5.5. Sign.yml builds the same commit; change both together.
+orchard_rev=40358859d3847e4a5759a7c0848d19a727e2d37d
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo"
@@ -88,6 +88,35 @@ if [[ "$(cat "$out/rev" 2>/dev/null)" != "$orchard_rev" ]]; then
         --git https://github.com/Letdown2491/orchard --rev "$orchard_rev" orchard-publish
     echo "$orchard_rev" > "$out/rev"
 fi
+
+echo "release: checking the image's symlinks"
+# Orchard 0.5.4 and older shipped every symlink pointing at the build
+# machine, and Michi couldn't find WebKit once installed. The image is built
+# here first, unsigned and without uploading, and each link in it must say
+# what the tree's link says, or nothing is pushed.
+rm -rf "${out:?}/check"
+podman run --rm --security-opt label=disable --volume "$repo:/src" --workdir /src \
+    --env ORCHARD_PUBLISH_VERSION="$version" localhost/michi-dev:latest \
+    target/orchard/bin/orchard-publish "packaging/$app.publish.toml" \
+    --prepare --arch linux-x86_64 --out target/orchard/check >/dev/null
+python3 -I - "$out/check/$app-linux-x86_64.manifest.json" "$out/check" "$out/tree" <<'EOF' || fail "the image's symlinks don't match the tree"
+import json, os, sys, tarfile
+manifest, folder, tree = sys.argv[1:]
+layer = json.load(open(manifest))["layers"][0]["digest"].split(":")[1]
+with tarfile.open(os.path.join(folder, layer)) as archive:
+    shipped = {m.name.lstrip("./"): m.linkname for m in archive if m.issym()}
+wanted = {}
+for root, dirs, files in os.walk(tree):
+    for name in dirs + files:
+        path = os.path.join(root, name)
+        if os.path.islink(path):
+            wanted[os.path.relpath(path, tree)] = os.readlink(path)
+wrong = {k: (v, shipped.get(k)) for k, v in wanted.items() if shipped.get(k) != v}
+for name, (want, got) in sorted(wrong.items()):
+    print(f"release: {name} should point to {want}, the image says {got}", file=sys.stderr)
+print(f"release: {len(wanted)} symlinks, all as in the tree" if not wrong else "", end="\n" if not wrong else "")
+sys.exit(1 if wrong else 0)
+EOF
 
 echo "release: pushing the image to $registry"
 # The publisher runs in the container it was built in. The token goes in

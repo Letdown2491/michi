@@ -34,9 +34,9 @@ jobs:
     timeout-minutes: 30
     env:
       TAG: ${{ inputs.tag }}
-      # Orchard v0.5.4. packaging/release.sh builds the same commit; change
+      # Orchard v0.5.5. packaging/release.sh builds the same commit; change
       # both together.
-      ORCHARD_REV: 4532b711eb857d36feee9e3a1568fc816ce3a933
+      ORCHARD_REV: 40358859d3847e4a5759a7c0848d19a727e2d37d
       ORCHARD_TOOLCHAIN: 1.98.1
     steps:
       - name: Check the tag's shape
