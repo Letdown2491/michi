@@ -46,6 +46,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.1.2" date="2026-12-07">
+      <description>
+        <p>Michi installed from Orchard opens again. Earlier releases there couldn't find WebKit.</p>
+      </description>
+    </release>
     <release version="0.1.1" date="2026-12-06">
       <description>
         <p>Tab and Shift+Tab move between a form's fields, and Ctrl+C copies text from pages.</p>
