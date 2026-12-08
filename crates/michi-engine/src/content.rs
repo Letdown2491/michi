@@ -98,6 +98,11 @@ pub(crate) struct Content {
     /// Message channels: a handler name and the world it's in.
     channels: Vec<(CString, Option<CString>)>,
     handler: Option<MessageHandler>,
+    /// Sites the blocker leaves alone, and the pages showing one now.
+    unblocked_sites: Vec<String>,
+    unblocked: Vec<*mut wk::WebKitUserContentManager>,
+    /// The host each page last started loading.
+    hosts: Vec<(*mut wk::WebKitUserContentManager, String)>,
 }
 
 pub(crate) type SharedContent = Rc<RefCell<Content>>;
@@ -183,6 +188,7 @@ impl Content {
         unsafe { gobject_sys::g_object_set_data(manager.cast(), PAGE_ID.as_ptr(), id as gpointer) };
         {
             let state = content.borrow();
+            // A new page blocks until it starts loading somewhere.
             if let Some(filter) = state.filter {
                 unsafe { wk::webkit_user_content_manager_add_filter(manager, filter) };
             }
@@ -198,7 +204,12 @@ impl Content {
 
     /// Forgets a closed page's manager.
     pub(crate) fn release_manager(content: &SharedContent, manager: *mut wk::WebKitUserContentManager) {
-        content.borrow_mut().managers.retain(|m| *m != manager);
+        {
+            let mut state = content.borrow_mut();
+            state.managers.retain(|m| *m != manager);
+            state.unblocked.retain(|m| *m != manager);
+            state.hosts.retain(|(m, _)| *m != manager);
+        }
         unsafe { g_object_unref(manager.cast()) };
     }
 
@@ -210,8 +221,33 @@ impl Content {
         for manager in &self.managers {
             unsafe {
                 wk::webkit_user_content_manager_remove_all_filters(*manager);
-                if let Some(filter) = self.filter {
+                if let Some(filter) = self.filter.filter(|_| !self.unblocked.contains(manager)) {
                     wk::webkit_user_content_manager_add_filter(*manager, filter);
+                }
+            }
+        }
+    }
+
+    /// Gives a page the blocker, or takes it away, for the host it's now
+    /// loading.
+    fn apply_blocking(&mut self, manager: *mut wk::WebKitUserContentManager, host: &str) {
+        match self.hosts.iter_mut().find(|(m, _)| *m == manager) {
+            Some((_, last)) => host.clone_into(last),
+            None => self.hosts.push((manager, host.to_string())),
+        }
+        let site = crate::url::site(host);
+        let exempt = self.unblocked_sites.iter().any(|s| crate::url::within(site, s));
+        if exempt == self.unblocked.contains(&manager) {
+            return;
+        }
+        unsafe {
+            if exempt {
+                self.unblocked.push(manager);
+                wk::webkit_user_content_manager_remove_all_filters(manager);
+            } else {
+                self.unblocked.retain(|m| *m != manager);
+                if let Some(filter) = self.filter {
+                    wk::webkit_user_content_manager_add_filter(manager, filter);
                 }
             }
         }
@@ -320,6 +356,17 @@ impl Profile {
         }
     }
 
+    /// Sites the blocker leaves alone, such as `example.com`, which covers
+    /// its subdomains. Open pages change at once; a reload shows the change.
+    pub fn set_unblocked_sites(&self, sites: Vec<String>) {
+        let mut content = self.content.borrow_mut();
+        content.unblocked_sites = sites;
+        for (manager, host) in content.hosts.clone() {
+            content.apply_blocking(manager, &host);
+        }
+        crate::wake();
+    }
+
     /// Where script messages go.
     pub fn on_script_message(&self, handler: impl Fn(u64, usize, String, Reply) + 'static) {
         self.content.borrow_mut().handler = Some(Rc::new(handler));
@@ -404,5 +451,27 @@ unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, da
                 glib_sys::g_error_free(error);
             }
         }
+    }
+}
+
+/// Decides as a page starts loading, or is redirected, whether the blocker
+/// applies to where it's going, before that page can make a request.
+pub(crate) unsafe extern "C" fn page_loading(
+    web_view: *mut wk::WebKitWebView,
+    event: wk::WebKitLoadEvent,
+    _: gpointer,
+) {
+    if event != wk::WEBKIT_LOAD_STARTED && event != wk::WEBKIT_LOAD_REDIRECTED {
+        return;
+    }
+    unsafe {
+        let content =
+            gobject_sys::g_object_get_data(web_view.cast(), crate::page::CONTENT_KEY.as_ptr()) as *const SharedContent;
+        let Some(content) = content.as_ref() else { return };
+        let uri = wk::webkit_web_view_get_uri(web_view);
+        let uri = if uri.is_null() { String::new() } else { CStr::from_ptr(uri).to_string_lossy().into_owned() };
+        let host = crate::url::host(&uri).unwrap_or_default();
+        let manager = wk::webkit_web_view_get_user_content_manager(web_view);
+        content.borrow_mut().apply_blocking(manager, &host);
     }
 }

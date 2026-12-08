@@ -71,6 +71,8 @@ pub struct SiteStore {
     permissions: Permissions,
     /// Sites whose cookies and data go when their last tab closes.
     delete_on_close: BTreeSet<String>,
+    /// Sites that ads and trackers aren't blocked on.
+    unblocked: BTreeSet<String>,
 }
 
 impl Global for SiteStore {}
@@ -95,6 +97,7 @@ impl SiteStore {
             zoom: BTreeMap::new(),
             permissions: BTreeMap::new(),
             delete_on_close: BTreeSet::new(),
+            unblocked: BTreeSet::new(),
         }
     }
 
@@ -104,10 +107,11 @@ impl SiteStore {
             zoom: crate::store::load(&profile_dir.join("zoom.json")),
             permissions: crate::store::load(&profile_dir.join("permissions.json")),
             delete_on_close: crate::store::load(&profile_dir.join("delete-on-close.json")),
+            unblocked: crate::store::load(&profile_dir.join("unblocked.json")),
         }
     }
 
-    fn save(&self, before: (&BTreeMap<String, f64>, &Permissions, &BTreeSet<String>)) {
+    fn save(&self, before: (&BTreeMap<String, f64>, &Permissions, &BTreeSet<String>, &BTreeSet<String>)) {
         if *before.0 != self.zoom {
             let _ = crate::store::save(&self.dir.join("zoom.json"), &self.zoom, "site zoom levels");
         }
@@ -120,6 +124,9 @@ impl SiteStore {
                 &self.delete_on_close,
                 "which sites' data to delete",
             );
+        }
+        if *before.3 != self.unblocked {
+            let _ = crate::store::save(&self.dir.join("unblocked.json"), &self.unblocked, "sites not blocked on");
         }
     }
 
@@ -187,7 +194,7 @@ impl SiteStore {
             .iter()
             .map(|d| (d.domain.clone(), Site { name: d.domain.clone(), hosts: Vec::new(), data: Some(d.clone()) }))
             .collect();
-        for host in self.zoom.keys().chain(self.permissions.keys()) {
+        for host in self.zoom.keys().chain(self.permissions.keys()).chain(&self.unblocked) {
             let owner = and_parents(host).find(|h| sites.get(*h).is_some_and(|s| s.data.is_some()));
             let name = owner.map(str::to_string).unwrap_or_else(|| michi_engine::url::site(host).to_string());
             let site = sites.entry(name.clone()).or_insert_with(|| Site { name, hosts: Vec::new(), data: None });
@@ -229,11 +236,27 @@ impl SiteStore {
         }
     }
 
-    /// Forgets the site's zoom and answers.
+    /// Forgets the site's zoom, answers and blocking choice.
     pub fn forget(&mut self, site: &Site) {
         for host in Self::keys(site) {
             self.zoom.remove(host);
             self.permissions.remove(host);
+            self.unblocked.remove(host);
+        }
+    }
+
+    /// Whether ads and trackers are blocked on the whole site.
+    pub fn site_blocks(&self, site: &Site) -> bool {
+        !Self::keys(site).any(|h| self.unblocked.contains(h))
+    }
+
+    /// Blocks ads and trackers on the whole site, or allows them.
+    pub fn set_site_blocking(&mut self, site: &Site, block: bool) {
+        for host in Self::keys(site) {
+            self.unblocked.remove(host);
+        }
+        if !block {
+            self.unblocked.insert(site.name.clone());
         }
     }
 
@@ -258,6 +281,28 @@ impl SiteStore {
     }
 }
 
+impl SiteStore {
+    /// Whether ads and trackers are blocked on `host`'s site.
+    pub fn blocks(&self, host: &str) -> bool {
+        !and_parents(michi_engine::url::site(host)).any(|h| self.unblocked.contains(h))
+    }
+
+    /// The sites ads and trackers aren't blocked on.
+    pub fn unblocked(&self) -> Vec<String> {
+        self.unblocked.iter().cloned().collect()
+    }
+
+    /// Sets whether ads and trackers are blocked on `host`'s whole site.
+    pub fn set_blocking(&mut self, host: &str, block: bool) {
+        for h in and_parents(michi_engine::url::site(host)) {
+            self.unblocked.remove(h);
+        }
+        if !block {
+            self.unblocked.insert(michi_engine::url::site(host).to_string());
+        }
+    }
+}
+
 /// A site as the settings show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Site {
@@ -275,10 +320,10 @@ pub fn get(cx: &App) -> &SiteStore {
 /// Changes what's remembered about sites, and saves it.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut SiteStore)) {
     cx.update_global::<SiteStore, _>(|store, _| {
-        let (zoom, permissions, delete) =
-            (store.zoom.clone(), store.permissions.clone(), store.delete_on_close.clone());
+        let (zoom, permissions, delete, unblocked) =
+            (store.zoom.clone(), store.permissions.clone(), store.delete_on_close.clone(), store.unblocked.clone());
         change(store);
-        store.save((&zoom, &permissions, &delete));
+        store.save((&zoom, &permissions, &delete, &unblocked));
     });
 }
 
@@ -292,6 +337,20 @@ mod tests {
 
     fn data(domain: &str) -> SiteData {
         SiteData { domain: domain.into(), cookies: true, storage: false, cache: false, bytes: 0 }
+    }
+
+    #[test]
+    fn allows_ads_per_site() {
+        let mut store = store();
+        assert!(store.blocks("news.example.com"));
+        store.set_blocking("www.example.com", false);
+        assert!(!store.blocks("example.com"));
+        assert!(!store.blocks("news.example.com"));
+        assert!(store.blocks("example.org"));
+        let site = store.sites(&[]).into_iter().find(|s| s.name == "example.com").unwrap();
+        assert!(!store.site_blocks(&site));
+        store.set_site_blocking(&site, true);
+        assert!(store.blocks("news.example.com"));
     }
 
     #[test]

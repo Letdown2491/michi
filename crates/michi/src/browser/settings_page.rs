@@ -938,7 +938,7 @@ impl SettingsPage {
     fn render_site(&self, site: &Site, cx: &mut Context<Self>) -> Vec<Block> {
         let decisions: Vec<_> = Permission::ALL.iter().map(|p| sites::get(cx).site_decision(site, *p)).collect();
         let site_zoom = sites::get(cx).site_zoom(site);
-        let permissions = Permission::ALL
+        let mut permissions: Vec<_> = Permission::ALL
             .iter()
             .zip(decisions)
             .map(|(&permission, decision)| {
@@ -997,6 +997,20 @@ impl SettingsPage {
                 cx,
             ),
         );
+        let blocking_site = site.clone();
+        let blocking = row(
+            "Ads and trackers",
+            None,
+            self.select(
+                "site-blocking",
+                vec![("block".into(), "Block".into()), ("allow".into(), "Allow".into())],
+                if sites::get(cx).site_blocks(site) { "block" } else { "allow" }.into(),
+                move |_, key, cx| {
+                    sites::update(cx, |store| store.set_site_blocking(&blocking_site, key == "block"));
+                },
+                cx,
+            ),
+        );
         let stored = match &site.data {
             Some(data) => stored_summary(data),
             None => "Nothing stored".into(),
@@ -1040,8 +1054,10 @@ impl SettingsPage {
                     .into_any_element(),
             )
         };
-        let mut groups =
-            vec![group("Permissions", permissions), group("Zoom", vec![zoom]), group("Stored data", vec![forget])];
+        let mut groups = {
+            permissions.push(blocking);
+            vec![group("Permissions", permissions), group("Zoom", vec![zoom]), group("Stored data", vec![forget])]
+        };
         if !site.hosts.is_empty() {
             groups.push(Block::Note(
                 div()
@@ -1372,6 +1388,9 @@ fn summary(store: &SiteStore, site: &Site) -> String {
             Some(Decision::Block) => parts.push(format!("{} blocked", permission_title(permission))),
             None => {}
         }
+    }
+    if !store.site_blocks(site) {
+        parts.push("Ads and trackers allowed".into());
     }
     if let Some(zoom) = store.site_zoom(site) {
         parts.push(format!("Zoom {}", percent(zoom)));

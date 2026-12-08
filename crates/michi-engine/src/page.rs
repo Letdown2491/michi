@@ -15,7 +15,7 @@ use crate::content::{Content, SharedContent};
 use crate::platform::{Engine, view_state};
 use crate::profile::{Profile, connect, decide_policy};
 
-const CONTENT_KEY: &std::ffi::CStr = c"michi-content";
+pub(crate) const CONTENT_KEY: &std::ffi::CStr = c"michi-content";
 const TRUST_KEY: &std::ffi::CStr = c"michi-trust";
 const GESTURE_KEY: &std::ffi::CStr = c"michi-gesture";
 
@@ -124,6 +124,7 @@ impl Page {
             let trust: *mut Trust = Box::into_raw(Box::default());
             gobject_sys::g_object_set_data_full(web_view.cast(), TRUST_KEY.as_ptr(), trust.cast(), Some(free_trust));
             connect(web_view.cast(), c"load-changed", end_trust as *const (), trust.cast(), None);
+            connect(web_view.cast(), c"load-changed", crate::content::page_loading as *const (), ptr::null_mut(), None);
             // On failure the web view goes, and its content manager with it.
             let fail = |why: &str| {
                 g_object_unref(web_view.cast());

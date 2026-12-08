@@ -207,6 +207,7 @@ impl Browser {
         let answered: Vec<(Permission, Decision)> =
             Permission::ALL.iter().filter_map(|&p| Some((p, store.site_decision(&site, p)?))).collect();
         let delete_on_close = store.deletes_on_close(&host);
+        let blocks_here = store.blocks(&host);
         let cookies_policy = settings::get(cx).cookies;
         let shown_host = michi_engine::url::display(&format!("https://{host}/"))
             .trim_start_matches("https://")
@@ -423,6 +424,33 @@ impl Browser {
                     })),
             );
 
+        // Ads and trackers: blocked here, or allowed when blocking breaks
+        // the site. A reload shows the change.
+        let blocking_on = settings::get(cx).ad_blocking;
+        blocked_section = if blocking_on {
+            let block_host = host.clone();
+            let allow_host = host.clone();
+            blocked_section
+                .child(div().text_color(rgb(STATUS)).child(if blocks_here {
+                    "If this site doesn't work as it should, try allowing its ads and trackers."
+                } else {
+                    "Ads and trackers are allowed on this site."
+                }))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(choice("privacy-block", "Block", blocks_here).on_click(
+                            cx.listener(move |b, _, window, cx| b.set_site_blocking(&block_host, true, window, cx)),
+                        ))
+                        .child(choice("privacy-allow", "Allow on this site", !blocks_here).on_click(
+                            cx.listener(move |b, _, window, cx| b.set_site_blocking(&allow_host, false, window, cx)),
+                        )),
+                )
+        } else {
+            blocked_section.child(div().text_color(rgb(STATUS)).child("Ad and tracker blocking is off in Settings."))
+        };
+
         let footer = div()
             .pt(px(16.))
             .border_t_1()
@@ -471,6 +499,22 @@ impl Browser {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// Blocks ads and trackers on `host`'s site, or allows them, and reloads
+    /// the page so the change shows.
+    fn set_site_blocking(&mut self, host: &str, block: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if sites::get(cx).blocks(host) == block {
+            return;
+        }
+        sites::update(cx, |store| store.set_blocking(host, block));
+        self.profile.set_unblocked_sites(sites::get(cx).unblocked());
+        // The count starts again with the reload.
+        let active = self.active;
+        if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active) {
+            tab.blocked = Default::default();
+        }
+        self.reload(&super::Reload, window, cx);
     }
 
     /// "Forget this site…", and its confirmation.

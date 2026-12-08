@@ -99,6 +99,7 @@ impl Browser {
         *self.answers.borrow_mut() = sites::get(cx).answers();
         let (allowed, blocked) = sites::get(cx).notification_origins();
         self.engine.set_notification_permissions(&allowed, &blocked);
+        self.profile.set_unblocked_sites(sites::get(cx).unblocked());
         cx.notify();
     }
 
