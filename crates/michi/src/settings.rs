@@ -199,6 +199,18 @@ impl Settings {
         Some(lists)
     }
 
+    /// The search engine's name, for "Search DuckDuckGo for …". Another
+    /// engine goes by its host.
+    pub fn search_name(&self) -> String {
+        let template = self.search_template();
+        match self.search {
+            Search::Custom => michi_engine::url::site_of(template)
+                .or_else(|| template.split("://").nth(1).and_then(|rest| rest.split('/').next()).map(String::from))
+                .unwrap_or_else(|| "the web".into()),
+            search => Search::ALL.iter().find(|(s, _, _)| *s == search).map_or("the web", |(_, _, label)| label).into(),
+        }
+    }
+
     /// The search address, with `%s` where the words go.
     pub fn search_template(&self) -> &str {
         match self.search {

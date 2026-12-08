@@ -423,6 +423,12 @@ pub fn address_for(input: &str, search: &str) -> Option<String> {
     if input.is_empty() {
         return None;
     }
+    Some(typed_address(input).unwrap_or_else(|| search.replacen("%s", &percent_encode(input), 1)))
+}
+
+/// The address typed, or `None` when it's words to search for.
+pub fn typed_address(input: &str) -> Option<String> {
+    let input = input.trim();
     let looks_like_scheme = input
         .split_once(':')
         .is_some_and(|(scheme, _)| matches!(scheme, "http" | "https" | "file" | "about" | "data" | "michi"));
@@ -437,7 +443,7 @@ pub fn address_for(input: &str, search: &str) -> Option<String> {
     if is_host {
         return Some(format!("https://{input}"));
     }
-    Some(search.replacen("%s", &percent_encode(input), 1))
+    None
 }
 
 /// Encodes everything but unreserved characters, for a query string.
@@ -455,6 +461,14 @@ fn percent_encode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tells_addresses_from_searches() {
+        assert_eq!(typed_address("example.com").as_deref(), Some("https://example.com"));
+        assert_eq!(typed_address("michi:history").as_deref(), Some("michi:history"));
+        assert_eq!(typed_address("rust borrow checker"), None);
+        assert_eq!(typed_address("wikipedia"), None);
+    }
+
     use super::*;
 
     const DDG: &str = "https://duckduckgo.com/?q=%s";

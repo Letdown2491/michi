@@ -197,12 +197,53 @@ impl Browser {
         }
     }
 
+    /// What Enter will do with what's typed, as the first row: search, or
+    /// go to the address. Shown chosen until another row is.
+    fn render_enter_row(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let typed = self.recall.typed.clone().filter(|typed| !typed.is_empty())?;
+        let (icon, text) = match crate::tabs::typed_address(&typed) {
+            Some(uri) => (
+                "icons/globe.svg",
+                format!("Go to {}", michi_engine::url::display(&uri).trim_start_matches("https://")),
+            ),
+            None => ("icons/search.svg", format!("Search {} for “{typed}”", crate::settings::get(cx).search_name())),
+        };
+        let chosen = self.recall.chosen.is_none();
+        Some(
+            div()
+                .id("recall-enter")
+                .flex()
+                .items_center()
+                .gap(px(12.))
+                .px(px(10.))
+                .py(px(8.))
+                .rounded(px(6.))
+                .when(chosen, |row| row.bg(rgb(POPOVER_ROW)))
+                .hover(|s| s.bg(rgb(POPOVER_ROW)))
+                .child(svg().path(icon).size(px(16.)).flex_shrink_0().text_color(rgb(STATUS)))
+                .child(div().flex_1().min_w_0().truncate().text_color(rgb(TEXT_STRONG)).child(text))
+                .when(chosen, |row| {
+                    row.child(
+                        div()
+                            .flex_shrink_0()
+                            .font_family(MONO)
+                            .text_size(px(11.))
+                            .text_color(rgb(MUTED))
+                            .child("Enter"),
+                    )
+                })
+                .on_click(cx.listener(|b, _, window, cx| b.go_to_typed_address(window, cx)))
+                .into_any_element(),
+        )
+    }
+
     pub(super) fn render_recall(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.recall.groups.is_empty() {
+        let enter = self.render_enter_row(cx);
+        if self.recall.groups.is_empty() && enter.is_none() {
             return None;
         }
         let mut index = 0;
-        let mut column = div().px(px(20.)).py(px(14.)).flex().flex_col().gap(px(14.));
+        let mut column = div().px(px(20.)).py(px(14.)).flex().flex_col().gap(px(14.)).children(enter);
         for (heading, found) in &self.recall.groups {
             let mut list = div().flex().flex_col().gap(px(2.));
             for result in found {

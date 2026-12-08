@@ -143,6 +143,11 @@ impl Browser {
             .text_color(rgb(MUTED))
             .cursor_text()
             .on_click(cx.listener(|b, _, window, cx| b.focus_address(&super::FocusAddress, window, cx)));
+        // While the panel is open its field is the address, so the strip
+        // doesn't show a second one.
+        if self.address_open {
+            return line.into_any_element();
+        }
         if shown.is_empty() {
             return line.child("Search or enter address").into_any_element();
         }
@@ -228,27 +233,21 @@ impl Browser {
         };
         let on_web = self.tab(self.active).is_some_and(|tab| michi_engine::url::is_web(&tab.uri));
 
-        let field = div()
-            .px(px(20.))
-            .py(px(16.))
-            .border_b_1()
-            .border_color(rgb(EDGE))
-            .child(div().mb(px(8.)).text_size(px(12.)).text_color(rgb(MUTED)).child("Search or enter address"))
-            .child(
-                div()
-                    .h(px(44.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(rgb(SEAL))
-                    .bg(rgb(BG))
-                    .font_family(MONO)
-                    .text_size(px(15.))
-                    .text_color(rgb(TEXT_STRONG))
-                    .child(Input::new(&self.address).appearance(false)),
-            );
+        let field = div().px(px(20.)).py(px(16.)).border_b_1().border_color(rgb(EDGE)).child(
+            div()
+                .h(px(44.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(rgb(SEAL))
+                .bg(rgb(BG))
+                .font_family(MONO)
+                .text_size(px(15.))
+                .text_color(rgb(TEXT_STRONG))
+                .child(Input::new(&self.address).appearance(false)),
+        );
 
         let described = describe(&links);
         let links_section = (!described.is_empty()).then(|| {
@@ -290,7 +289,7 @@ impl Browser {
                 .child(list)
         });
 
-        let screen = |id: &'static str, uri: &'static str| {
+        let screen = |id: &'static str, label: &'static str, uri: &'static str| {
             div()
                 .id(id)
                 .px(px(10.))
@@ -298,7 +297,8 @@ impl Browser {
                 .rounded(px(6.))
                 .bg(rgb(POPOVER_ROW))
                 .hover(|s| s.bg(rgb(SELECTED)))
-                .child(uri)
+                .tooltip(super::tooltip::plain(uri))
+                .child(label)
                 .on_click(cx.listener(move |b, _, window, cx| {
                     b.address.update(cx, |input, cx| input.set_value(uri, window, cx));
                     b.go_to_typed_address(window, cx);
@@ -313,17 +313,21 @@ impl Browser {
             .py(px(14.))
             .border_t_1()
             .border_color(rgb(EDGE))
-            .font_family(MONO)
             .text_size(px(12.))
-            .child(screen("screen-history", super::history_page::HISTORY_URI))
-            .child(screen("screen-bookmarks", super::history_page::BOOKMARKS_URI))
-            .child(screen("screen-settings", SETTINGS_URI))
-            .when(on_web, |footer| footer.child(screen("screen-privacy", PRIVACY_URI)))
-            .child(div().ml_auto().py(px(6.)).text_color(rgb(MUTED)).child(if on_web {
-                "Enter opens · Ctrl+D bookmarks this page"
-            } else {
-                "Enter opens"
-            }));
+            .child(screen("screen-history", "History", super::history_page::HISTORY_URI))
+            .child(screen("screen-bookmarks", "Bookmarks", super::history_page::BOOKMARKS_URI))
+            .child(screen("screen-settings", "Settings", SETTINGS_URI))
+            .when(on_web, |footer| footer.child(screen("screen-privacy", "This site's privacy", PRIVACY_URI)))
+            .when(on_web, |footer| {
+                footer.child(
+                    div()
+                        .ml_auto()
+                        .py(px(6.))
+                        .font_family(MONO)
+                        .text_color(rgb(MUTED))
+                        .child("Ctrl+D bookmarks this page"),
+                )
+            });
 
         let panel = div()
             .id("address-panel")
