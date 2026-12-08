@@ -2366,7 +2366,7 @@ impl Browser {
 
     fn render_menu(&self, tab: &Tab, cx: &mut Context<Self>) -> impl IntoElement {
         let id = tab.id;
-        let item = |key: &'static str, label: &'static str| {
+        let item = |key: &'static str, label: &'static str, command: TabCommand| {
             div()
                 .id(key)
                 .h(px(32.))
@@ -2376,7 +2376,12 @@ impl Browser {
                 .rounded(px(6.))
                 .hover(|s| s.bg(rgb(SELECTED)))
                 .child(label)
+                .on_click(cx.listener(move |b, _, window, cx| b.tab_command(id, command, window, cx)))
         };
+        let muted = tab.page.as_ref().map(|page| page.is_muted());
+        let web = michi_engine::url::is_web(&tab.uri);
+        let others = self.tabs.iter().any(|t| t.id != id && t.pinned.is_none());
+        let line = || div().h(px(1.)).my(px(4.)).mx(px(6.)).bg(rgb(LINE));
         div()
             .id("tab-menu")
             .w(px(220.))
@@ -2392,23 +2397,68 @@ impl Browser {
                 b.menu = None;
                 cx.notify();
             }))
-            .child(
-                item("pin", if tab.pinned.is_some() { "Unpin tab" } else { "Pin tab" })
-                    .on_click(cx.listener(move |b, _, _, cx| b.toggle_pin(id, cx))),
-            )
-            .when(tab.drifted(), |menu| {
-                menu.child(
-                    item("back-to-pinned", "Back to pinned page")
-                        .on_click(cx.listener(move |b, _, _, cx| b.back_to_pinned(id, cx))),
-                )
+            .child(item("reload", "Reload", TabCommand::Reload))
+            .when(web, |menu| menu.child(item("duplicate", "Duplicate", TabCommand::Duplicate)))
+            .when_some(muted, |menu, muted| {
+                menu.child(item("mute", if muted { "Unmute tab" } else { "Mute tab" }, TabCommand::Mute(!muted)))
             })
-            .child(item("close", if tab.pinned.is_some() { "Close page" } else { "Close tab" }).on_click(cx.listener(
-                move |b, _, w, cx| {
-                    b.menu = None;
-                    b.close(id, w, cx)
-                },
-            )))
+            .when(web, |menu| menu.child(item("copy-address", "Copy address", TabCommand::CopyAddress)))
+            .child(line())
+            .child(item("pin", if tab.pinned.is_some() { "Unpin tab" } else { "Pin tab" }, TabCommand::Pin))
+            .when(tab.drifted(), |menu| {
+                menu.child(item("back-to-pinned", "Back to pinned page", TabCommand::BackToPinned))
+            })
+            .child(line())
+            .child(item("close", if tab.pinned.is_some() { "Close page" } else { "Close tab" }, TabCommand::Close))
+            .when(others, |menu| menu.child(item("close-others", "Close other tabs", TabCommand::CloseOthers)))
     }
+
+    fn tab_command(&mut self, id: u64, command: TabCommand, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(tab) = self.tab(id) else { return };
+        let uri = tab.uri.clone();
+        match command {
+            TabCommand::Reload => match tab.page.clone() {
+                Some(page) => page.reload(),
+                // A put-away page loads again when shown.
+                None => self.activate(id, window, cx),
+            },
+            TabCommand::Duplicate => match self.open_tab(Some(&uri), cx) {
+                Ok(copy) => self.place_next_to(copy, id),
+                Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
+            },
+            TabCommand::Mute(muted) => {
+                if let Some(page) = &tab.page {
+                    page.set_muted(muted);
+                }
+            }
+            TabCommand::CopyAddress => cx.write_to_clipboard(gpui::ClipboardItem::new_string(uri)),
+            TabCommand::Pin => self.toggle_pin(id, cx),
+            TabCommand::BackToPinned => self.back_to_pinned(id, cx),
+            TabCommand::Close => self.close(id, window, cx),
+            TabCommand::CloseOthers => {
+                let others: Vec<u64> =
+                    self.tabs.iter().filter(|t| t.id != id && t.pinned.is_none()).map(|t| t.id).collect();
+                for other in others {
+                    self.close(other, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+}
+
+/// What the tab menu can do.
+#[derive(Clone, Copy)]
+enum TabCommand {
+    Reload,
+    Duplicate,
+    Mute(bool),
+    CopyAddress,
+    Pin,
+    BackToPinned,
+    Close,
+    CloseOthers,
 }
 
 /// The padlock at the start of the address: how safely the page arrived.

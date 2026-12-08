@@ -630,6 +630,16 @@ impl Page {
         unsafe { wk::webkit_web_view_is_playing_audio(self.web_view) != glib_sys::GFALSE }
     }
 
+    /// Whether the page's sound is turned off.
+    pub fn is_muted(&self) -> bool {
+        unsafe { wk::webkit_web_view_get_is_muted(self.web_view) != glib_sys::GFALSE }
+    }
+
+    pub fn set_muted(&self, muted: bool) {
+        unsafe { wk::webkit_web_view_set_is_muted(self.web_view, muted as glib_sys::gboolean) }
+        crate::wake();
+    }
+
     /// Turns off keeping left pages in memory for going back, for pages no
     /// one goes back in, such as extension pages.
     pub fn without_page_cache(&self) {

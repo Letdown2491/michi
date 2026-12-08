@@ -12,6 +12,8 @@ use crate::profile::connect;
 #[derive(Clone, Debug, Default)]
 pub struct MenuTarget {
     pub link: Option<String>,
+    /// The link's text, as the page shows it.
+    pub link_text: Option<String>,
     pub image: Option<String>,
     /// A video or audio element's address.
     pub media: Option<String>,
@@ -90,6 +92,9 @@ unsafe extern "C" fn context_menu(
                 .ne(&0)
                 .then(|| text(wk::webkit_hit_test_result_get_link_uri(hit)))
                 .flatten(),
+            link_text: text(wk::webkit_hit_test_result_get_link_label(hit))
+                .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
+                .filter(|label| !label.is_empty()),
             image: wk::webkit_hit_test_result_context_is_image(hit)
                 .ne(&0)
                 .then(|| text(wk::webkit_hit_test_result_get_image_uri(hit)))

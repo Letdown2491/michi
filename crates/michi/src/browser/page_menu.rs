@@ -22,6 +22,10 @@ enum Command {
     OpenInNewTab(String),
     Copy(String),
     Save(String),
+    /// Bookmarks an address under a title.
+    Bookmark(String, String),
+    BookmarkPage,
+    SavePage,
     Edit(Edit),
     Back,
     Forward,
@@ -32,10 +36,19 @@ enum Command {
 fn groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
     let mut groups = Vec::new();
     if let Some(link) = &target.link {
-        groups.push(vec![
+        let mut items = vec![
             ("Open link in new tab", Command::OpenInNewTab(link.clone())),
             ("Copy link", Command::Copy(link.clone())),
-        ]);
+        ];
+        if let Some(text) = &target.link_text {
+            items.push(("Copy link text", Command::Copy(text.clone())));
+        }
+        items.push(("Save link", Command::Save(link.clone())));
+        if michi_engine::url::is_web(link) {
+            let title = target.link_text.clone().unwrap_or_else(|| link.clone());
+            items.push(("Bookmark link", Command::Bookmark(link.clone(), title)));
+        }
+        groups.push(items);
     }
     if let Some(image) = &target.image {
         groups.push(vec![
@@ -63,6 +76,8 @@ fn groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
     }
     if groups.is_empty() {
         groups.push(vec![("Back", Command::Back), ("Forward", Command::Forward), ("Reload", Command::Reload)]);
+        groups.push(vec![("Bookmark page", Command::BookmarkPage), ("Save page", Command::SavePage)]);
+        groups.push(vec![("Select all", Command::Edit(Edit::SelectAll))]);
     }
     groups
 }
@@ -79,6 +94,17 @@ impl Browser {
             Command::Copy(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
             Command::Save(uri) => {
                 if let Some(page) = page {
+                    page.download(&uri);
+                }
+            }
+            Command::Bookmark(uri, title) => {
+                if let Err(error) = self.history.bookmark(&uri, &title, crate::history::now()) {
+                    crate::store::tell(format!("Michi couldn't bookmark the link: {error}"));
+                }
+            }
+            Command::BookmarkPage => self.bookmark_page(&super::BookmarkPage, window, cx),
+            Command::SavePage => {
+                if let Some((page, uri)) = page.zip(self.tab(menu.tab).map(|t| t.uri.clone())) {
                     page.download(&uri);
                 }
             }
@@ -102,6 +128,7 @@ impl Browser {
         let menu = self.page_menu.as_ref()?;
         let can_back = self.active_page().is_some_and(|p| p.can_go_back());
         let can_forward = self.active_page().is_some_and(|p| p.can_go_forward());
+        let web_page = self.tab(menu.tab).is_some_and(|t| michi_engine::url::is_web(&t.uri));
         let mut list = div()
             .id("page-menu")
             .w(px(220.))
@@ -126,6 +153,7 @@ impl Browser {
                 let enabled = match command {
                     Command::Back => can_back,
                     Command::Forward => can_forward,
+                    Command::BookmarkPage | Command::SavePage => web_page,
                     _ => true,
                 };
                 let id = SharedString::from(format!("page-menu-{index}-{position}"));
@@ -164,9 +192,11 @@ mod tests {
 
     #[test]
     fn offers_what_was_clicked() {
-        assert_eq!(labels(&MenuTarget::default()), [["Back", "Forward", "Reload"]]);
-        let link_image = MenuTarget { link: Some("a".into()), image: Some("b".into()), ..Default::default() };
-        assert_eq!(labels(&link_image)[0], ["Open link in new tab", "Copy link"]);
+        assert_eq!(labels(&MenuTarget::default())[0], ["Back", "Forward", "Reload"]);
+        assert_eq!(labels(&MenuTarget::default())[1], ["Bookmark page", "Save page"]);
+        let link_image =
+            MenuTarget { link: Some("https://a.example/".into()), image: Some("b".into()), ..Default::default() };
+        assert_eq!(labels(&link_image)[0], ["Open link in new tab", "Copy link", "Save link", "Bookmark link"]);
         assert_eq!(labels(&link_image)[1][1], "Save image");
         let field = MenuTarget { editable: true, selection: true, ..Default::default() };
         assert_eq!(labels(&field), [["Cut", "Copy", "Paste", "Select all"]]);

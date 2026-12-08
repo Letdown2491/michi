@@ -94,6 +94,15 @@ pub(super) struct HistoryPage {
     typed: u64,
     /// Whether there's more than the list shows.
     more: bool,
+    /// A row's right-click menu: its address, the page read when it's one,
+    /// and where it opened.
+    row_menu: Option<RowMenu>,
+}
+
+struct RowMenu {
+    url: String,
+    page: Option<i64>,
+    at: gpui::Point<gpui::Pixels>,
 }
 
 impl EventEmitter<HistoryEvent> for HistoryPage {}
@@ -138,6 +147,7 @@ impl HistoryPage {
             status: None,
             typed: 0,
             more: false,
+            row_menu: None,
         }
     }
 
@@ -474,7 +484,76 @@ impl HistoryPage {
                 page.toggle_bookmark(&bookmark_url, &title, cx);
             })))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::OpenPage(url.clone()))))
+            .on_mouse_down(gpui::MouseButton::Right, self.open_row_menu(entry.url.clone(), None, cx))
             .into_any_element()
+    }
+
+    /// Opens a row's menu where it was right-clicked.
+    fn open_row_menu(
+        &self,
+        url: String,
+        page: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&gpui::MouseDownEvent, &mut Window, &mut gpui::App) + 'static {
+        cx.listener(move |history, event: &gpui::MouseDownEvent, _, cx| {
+            history.row_menu = Some(RowMenu { url: url.clone(), page, at: event.position });
+            cx.stop_propagation();
+            cx.notify();
+        })
+    }
+
+    fn render_row_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.row_menu.as_ref()?;
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(30.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .hover(|s| s.bg(rgb(SELECTED)))
+                .child(label)
+        };
+        let (open_url, copy_url) = (menu.url.clone(), menu.url.clone());
+        let list = div()
+            .id("history-row-menu")
+            .w(px(220.))
+            .p(px(4.))
+            .flex()
+            .flex_col()
+            .rounded(px(8.))
+            .bg(rgb(POPOVER))
+            .border_1()
+            .border_color(rgb(EDGE))
+            .text_color(rgb(TEXT))
+            .text_size(px(13.))
+            .on_mouse_down_out(cx.listener(|history, _, _, cx| {
+                history.row_menu = None;
+                cx.notify();
+            }))
+            .child(item("row-open", "Open in new tab").on_click(cx.listener(move |history, _, _, cx| {
+                history.row_menu = None;
+                cx.emit(HistoryEvent::OpenPage(open_url.clone()));
+            })))
+            .child(item("row-copy", "Copy address").on_click(cx.listener(move |history, _, _, cx| {
+                history.row_menu = None;
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_url.clone()));
+                cx.notify();
+            })))
+            .when_some(menu.page, |list, page| {
+                list.child(item("row-delete", "Delete from History").on_click(cx.listener(move |history, _, _, cx| {
+                    history.row_menu = None;
+                    if let Err(error) = history.history.delete_page(page) {
+                        crate::store::tell(format!("Michi couldn't delete the page from History: {error}"));
+                    }
+                    history.refresh(cx);
+                })))
+            });
+        Some(
+            gpui::deferred(gpui::anchored().position(menu.at).snap_to_window_with_margin(px(8.)).child(list))
+                .into_any_element(),
+        )
     }
 
     /// A page read, on the History tab. The newest page of each tab can
@@ -523,6 +602,7 @@ impl HistoryPage {
                 page.toggle_bookmark(&bookmark_url, &bookmark_title, cx);
             })))
             .on_click(cx.listener(move |_, _, _, cx| cx.emit(HistoryEvent::OpenPage(url.clone()))))
+            .on_mouse_down(gpui::MouseButton::Right, self.open_row_menu(page.url.clone(), Some(page.id), cx))
             .into_any_element()
     }
 
@@ -643,12 +723,14 @@ impl Render for HistoryPage {
                     .into_any_element(),
             );
         }
+        let row_menu = self.render_row_menu(cx);
         div()
             .id("history-screen")
             .size_full()
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .bg(rgb(BG))
+            .children(row_menu)
             .text_color(rgb(TEXT))
             .child(
                 div()

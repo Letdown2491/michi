@@ -674,6 +674,12 @@ impl History {
         Ok(removed)
     }
 
+    /// Removes one page read, as History lists it. A bookmark of the same
+    /// address stays.
+    pub fn delete_page(&self, page: i64) -> rusqlite::Result<usize> {
+        self.remove_pages("id = ?1", page)
+    }
+
     /// Removes every page from `host`'s site, whichever tab read it, as
     /// Delete on close does with the site's data. Bookmarks stay.
     pub fn forget_site(&self, host: &str) -> rusqlite::Result<usize> {
@@ -841,6 +847,18 @@ mod tests {
         let e = h.entry(entry).unwrap();
         assert_eq!((e.url.as_str(), e.title.as_str(), e.pages, e.visited), ("https://a.org/b", "B", 2, 102));
         assert_eq!(h.pages(entry)[0].title, "A, loaded");
+    }
+
+    #[test]
+    fn deletes_one_page() {
+        let h = History::in_memory();
+        let (entry, first) = h.visit(None, "https://a.org/", "A", 100).unwrap();
+        let (_, second) = h.visit(Some(entry), "https://a.org/b", "B", 101).unwrap();
+        assert_eq!(h.delete_page(second).unwrap(), 1);
+        let e = h.entry(entry).unwrap();
+        assert_eq!((e.url.as_str(), e.pages), ("https://a.org/", 1));
+        assert_eq!(h.delete_page(first).unwrap(), 1);
+        assert!(h.entry(entry).is_none());
     }
 
     #[test]
