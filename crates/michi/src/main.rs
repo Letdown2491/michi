@@ -43,6 +43,9 @@ fn main() -> Result<()> {
     // app ID. Otherwise it makes one up, and inside Flatpak the portal then
     // refuses to start the sandboxed web processes.
     glib::set_prgname(Some(APP_ID));
+    // The name media keys and the desktop's media controls show for pages
+    // playing sound.
+    glib::set_application_name("Michi");
     let uris: Vec<String> = std::env::args().skip(1).collect();
 
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {

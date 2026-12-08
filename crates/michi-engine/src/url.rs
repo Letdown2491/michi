@@ -129,6 +129,24 @@ pub fn display(uri: &str) -> String {
     format!("{scheme}://{user}{}{port}{}", host.join("."), decode_text(p.rest))
 }
 
+/// The file name at the end of an address, decoded: `Annual Report.pdf`
+/// from `https://a.example/Annual%20Report.pdf?x=1`. `None` when the
+/// address ends in a folder.
+pub fn file_name(uri: &str) -> Option<String> {
+    let path = uri.split(['?', '#']).next()?;
+    let (_, last) = path.split_once("://").map_or(("", path), |(_, rest)| rest.split_once('/').unwrap_or((rest, "")));
+    let last = last.rsplit('/').next().filter(|last| !last.is_empty())?;
+    let escaped = std::ffi::CString::new(last).ok()?;
+    // An escaped slash can't be in a file name, so it's no name at all.
+    let name = unsafe { glib_sys::g_uri_unescape_string(escaped.as_ptr(), c"/".as_ptr()) };
+    if name.is_null() {
+        return None;
+    }
+    let decoded = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned();
+    unsafe { glib_sys::g_free(name.cast()) };
+    Some(decoded)
+}
+
 /// Decodes the percent escapes that spell readable characters outside
 /// ASCII, leaving every other escape as it was.
 fn decode_text(text: &str) -> String {
@@ -326,6 +344,15 @@ fn adapt(delta: u32, points: u32, first: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_file_names() {
+        assert_eq!(file_name("https://a.example/papers/Annual%20Report.pdf?x=1").as_deref(), Some("Annual Report.pdf"));
+        assert_eq!(file_name("file:///src/test.PDF").as_deref(), Some("test.PDF"));
+        assert_eq!(file_name("https://a.example/"), None);
+        assert_eq!(file_name("https://a.example"), None);
+        assert_eq!(file_name("https://a.example/a%2Fb.pdf"), None);
+    }
 
     #[test]
     fn finds_hosts() {

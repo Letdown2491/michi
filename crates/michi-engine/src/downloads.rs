@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{CStr, c_char};
 use std::path::{Path, PathBuf};
+use std::ptr;
 use std::rc::Rc;
 
 use glib_sys::{GError, GTRUE, gboolean, gpointer};
@@ -155,6 +156,17 @@ unsafe extern "C" fn decide_destination(
     } else {
         unsafe { CStr::from_ptr(suggested) }.to_string_lossy().into_owned()
     };
+    // WebKit's PDF viewer saves every file as document.pdf; the address of
+    // the PDF shown has its real name.
+    let suggested = if suggested == "document.pdf" {
+        let view = unsafe { wk::webkit_download_get_web_view(download) };
+        let uri = if view.is_null() { ptr::null() } else { unsafe { wk::webkit_web_view_get_uri(view) } };
+        let uri =
+            if uri.is_null() { String::new() } else { unsafe { CStr::from_ptr(uri) }.to_string_lossy().into_owned() };
+        pdf_name(&uri).unwrap_or(suggested)
+    } else {
+        suggested
+    };
     let dir = tracked.downloads.dir.borrow().clone();
     let path = free_destination(&dir, &suggested);
     log::info!("downloading to {}", path.display());
@@ -218,6 +230,11 @@ unsafe extern "C" fn finished(download: *mut wk::WebKitDownload, data: gpointer)
     }
 }
 
+/// The file name at the end of a PDF's address, as `report.pdf`.
+fn pdf_name(uri: &str) -> Option<String> {
+    crate::url::file_name(uri).filter(|name| name.len() > 4 && name.to_ascii_lowercase().ends_with(".pdf"))
+}
+
 /// A path in `dir` for `suggested` that didn't exist: `name.ext`, then
 /// `name (1).ext`, `name (2).ext` and so on. An empty file claims it, so two
 /// downloads can't pick the same name. The suggested name is reduced to its
@@ -273,7 +290,15 @@ fn safe_name(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{free_destination, safe_name};
+    #[test]
+    fn names_pdfs_after_their_address() {
+        assert_eq!(pdf_name("https://a.example/papers/Annual%20Report.pdf?x=1").as_deref(), Some("Annual Report.pdf"));
+        assert_eq!(pdf_name("file:///src/test.PDF").as_deref(), Some("test.PDF"));
+        assert_eq!(pdf_name("https://a.example/view?id=3"), None);
+        assert_eq!(pdf_name("https://a.example/a%2Fb.pdf"), None);
+    }
+
+    use super::{free_destination, pdf_name, safe_name};
 
     #[test]
     fn makes_names_safe() {

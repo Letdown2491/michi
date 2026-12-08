@@ -251,9 +251,13 @@ impl Tab {
         if !self.title.is_empty() {
             return self.title.clone();
         }
-        match site_of(&self.uri) {
-            Some(site) => site.into(),
-            None => "New tab".into(),
+        // A file shown as it is, such as a PDF, goes by its name.
+        let file = michi_engine::url::file_name(&self.uri)
+            .filter(|name| self.uri.starts_with("file:") || name.to_ascii_lowercase().ends_with(".pdf"));
+        match (file, site_of(&self.uri)) {
+            (Some(name), _) => name.into(),
+            (None, Some(site)) => site.into(),
+            (None, None) => "New tab".into(),
         }
     }
 
