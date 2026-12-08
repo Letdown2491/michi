@@ -63,6 +63,15 @@ impl Engine {
             // Keeps fewer pages and resources in memory than a full web
             // browser's model; back and forward stay quick.
             wk::webkit_web_context_set_cache_model(context, wk::WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER);
+            // Text fields check spelling in the languages the system is set
+            // to; those without a dictionary are skipped.
+            let languages = spelling_languages();
+            let languages: Vec<std::ffi::CString> =
+                languages.into_iter().filter_map(|l| std::ffi::CString::new(l).ok()).collect();
+            let mut pointers: Vec<*const c_char> = languages.iter().map(|l| l.as_ptr()).collect();
+            pointers.push(ptr::null());
+            wk::webkit_web_context_set_spell_checking_languages(context, pointers.as_ptr());
+            wk::webkit_web_context_set_spell_checking_enabled(context, GTRUE);
             let display = g_object_new(display_type(), ptr::null()) as *mut ffi::WPEDisplay;
             let mut error: *mut GError = ptr::null_mut();
             if ffi::wpe_display_connect(display, &mut error) == GFALSE {
@@ -340,4 +349,48 @@ unsafe extern "C" fn view_render_buffer(
         }
     }
     GTRUE
+}
+
+/// The system's languages as dictionaries name them, `en_US` or `de`: from
+/// `LANGUAGE`, `LC_ALL`, `LC_MESSAGES` and `LANG`, without encodings or
+/// the C locale.
+fn spelling_languages() -> Vec<String> {
+    let mut found = Vec::new();
+    let names = unsafe { glib_sys::g_get_language_names() };
+    let mut i = 0;
+    while !names.is_null() {
+        let name = unsafe { *names.add(i) };
+        if name.is_null() {
+            break;
+        }
+        i += 1;
+        let name = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy();
+        if let Some(language) = dictionary_name(&name)
+            && !found.contains(&language)
+        {
+            found.push(language);
+        }
+    }
+    found
+}
+
+/// `en_US.UTF-8` → `en_US`; `C` and `POSIX` → nothing.
+fn dictionary_name(locale: &str) -> Option<String> {
+    let name = locale.split(['.', '@']).next()?;
+    let language = name.split('_').next()?;
+    (language.len() >= 2 && language.chars().all(|c| c.is_ascii_lowercase())).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod spelling_tests {
+    use super::dictionary_name;
+
+    #[test]
+    fn names_dictionaries() {
+        assert_eq!(dictionary_name("en_US.UTF-8").as_deref(), Some("en_US"));
+        assert_eq!(dictionary_name("de_DE@euro").as_deref(), Some("de_DE"));
+        assert_eq!(dictionary_name("fr").as_deref(), Some("fr"));
+        assert_eq!(dictionary_name("C"), None);
+        assert_eq!(dictionary_name("POSIX"), None);
+    }
 }

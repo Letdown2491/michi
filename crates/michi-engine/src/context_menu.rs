@@ -21,6 +21,9 @@ pub struct MenuTarget {
     pub editable: bool,
     /// Selected text.
     pub selection: bool,
+    /// A misspelled word in a text field: the spellchecker's suggestions,
+    /// which may be none.
+    pub spelling: Option<Vec<String>>,
 }
 
 /// Editing commands, for menus.
@@ -60,6 +63,21 @@ impl Page {
         crate::wake();
     }
 
+    /// Puts `text` in place of the word at the caret, where a right-click
+    /// on a misspelled word left it.
+    pub fn replace_word(&self, text: &str) {
+        let Ok(text) = CString::new(text) else { return };
+        unsafe {
+            wk::webkit_web_view_execute_editing_command(self.web_view, c"SelectWord".as_ptr());
+            wk::webkit_web_view_execute_editing_command_with_argument(
+                self.web_view,
+                c"InsertText".as_ptr(),
+                text.as_ptr(),
+            )
+        }
+        crate::wake();
+    }
+
     /// Downloads `uri` to the downloads folder, as the page would.
     pub fn download(&self, uri: &str) {
         let Ok(uri) = CString::new(uri) else { return };
@@ -77,9 +95,35 @@ unsafe fn text(value: *const c_char) -> Option<String> {
     (!value.is_null()).then(|| unsafe { CStr::from_ptr(value) }.to_string_lossy().into_owned())
 }
 
+/// The spelling suggestions in WebKit's own menu, when it offers any or
+/// says it has none.
+unsafe fn spelling(menu: *mut wk::WebKitContextMenu) -> Option<Vec<String>> {
+    if menu.is_null() {
+        return None;
+    }
+    let mut misspelled = false;
+    let mut guesses = Vec::new();
+    let mut item = unsafe { wk::webkit_context_menu_get_items(menu) };
+    while !item.is_null() {
+        unsafe {
+            let entry = (*item).data as *mut wk::WebKitContextMenuItem;
+            match wk::webkit_context_menu_item_get_stock_action(entry) {
+                wk::WEBKIT_CONTEXT_MENU_ACTION_SPELLING_GUESS => {
+                    misspelled = true;
+                    guesses.extend(text(wk::webkit_context_menu_item_get_title(entry)));
+                }
+                wk::WEBKIT_CONTEXT_MENU_ACTION_NO_GUESSES_FOUND => misspelled = true,
+                _ => {}
+            }
+            item = (*item).next;
+        }
+    }
+    misspelled.then_some(guesses)
+}
+
 unsafe extern "C" fn context_menu(
     _: *mut wk::WebKitWebView,
-    _: *mut wk::WebKitContextMenu,
+    menu: *mut wk::WebKitContextMenu,
     hit: *mut wk::WebKitHitTestResult,
     handler: gpointer,
 ) -> gboolean {
@@ -105,6 +149,7 @@ unsafe extern "C" fn context_menu(
                 .flatten(),
             editable: wk::webkit_hit_test_result_context_is_editable(hit) != 0,
             selection: wk::webkit_hit_test_result_context_is_selection(hit) != 0,
+            spelling: spelling(menu),
         }
     };
     let handler = unsafe { &*(handler as *const MenuHandler) };

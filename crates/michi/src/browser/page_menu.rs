@@ -27,13 +27,31 @@ enum Command {
     BookmarkPage,
     SavePage,
     Edit(Edit),
+    /// Puts a spelling suggestion in place of the misspelled word.
+    Replace(String),
+    /// Says the spellchecker has no suggestions; does nothing.
+    NoSuggestions,
     Back,
     Forward,
     Reload,
 }
 
 /// The menu's items for a target, in groups.
-fn groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
+fn groups(target: &MenuTarget) -> Vec<Vec<(SharedString, Command)>> {
+    let mut groups: Vec<Vec<(SharedString, Command)>> = Vec::new();
+    if let Some(guesses) = &target.spelling {
+        groups.push(if guesses.is_empty() {
+            vec![("No suggestions".into(), Command::NoSuggestions)]
+        } else {
+            guesses.iter().take(5).map(|guess| (guess.clone().into(), Command::Replace(guess.clone()))).collect()
+        });
+    }
+    groups
+        .extend(static_groups(target).into_iter().map(|group| group.into_iter().map(|(l, c)| (l.into(), c)).collect()));
+    groups
+}
+
+fn static_groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
     let mut groups = Vec::new();
     if let Some(link) = &target.link {
         let mut items = vec![
@@ -117,6 +135,13 @@ impl Browser {
                 }
                 self.page_focus.focus(window, cx);
             }
+            Command::Replace(text) => {
+                if let Some(page) = page {
+                    page.replace_word(&text);
+                }
+                self.page_focus.focus(window, cx);
+            }
+            Command::NoSuggestions => {}
             Command::Back => self.back(&Back, window, cx),
             Command::Forward => self.forward(&Forward, window, cx),
             Command::Reload => self.reload(&Reload, window, cx),
@@ -154,6 +179,7 @@ impl Browser {
                     Command::Back => can_back,
                     Command::Forward => can_forward,
                     Command::BookmarkPage | Command::SavePage => web_page,
+                    Command::NoSuggestions => false,
                     _ => true,
                 };
                 let id = SharedString::from(format!("page-menu-{index}-{position}"));
@@ -186,8 +212,8 @@ impl Browser {
 mod tests {
     use super::*;
 
-    fn labels(target: &MenuTarget) -> Vec<Vec<&'static str>> {
-        groups(target).into_iter().map(|g| g.into_iter().map(|(label, _)| label).collect()).collect()
+    fn labels(target: &MenuTarget) -> Vec<Vec<String>> {
+        groups(target).into_iter().map(|g| g.into_iter().map(|(label, _)| label.to_string()).collect()).collect()
     }
 
     #[test]
@@ -202,5 +228,9 @@ mod tests {
         assert_eq!(labels(&field), [["Cut", "Copy", "Paste", "Select all"]]);
         let text = MenuTarget { selection: true, ..Default::default() };
         assert_eq!(labels(&text), [["Copy"]]);
+        let misspelled = MenuTarget { editable: true, spelling: Some(vec!["their".into()]), ..Default::default() };
+        assert_eq!(labels(&misspelled)[0], ["their"]);
+        let unknown = MenuTarget { editable: true, spelling: Some(Vec::new()), ..Default::default() };
+        assert_eq!(labels(&unknown)[0], ["No suggestions"]);
     }
 }
