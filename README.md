@@ -11,7 +11,7 @@ Michi is young. It's used every day by its author, but expect rough edges.
 ## Features
 
 - **Light on resources.** Tabs you haven't looked at in a while are put away and reload when you return. Hidden tabs slow their timers and pause animations, and extensions sleep when they have nothing to do.
-- **Ad and tracker blocking built in,** using the same lists as uBlock Origin Lite, with optional lists for malware, cookie notices and annoyances.
+- **Ad and tracker blocking built in,** using the same lists as uBlock Origin Lite, with optional lists for malware, cookie notices and annoyances. For the rare site that breaks without its ads or trackers, blocking can be turned off for that site alone, from the padlock.
 - **Extensions** from Firefox Add-ons. Each one gets access only to the sites you allow.
 - **Privacy settings** that are easy to find: tracking prevention, third-party cookies blocked, HTTPS-only mode, Global Privacy Control, and clearing site data when Michi closes.
 - **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away when the window gets narrow. Tabs you haven't looked at in half a day fade and show how long it's been, and after a day they move to History, under Earlier, ready to come back as they were. Pinned tabs show when there's something unread.
@@ -20,7 +20,9 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **Bookmarks with tags** rather than folders. Import a bookmarks file from any browser, and its folders become tags; export them the same way. History, Bookmarks and Settings open in a panel over the page rather than taking a tab.
 - **Per-site settings** for zoom, permissions and stored data, each with a one-click Forget this site.
 - **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them.
-- Find in page, downloads with progress, desktop notifications, and tabs restored after a restart.
+- **The web's own pieces, done Michi's way:** pages' dialogs over the page they came from, named after the site, with a way to stop a site that keeps opening them; fullscreen video, and F11 for any page; a calendar on date fields; PDFs read in the tab and saved with their real names; and right-click menus for links, images, video, text and the page.
+- **Fits the desktop:** notifications from the sites you allow, which bring their tab forward when clicked, and media keys and the desktop's player controls for whatever a tab is playing.
+- Find in page with a count of matches, downloads with progress, and tabs restored after a restart.
 
 ## A closer look
 
@@ -78,22 +80,30 @@ flatpak --user install -y --reinstall michi-local io.github.Letdown2491.michi
 
 | Keys | Action |
 |---|---|
-| Ctrl+T | New tab |
+| Ctrl+T, Ctrl+N | New tab |
 | Ctrl+W | Close tab |
-| Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab |
+| Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab (also Ctrl+Page Down and Ctrl+Page Up) |
+| Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | Move the tab up or down |
 | Ctrl+1 to Ctrl+8 | Go to that tab |
 | Ctrl+9 | Go to the last tab |
 | Ctrl+Shift+T | Reopen the tab closed last |
-| Ctrl+L | Type an address |
-| Alt+Left, Alt+Right | Back or forward |
-| Ctrl+R | Reload |
-| Escape | Stop loading |
+| Ctrl+M | Mute or unmute the tab |
+| Ctrl+L, Alt+D, F6 | Type an address |
+| Alt+Left, Alt+Right | Back or forward (also the mouse's side buttons) |
+| Ctrl+R, F5 | Reload |
+| Ctrl+Shift+R, Ctrl+F5, Shift+F5 | Reload without the cache |
+| Escape | Stop loading, or leave a page's fullscreen |
+| F11 | Full screen |
 | Ctrl+F | Find in page |
-| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, out or back to normal |
+| Ctrl+G, F3 / Ctrl+Shift+G, Shift+F3 | Next or previous match |
+| Ctrl+Plus, Ctrl+Minus, Ctrl+0 | Zoom in, out or back to normal (also Ctrl+wheel) |
+| Ctrl+S | Save the page |
+| Ctrl+J | Downloads |
 | Ctrl+Alt+Z | Fold or unfold the tab list |
 | Ctrl+D | Bookmark the page |
 | Ctrl+H | History |
 | Ctrl+Shift+O | Bookmarks |
+| Ctrl+Shift+Delete | Privacy settings, to clear History and site data |
 | Ctrl+, | Settings |
 
 ## Development
