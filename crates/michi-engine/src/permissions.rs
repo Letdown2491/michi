@@ -206,7 +206,8 @@ unsafe extern "C" fn show_notification(
         let uri = text(wk::webkit_web_view_get_uri(web_view));
         let site = crate::url::host(&uri).unwrap_or_default();
         let (title, body) = notification_text(&title, &body, &site);
-        crate::desktop::notify(&title, &body);
+        let page = crate::content::page_id(wk::webkit_web_view_get_user_content_manager(web_view));
+        crate::desktop::notify(notification, page, &title, &body);
     }
     GTRUE
 }
@@ -244,6 +245,12 @@ fn notification_text(title: &str, body: &str, site: &str) -> (String, String) {
 }
 
 impl Engine {
+    /// Called with the page, as [`crate::Page::content_id`], whose
+    /// notification was clicked on the desktop. The page has been told.
+    pub fn on_notification_clicked(&self, handler: impl Fn(u64) + 'static) {
+        crate::desktop::on_clicked(handler);
+    }
+
     /// Tells pages which sites may show notifications, so
     /// `Notification.permission` is right when they load. Each entry is an
     /// origin such as `https://example.org`.

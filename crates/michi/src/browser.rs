@@ -222,6 +222,10 @@ enum PageEvent {
         message: String,
         reply: michi_engine::Reply,
     },
+    /// A page's notification was clicked on the desktop.
+    NotificationClicked {
+        page: u64,
+    },
     /// The extension popup asked to close.
     /// An extension popup closed itself; which, as a closed one may linger.
     PopupClosed {
@@ -620,6 +624,10 @@ impl Browser {
             .detach();
         cx.observe_window_appearance(window, |browser, window, cx| browser.apply_settings(window, cx)).detach();
         browser.apply_sites(cx);
+        let events = browser.events.clone();
+        browser.engine.on_notification_clicked(move |page| {
+            events.borrow_mut().push(PageEvent::NotificationClicked { page });
+        });
         cx.observe_global::<SiteStore>(|browser, cx| browser.apply_sites(cx)).detach();
 
         if let Some(floating) = niri::watch_floating() {
@@ -938,8 +946,10 @@ impl Browser {
             .iter()
             .filter(|tab| tab.id != self.active && !tab.loading && michi_engine::url::is_web(&tab.uri))
             .filter(|tab| tab.page.as_ref().is_some_and(|page| !page.is_playing_audio()))
-            // A page waiting on a dialog stays until it's answered.
+            // A page waiting on a dialog stays until it's answered, and one
+            // whose site may notify stays to hear its messages.
             .filter(|tab| !self.has_dialog(tab.id))
+            .filter(|tab| !self.may_notify(&tab.uri))
             .filter_map(|tab| Some((tab.hidden_since?, tab.id)))
             .collect();
         idle.sort();
@@ -961,6 +971,14 @@ impl Browser {
             // Only now does the memory come back.
             self.profile.end_idle_processes();
         }
+    }
+
+    /// Whether the site at `uri` has been allowed to show notifications.
+    fn may_notify(&self, uri: &str) -> bool {
+        michi_engine::url::host(uri).is_some_and(|host| {
+            self.answers.borrow().decision(&host, michi_engine::Permission::Notifications)
+                == Some(crate::sites::Decision::Allow)
+        })
     }
 
     fn show_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1236,6 +1254,13 @@ impl Browser {
                 PageEvent::Extension { page, channel: 1, message, reply } => self.date_asked(page, message, reply, cx),
                 PageEvent::Extension { page, channel, message, reply } => {
                     self.extension_message(page, channel, message, reply, window, cx)
+                }
+                PageEvent::NotificationClicked { page } => {
+                    let tab = self.tabs.iter().find(|t| t.page.as_ref().is_some_and(|p| p.content_id() == page));
+                    if let Some(id) = tab.map(|t| t.id) {
+                        self.activate(id, window, cx);
+                        window.activate_window();
+                    }
                 }
                 PageEvent::PopupClosed { page } => {
                     if self.ext_popup_is(page) {
