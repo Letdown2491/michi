@@ -28,6 +28,7 @@ mod downloads;
 mod extensions;
 mod find_bar;
 mod history_page;
+mod page_dialog;
 mod page_menu;
 mod permission_prompt;
 mod privacy;
@@ -200,6 +201,11 @@ enum PageEvent {
     },
     /// A page asked for files.
     FileChooser(michi_engine::FileChooser),
+    /// A page opened a dialog and waits for the answer.
+    Dialog {
+        tab: u64,
+        dialog: michi_engine::ScriptDialog,
+    },
     /// A script message from an extension.
     Extension {
         page: u64,
@@ -274,6 +280,9 @@ pub struct Browser {
     blocklists: Option<Vec<&'static str>>,
     blocklists_generation: Rc<Cell<u64>>,
     prompts: Vec<permission_prompt::Prompt>,
+    /// Pages' own dialogs waiting for an answer.
+    dialogs: page_dialog::DialogState,
+    dialog_focus: FocusHandle,
     /// The permission answers, for pages checking them.
     answers: Rc<RefCell<crate::sites::Answers>>,
     /// niri's answer to whether the window floats; `None` outside niri.
@@ -509,6 +518,8 @@ impl Browser {
             blocklists: None,
             blocklists_generation: Rc::default(),
             prompts: Vec::new(),
+            dialogs: Default::default(),
+            dialog_focus: cx.focus_handle(),
             answers: Rc::default(),
             ext,
             closed: Vec::new(),
@@ -738,6 +749,7 @@ impl Browser {
 
     /// Hooks up a tab's page: its requests for new windows and for closing.
     fn connect_page(&self, id: u64, page: &Page) {
+        self.connect_dialogs(id, page);
         let engine = self.engine.clone();
         let presenter = self.presenter.clone();
         let page_size = self.page_size.clone();
@@ -910,6 +922,8 @@ impl Browser {
             .iter()
             .filter(|tab| tab.id != self.active && !tab.loading && michi_engine::url::is_web(&tab.uri))
             .filter(|tab| tab.page.as_ref().is_some_and(|page| !page.is_playing_audio()))
+            // A page waiting on a dialog stays until it's answered.
+            .filter(|tab| !self.has_dialog(tab.id))
             .filter_map(|tab| Some((tab.hidden_since?, tab.id)))
             .collect();
         idle.sort();
@@ -1200,6 +1214,7 @@ impl Browser {
                 PageEvent::Copied(text) => cx.write_to_clipboard(gpui::ClipboardItem::new_string(text)),
                 PageEvent::Permission { tab, request } => self.permission_requested(tab, request, cx),
                 PageEvent::FileChooser(request) => self.choose_files(request, cx),
+                PageEvent::Dialog { tab, dialog } => self.dialog_opened(tab, dialog, window, cx),
                 PageEvent::Extension { page, channel, message, reply } => {
                     self.extension_message(page, channel, message, reply, window, cx)
                 }
@@ -1224,6 +1239,7 @@ impl Browser {
         self.read_page_links(cx);
         self.note_visits(cx);
         self.drop_stale_prompts();
+        self.drop_stale_dialogs();
         self.extension_tab_events();
         self.wake_backgrounds();
         self.prune_overlays();
@@ -1636,7 +1652,9 @@ impl Render for Browser {
         self.session_store.save(&self.tabs, self.active);
         crate::tabs::free_retired(window, cx);
         let find_field = self.find.open.then(|| self.render_find_field(cx));
-        let permission_prompt = self.render_permission_prompt(cx);
+        // A page's dialog comes first: the page is waiting on it.
+        let page_dialog = self.render_page_dialog(window, cx);
+        let permission_prompt = if page_dialog.is_some() { None } else { self.render_permission_prompt(cx) };
         let downloads_button = self.render_downloads_button(window, cx);
         let extension_buttons = self.render_extension_buttons(cx);
         let width = f32::from(window.viewport_size().width);
@@ -1733,6 +1751,7 @@ impl Render for Browser {
                     .bg(rgb(FIELD))
                     .relative()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .children(page_dialog)
                     .children(permission_prompt)
                     .when_some(find_field, |field, find| field.child(find))
                     .when(!self.find.open, |field| {
