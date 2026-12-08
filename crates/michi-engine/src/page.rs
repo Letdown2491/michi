@@ -739,6 +739,12 @@ impl Page {
         crate::wake();
     }
 
+    /// Reloads without the cache, fetching everything again.
+    pub fn reload_bypass_cache(&self) {
+        unsafe { wk::webkit_web_view_reload_bypass_cache(self.web_view) }
+        crate::wake();
+    }
+
     pub fn reload(&self) {
         self.reader_asked();
         unsafe { wk::webkit_web_view_reload(self.web_view) }

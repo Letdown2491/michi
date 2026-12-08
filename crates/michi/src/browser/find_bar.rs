@@ -13,6 +13,9 @@ pub(super) struct FindState {
     pub open: bool,
     /// Matches for the current text, once WebKit has counted them.
     pub matches: Option<u32>,
+    /// Which match is shown, from 1. WebKit finds the first from the top,
+    /// then steps round, so counting the steps tells where it is.
+    pub current: u32,
 }
 
 impl Browser {
@@ -30,6 +33,7 @@ impl Browser {
     fn search(&mut self, cx: &mut Context<Self>) {
         let text = self.find_input.read(cx).value().to_string();
         self.find.matches = None;
+        self.find.current = 1;
         if let Some(page) = self.active_page() {
             page.find(&text);
         }
@@ -37,6 +41,10 @@ impl Browser {
     }
 
     fn step_match(&mut self, forward: bool) {
+        if let Some(n) = self.find.matches.filter(|&n| n > 0) {
+            let current = self.find.current.clamp(1, n);
+            self.find.current = if forward { current % n + 1 } else { (current + n - 2) % n + 1 };
+        }
         if let Some(page) = self.active_page() {
             if forward { page.find_next() } else { page.find_previous() }
         }
@@ -89,8 +97,8 @@ impl Browser {
             None => String::new(),
             Some(0) => "No matches".into(),
             Some(1) => "1 match".into(),
-            Some(n) if n >= 1000 => "1000+ matches".into(),
-            Some(n) => format!("{n} matches"),
+            Some(n) if n >= 1000 => format!("{} of 1000+", self.find.current.min(n)),
+            Some(n) => format!("{} of {n}", self.find.current.min(n)),
         };
         let small = |id: &'static str, path: &'static str| {
             div()

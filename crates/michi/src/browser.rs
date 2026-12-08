@@ -57,6 +57,13 @@ actions!(
         LastTab,
         ReopenTab,
         ToggleFullscreen,
+        HardReload,
+        ShowDownloads,
+        SavePage,
+        ClearBrowsingData,
+        MoveTabUp,
+        MoveTabDown,
+        MuteTab,
         FocusAddress,
         Reload,
         Back,
@@ -88,6 +95,8 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
     use gpui::KeyBinding;
     vec![
         KeyBinding::new("ctrl-t", NewTab, None),
+        // Michi has one window, so a new window is a new tab.
+        KeyBinding::new("ctrl-n", NewTab, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-pagedown", NextTab, None),
@@ -105,6 +114,16 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-shift-t", ReopenTab, None),
         KeyBinding::new("ctrl-l", FocusAddress, None),
         KeyBinding::new("alt-d", FocusAddress, None),
+        KeyBinding::new("f6", FocusAddress, None),
+        KeyBinding::new("ctrl-shift-r", HardReload, None),
+        KeyBinding::new("ctrl-f5", HardReload, None),
+        KeyBinding::new("shift-f5", HardReload, None),
+        KeyBinding::new("ctrl-j", ShowDownloads, None),
+        KeyBinding::new("ctrl-s", SavePage, None),
+        KeyBinding::new("ctrl-shift-delete", ClearBrowsingData, None),
+        KeyBinding::new("ctrl-shift-pageup", MoveTabUp, None),
+        KeyBinding::new("ctrl-shift-pagedown", MoveTabDown, None),
+        KeyBinding::new("ctrl-m", MuteTab, None),
         KeyBinding::new("ctrl-r", Reload, None),
         KeyBinding::new("f11", ToggleFullscreen, None),
         KeyBinding::new("f5", Reload, None),
@@ -133,6 +152,15 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-shift-o", OpenBookmarks, None),
         KeyBinding::new("ctrl-d", BookmarkPage, None),
     ]
+}
+
+/// Gestures over the page that Michi answers rather than WebKit.
+#[derive(Default)]
+struct PageGestures {
+    /// A side button: `true` for forward.
+    navigate: Cell<Option<bool>>,
+    /// Wheel notches with Ctrl held, up as more, not yet zoomed.
+    zoom: Cell<f32>,
 }
 
 /// A bar saying the last save failed, until it's dismissed.
@@ -269,6 +297,8 @@ pub struct Browser {
     scale: Rc<Cell<f64>>,
     events: Rc<RefCell<Vec<PageEvent>>>,
     page_clicked: Rc<Cell<bool>>,
+    /// Side buttons and Ctrl+wheel over the page, for the next sync.
+    page_gestures: Rc<PageGestures>,
     tabs: Vec<Tab>,
     active: u64,
     next_id: u64,
@@ -404,13 +434,31 @@ impl Browser {
         let page_bounds = Rc::new(Cell::new(Bounds::default()));
         let page_clicked = Rc::new(Cell::new(false));
         let right_click_at = Rc::new(Cell::new(Point::default()));
+        let page_gestures = Rc::new(PageGestures::default());
         {
+            let gestures = page_gestures.clone();
             let current = current.clone();
             let page_bounds = page_bounds.clone();
             let page_clicked = page_clicked.clone();
             let right_click_at = right_click_at.clone();
             composition.on_input(surface.id(), move |input| {
+                let handled = DispatchEventResult { propagate: false, default_prevented: true };
                 match input {
+                    // The mouse's side buttons go back and forward.
+                    PlatformInput::MouseDown(e) if matches!(e.button, MouseButton::Navigate(_)) => {
+                        let forward = e.button == MouseButton::Navigate(gpui::NavigationDirection::Forward);
+                        gestures.navigate.set(Some(forward));
+                        return handled;
+                    }
+                    // Ctrl and the wheel zoom, a step a notch.
+                    PlatformInput::Scroll(e) if e.modifiers.control => {
+                        let notches = match e.delta {
+                            ScrollDelta::Lines(d) => d.y,
+                            ScrollDelta::Pixels(d) => f32::from(d.y) / 50.,
+                        };
+                        gestures.zoom.set(gestures.zoom.get() + notches);
+                        return handled;
+                    }
                     // A right-click opens the page's menu, which a click closes.
                     PlatformInput::MouseDown(e) if e.button == MouseButton::Right => right_click_at.set(e.position),
                     PlatformInput::MouseDown(_) => page_clicked.set(true),
@@ -500,6 +548,7 @@ impl Browser {
             scale: Rc::new(Cell::new(window.scale_factor() as f64)),
             events: Rc::default(),
             page_clicked,
+            page_gestures,
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
@@ -1293,6 +1342,24 @@ impl Browser {
         if self.ext.popup_clicked.take() {
             self.ext.focus_popup(window, cx);
         }
+        if let Some(forward) = self.page_gestures.navigate.take() {
+            if forward {
+                self.forward(&Forward, window, cx);
+            } else {
+                self.back(&Back, window, cx);
+            }
+        }
+        let zoom = self.page_gestures.zoom.get();
+        if zoom.abs() >= 1. {
+            self.page_gestures.zoom.set(zoom - zoom.trunc());
+            for _ in 0..(zoom.abs() as usize).min(3) {
+                if zoom > 0. {
+                    self.zoom_in(&ZoomIn, window, cx);
+                } else {
+                    self.zoom_out(&ZoomOut, window, cx);
+                }
+            }
+        }
         if self.page_clicked.take() {
             self.close_popup(cx);
             self.page_focus.focus(window, cx);
@@ -1969,6 +2036,42 @@ impl Render for Browser {
                 .on_action(cx.listener(Self::open_bookmarks))
                 .on_action(cx.listener(Self::bookmark_page))
                 .on_action(cx.listener(Self::toggle_fullscreen))
+                .on_action(cx.listener(|b, _: &HardReload, _, _| {
+                    if let Some(page) = b.active_page() {
+                        page.reload_bypass_cache();
+                    }
+                }))
+                .on_action(cx.listener(|b, _: &ShowDownloads, _, cx| {
+                    if !b.downloads.is_empty() {
+                        b.toggle_downloads(cx);
+                    }
+                }))
+                .on_action(cx.listener(|b, _: &SavePage, _, _| {
+                    let Some(tab) = b.tab(b.active).filter(|t| michi_engine::url::is_web(&t.uri)) else { return };
+                    if let Some(page) = &tab.page {
+                        page.download(&tab.uri);
+                    }
+                }))
+                .on_action(cx.listener(|b, _: &ClearBrowsingData, window, cx| {
+                    b.show_screen(screens::Screen::Settings, window, cx);
+                    b.settings_page.update(cx, |page, cx| page.show_privacy(window, cx));
+                }))
+                .on_action(cx.listener(|b, _: &MoveTabUp, _, cx| b.shift_tab(-1, cx)))
+                .on_action(cx.listener(|b, _: &MoveTabDown, _, cx| b.shift_tab(1, cx)))
+                .on_action(cx.listener(|b, _: &MuteTab, _, cx| {
+                    if let Some(page) = b.active_page() {
+                        page.set_muted(!page.is_muted());
+                    }
+                    cx.notify();
+                }))
+                .on_mouse_down(
+                    MouseButton::Navigate(gpui::NavigationDirection::Back),
+                    cx.listener(|b, _, w, cx| b.back(&Back, w, cx)),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(gpui::NavigationDirection::Forward),
+                    cx.listener(|b, _, w, cx| b.forward(&Forward, w, cx)),
+                )
                 .capture_key_down(cx.listener(|browser, event: &KeyDownEvent, window, cx| {
                     if browser.extension_shortcut(event, window, cx) {
                         cx.stop_propagation();
@@ -2012,6 +2115,20 @@ impl Render for Browser {
 }
 
 impl Browser {
+    /// Moves the active tab up or down the list, among the pinned tabs or
+    /// among the rest.
+    fn shift_tab(&mut self, by: isize, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(self.active) else { return };
+        let pinned = self.pinned_count();
+        let range = if index < pinned { 0..pinned } else { pinned..self.tabs.len() };
+        let to = index as isize + by;
+        if to < range.start as isize || to >= range.end as isize {
+            return;
+        }
+        self.tabs.swap(index, to as usize);
+        cx.notify();
+    }
+
     fn reload(&mut self, _: &Reload, _: &mut Window, _: &mut Context<Self>) {
         if let Some(page) = self.active_page() {
             page.reload();

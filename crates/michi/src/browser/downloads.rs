@@ -78,6 +78,10 @@ impl Downloads {
         }
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
     pub fn close(&mut self) {
         if self.open {
             self.open = false;
@@ -97,7 +101,7 @@ impl Downloads {
 }
 
 impl Browser {
-    fn toggle_downloads(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_downloads(&mut self, cx: &mut Context<Self>) {
         let just_closed = self.downloads.closed_at.is_some_and(|at| at.elapsed() < Duration::from_millis(300));
         if !self.downloads.open && !just_closed {
             self.downloads.open = true;

@@ -180,6 +180,11 @@ impl SettingsPage {
         });
     }
 
+    /// Shows Privacy and security, where browsing data is cleared.
+    pub(super) fn show_privacy(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_to(Section::Privacy, window, cx);
+    }
+
     fn go_to(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
         self.section = section;
         self.open = None;
