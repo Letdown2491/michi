@@ -137,7 +137,10 @@ unsafe extern "C" fn context_menu(
                 .then(|| text(wk::webkit_hit_test_result_get_link_uri(hit)))
                 .flatten(),
             link_text: text(wk::webkit_hit_test_result_get_link_label(hit))
-                .map(|label| label.split_whitespace().collect::<Vec<_>>().join(" "))
+                .map(|label| {
+                    let label: String = label.chars().filter(|c| !crate::url::is_deceptive(*c)).collect();
+                    label.split_whitespace().collect::<Vec<_>>().join(" ")
+                })
                 .filter(|label| !label.is_empty()),
             image: wk::webkit_hit_test_result_context_is_image(hit)
                 .ne(&0)

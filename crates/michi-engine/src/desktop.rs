@@ -112,7 +112,9 @@ pub(crate) fn notify(notification: *mut wk::WebKitNotification, page: u64, title
             c"desktop-entry".as_ptr(),
             glib::g_variant_new_string(APP_ID.as_ptr()),
         );
-        let hints = glib::g_variant_builder_end(hints);
+        let builder = hints;
+        let hints = glib::g_variant_builder_end(builder);
+        glib::g_variant_builder_unref(builder);
         // Notify(app_name, replaces_id, app_icon, summary, body, actions, hints, timeout)
         let parameters = glib::g_variant_new(
             c"(susss@as@a{sv}i)".as_ptr(),
@@ -168,10 +170,11 @@ unsafe extern "C" fn shown(source: *mut gobject_sys::GObject, result: *mut gio::
             }
         });
         // Closed by the page while the desktop was still showing it, or never
-        // shown at all.
+        // shown at all. The page hears it closed either way.
         if let Some((gone, id)) = close_now {
-            if let Some(id) = id {
-                close_on_desktop(id);
+            match id {
+                Some(id) => close_on_desktop(id),
+                None => wk::webkit_notification_close(gone.notification),
             }
             g_object_unref(gone.notification.cast());
         }

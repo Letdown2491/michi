@@ -88,7 +88,7 @@ pub fn clean_message(text: &str) -> String {
                 c
             }
         })
-        .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}'))
+        .filter(|c| !crate::url::is_deceptive(*c))
         .collect();
     let mut lines: Vec<&str> = text.lines().map(str::trim_end).collect();
     while lines.last().is_some_and(|l| l.is_empty()) {

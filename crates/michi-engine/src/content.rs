@@ -231,6 +231,11 @@ impl Content {
     /// Gives a page the blocker, or takes it away, for the host it's now
     /// loading.
     fn apply_blocking(&mut self, manager: *mut wk::WebKitUserContentManager, host: &str) {
+        // A page already closed can still load for a moment while something
+        // holds its view; its manager is gone from the lists and stays gone.
+        if !self.managers.contains(&manager) {
+            return;
+        }
         match self.hosts.iter_mut().find(|(m, _)| *m == manager) {
             Some((_, last)) => host.clone_into(last),
             None => self.hosts.push((manager, host.to_string())),
@@ -461,7 +466,13 @@ pub(crate) unsafe extern "C" fn page_loading(
     event: wk::WebKitLoadEvent,
     _: gpointer,
 ) {
-    if event != wk::WEBKIT_LOAD_STARTED && event != wk::WEBKIT_LOAD_REDIRECTED {
+    // Decided as a load starts or is redirected, for where it's going, and
+    // again when it commits or ends, for where the page is: a load that
+    // fails or turns into a download leaves the page it started from.
+    if !matches!(
+        event,
+        wk::WEBKIT_LOAD_STARTED | wk::WEBKIT_LOAD_REDIRECTED | wk::WEBKIT_LOAD_COMMITTED | wk::WEBKIT_LOAD_FINISHED
+    ) {
         return;
     }
     unsafe {

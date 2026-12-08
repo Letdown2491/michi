@@ -20,7 +20,8 @@ const DATE_SCRIPT: &str = r#"(() => {
   }, true);
   document.addEventListener("click", async (e) => {
     const el = e.target;
-    if (!isDate(el) || el.readOnly || el.disabled) return;
+    // Only a real click: a page can't open the calendar by script.
+    if (!e.isTrusted || !isDate(el) || el.readOnly || el.disabled) return;
     const r = el.getBoundingClientRect();
     let answer;
     try {

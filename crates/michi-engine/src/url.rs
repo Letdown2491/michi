@@ -129,6 +129,23 @@ pub fn display(uri: &str) -> String {
     format!("{scheme}://{user}{}{port}{}", host.join("."), decode_text(p.rest))
 }
 
+/// Whether a character can reorder or hide text around it: direction
+/// marks, embeddings, overrides and isolates, zero-width characters and
+/// line or paragraph separators. Text a page controls loses them before
+/// Michi shows it, so it can't pass for something else.
+pub fn is_deceptive(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{061c}'
+            | '\u{feff}'
+    )
+}
+
 /// The file name at the end of an address, decoded: `Annual Report.pdf`
 /// from `https://a.example/Annual%20Report.pdf?x=1`. `None` when the
 /// address ends in a folder.
@@ -142,9 +159,13 @@ pub fn file_name(uri: &str) -> Option<String> {
     if name.is_null() {
         return None;
     }
-    let decoded = unsafe { std::ffi::CStr::from_ptr(name) }.to_string_lossy().into_owned();
+    let decoded: String = unsafe { std::ffi::CStr::from_ptr(name) }
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control() && !is_deceptive(*c))
+        .collect();
     unsafe { glib_sys::g_free(name.cast()) };
-    Some(decoded)
+    (!decoded.trim().is_empty()).then_some(decoded)
 }
 
 /// Decodes the percent escapes that spell readable characters outside
@@ -352,6 +373,9 @@ mod tests {
         assert_eq!(file_name("https://a.example/"), None);
         assert_eq!(file_name("https://a.example"), None);
         assert_eq!(file_name("https://a.example/a%2Fb.pdf"), None);
+        // Direction overrides and zero-width characters are dropped.
+        assert_eq!(file_name("https://a.example/inv%E2%80%AEfdp.exe").as_deref(), Some("invfdp.exe"));
+        assert_eq!(file_name("https://a.example/%E2%80%8B"), None);
     }
 
     #[test]
