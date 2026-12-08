@@ -110,7 +110,7 @@ SOFTWARE.
 | bitflags | 2.13.2 | MIT | [14435fbcd271](#text-14435fbcd271) |
 | bitstream-io | 4.10.0 | MIT | [39cf2da102e4](#text-39cf2da102e4) |
 | block-buffer | 0.10.4 | MIT | [5ff5253f2cb9](#text-5ff5253f2cb9) |
-| block-buffer | 0.12.1 | MIT | [775a3e20a9af](#text-775a3e20a9af) |
+| block-buffer | 0.12.2 | MIT | [775a3e20a9af](#text-775a3e20a9af) |
 | block-padding | 0.3.3 | MIT | [5ff5253f2cb9](#text-5ff5253f2cb9) |
 | blocking | 1.7.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | bstr | 1.14.0 | MIT | [8649bf6c5eca](#text-8649bf6c5eca), [ffea24dba8d2](#text-ffea24dba8d2) |
@@ -210,7 +210,7 @@ SOFTWARE.
 | generic-array | 0.14.7 | MIT | [ad4fcfaf8d5b](#text-ad4fcfaf8d5b) |
 | getrandom | 0.2.17 | MIT | [478d530cbce7](#text-478d530cbce7) |
 | getrandom | 0.3.4 | MIT | [73af2019a565](#text-73af2019a565) |
-| getrandom | 0.4.3 | MIT | [94b1870d380c](#text-94b1870d380c) |
+| getrandom | 0.4.4 | MIT | [94b1870d380c](#text-94b1870d380c) |
 | gif | 0.14.2 | MIT | [1b6f7ab81ae2](#text-1b6f7ab81ae2) |
 | gimli | 0.34.0 | MIT | [033a9383ff21](#text-033a9383ff21) |
 | gio-sys | 0.22.11 | MIT | [21a2121221d2](#text-21a2121221d2) |
@@ -223,27 +223,24 @@ SOFTWARE.
 | glow | 0.17.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | gobject-sys | 0.22.9 | MIT | [21a2121221d2](#text-21a2121221d2) |
 | gpu-allocator | 0.28.0 | MIT | [ad41be6cc653](#text-ad41be6cc653) |
-| gpui-base | 0.12.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-component | 0.12.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-component-macros | 0.12.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-fast | 0.1.20 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-linux | 0.1.20 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-macros | 0.1.20 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-platform | 0.1.20 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-scheduler | 0.1.20 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-wgpu | 0.1.20 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-kit | 0.12.0 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
-| gpui-kit-assets | 0.12.0 | Apache-2.0 | [ee35498e6684](#text-ee35498e6684), [283ea6cc2997](#text-283ea6cc2997) |
-| gpui-pre-collections | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-derive-refineable | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-http-client | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-macros | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-refineable | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-shared-string | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-sum-tree | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-util | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-ztracing | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-ztracing-macro | 0.3.15 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-base | 0.13.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-component | 0.13.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-component-macros | 0.13.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-fast | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-linux | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-macros | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-platform | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-scheduler | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-wgpu | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-kit | 0.13.0 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
+| gpui-kit-assets | 0.13.0 | Apache-2.0 | [ee35498e6684](#text-ee35498e6684), [283ea6cc2997](#text-283ea6cc2997) |
+| gpui-pre-derive-refineable | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-pre-http-client | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-pre-macros | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-pre-refineable | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-pre-shared-string | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-pre-sum-tree | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-pre-util | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
 | granit-parser | 1.3.0 | MIT | [e18bcd13f585](#text-e18bcd13f585) |
 | half | 2.7.1 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | harfrust | 0.12.0 | MIT | [31b628c2f6d7](#text-31b628c2f6d7) |
@@ -450,7 +447,7 @@ SOFTWARE.
 | serde_core | 1.0.229 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_derive | 1.0.229 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_derive_internals | 0.30.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| serde_json | 1.0.154 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| serde_json | 1.0.157 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_repr | 0.1.21 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_spanned | 0.6.9 | MIT | [4498464c2864](#text-4498464c2864) |
 | serde_urlencoded | 0.7.1 | MIT | [b5dae9532426](#text-b5dae9532426) |
@@ -493,7 +490,7 @@ SOFTWARE.
 | synstructure | 0.14.0 | MIT | [3a036676ec8c](#text-3a036676ec8c) |
 | sys-locale | 0.3.2 | MIT | [29243dcc52a7](#text-29243dcc52a7) |
 | sysinfo | 0.31.4 | MIT | [0c19d7104c50](#text-0c19d7104c50) |
-| taffy | 0.15.1 | MIT | [dba4b68e642b](#text-dba4b68e642b) |
+| taffy | 0.16.1 | MIT | [dba4b68e642b](#text-dba4b68e642b) |
 | target-features | 0.1.6 | MIT | [b20ec547bed8](#text-b20ec547bed8) |
 | tendril | 0.4.3 | MIT | [dfa7fbad0178](#text-dfa7fbad0178) |
 | termcolor | 1.4.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |

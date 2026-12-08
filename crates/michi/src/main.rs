@@ -63,7 +63,8 @@ fn main() -> Result<()> {
             window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
         };
-        let opened = cx.open_window(options, |window, cx| {
+        let (uris, blocked) = (uris.clone(), blocked.clone());
+        let opened = cx.open_window(options, move |window, cx| {
             let browser = cx.new(|cx| match Browser::new(uris.clone(), blocked.clone(), window, cx) {
                 Ok(browser) => browser,
                 Err(error) => {
@@ -73,10 +74,14 @@ fn main() -> Result<()> {
             });
             cx.new(|cx| Root::new(browser, window, cx))
         });
-        if let Err(error) = opened {
-            log::error!("couldn't open a window: {error:#}");
-            cx.quit();
-        }
+        // The window opens once the app is running.
+        cx.spawn(async move |cx| {
+            if let Err(error) = opened.await {
+                log::error!("couldn't open a window: {error:#}");
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     Ok(())
