@@ -224,7 +224,21 @@ unsafe extern "C" fn toplevel_class_init(class: gpointer, _: gpointer) {
     let class = class as *mut ffi::WPEToplevelClass;
     unsafe {
         (*class).resize = Some(toplevel_resize);
+        (*class).set_fullscreen = Some(toplevel_set_fullscreen);
     }
+}
+
+/// A page going fullscreen, or leaving. WebKit waits for the toplevel to
+/// say its state changed, so this says so at once; Michi's window hides its
+/// own controls and makes the page fill it, which resizes the view.
+unsafe extern "C" fn toplevel_set_fullscreen(toplevel: *mut ffi::WPEToplevel, fullscreen: gboolean) -> gboolean {
+    let state = if fullscreen != GFALSE {
+        ffi::WPE_TOPLEVEL_STATE_ACTIVE | ffi::WPE_TOPLEVEL_STATE_FULLSCREEN
+    } else {
+        ffi::WPE_TOPLEVEL_STATE_ACTIVE
+    };
+    unsafe { ffi::wpe_toplevel_state_changed(toplevel, state) };
+    GTRUE
 }
 
 unsafe extern "C" fn toplevel_resize(toplevel: *mut ffi::WPEToplevel, width: c_int, height: c_int) -> gboolean {

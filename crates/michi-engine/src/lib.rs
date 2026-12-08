@@ -23,6 +23,7 @@ mod file_chooser;
 mod filters;
 mod find;
 mod frame;
+mod fullscreen;
 mod https;
 mod page;
 mod permissions;

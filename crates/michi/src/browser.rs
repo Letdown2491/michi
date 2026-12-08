@@ -27,6 +27,7 @@ mod bookmark;
 mod downloads;
 mod extensions;
 mod find_bar;
+mod fullscreen;
 mod history_page;
 mod page_dialog;
 mod page_menu;
@@ -54,6 +55,7 @@ actions!(
         PreviousTab,
         LastTab,
         ReopenTab,
+        ToggleFullscreen,
         FocusAddress,
         Reload,
         Back,
@@ -103,6 +105,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-l", FocusAddress, None),
         KeyBinding::new("alt-d", FocusAddress, None),
         KeyBinding::new("ctrl-r", Reload, None),
+        KeyBinding::new("f11", ToggleFullscreen, None),
         KeyBinding::new("f5", Reload, None),
         KeyBinding::new("alt-left", Back, None),
         KeyBinding::new("alt-right", Forward, None),
@@ -201,6 +204,11 @@ enum PageEvent {
     },
     /// A page asked for files.
     FileChooser(michi_engine::FileChooser),
+    /// A page went fullscreen, or left it.
+    Fullscreen {
+        tab: u64,
+        on: bool,
+    },
     /// A page opened a dialog and waits for the answer.
     Dialog {
         tab: u64,
@@ -283,6 +291,7 @@ pub struct Browser {
     /// Pages' own dialogs waiting for an answer.
     dialogs: page_dialog::DialogState,
     dialog_focus: FocusHandle,
+    fullscreen: fullscreen::FullscreenState,
     /// The permission answers, for pages checking them.
     answers: Rc<RefCell<crate::sites::Answers>>,
     /// niri's answer to whether the window floats; `None` outside niri.
@@ -520,6 +529,7 @@ impl Browser {
             prompts: Vec::new(),
             dialogs: Default::default(),
             dialog_focus: cx.focus_handle(),
+            fullscreen: Default::default(),
             answers: Rc::default(),
             ext,
             closed: Vec::new(),
@@ -750,6 +760,7 @@ impl Browser {
     /// Hooks up a tab's page: its requests for new windows and for closing.
     fn connect_page(&self, id: u64, page: &Page) {
         self.connect_dialogs(id, page);
+        self.connect_fullscreen(id, page);
         let engine = self.engine.clone();
         let presenter = self.presenter.clone();
         let page_size = self.page_size.clone();
@@ -1215,6 +1226,7 @@ impl Browser {
                 PageEvent::Permission { tab, request } => self.permission_requested(tab, request, cx),
                 PageEvent::FileChooser(request) => self.choose_files(request, cx),
                 PageEvent::Dialog { tab, dialog } => self.dialog_opened(tab, dialog, window, cx),
+                PageEvent::Fullscreen { tab, on } => self.page_fullscreen(tab, on, window, cx),
                 PageEvent::Extension { page, channel, message, reply } => {
                     self.extension_message(page, channel, message, reply, window, cx)
                 }
@@ -1240,6 +1252,7 @@ impl Browser {
         self.note_visits(cx);
         self.drop_stale_prompts();
         self.drop_stale_dialogs();
+        self.leave_hidden_fullscreen();
         self.extension_tab_events();
         self.wake_backgrounds();
         self.prune_overlays();
@@ -1660,6 +1673,7 @@ impl Render for Browser {
         let width = f32::from(window.viewport_size().width);
         let narrow = settings::get(cx).collapse_when_narrow && width - SIDEBAR_WIDTH < READING_WIDTH;
         let collapsed = narrow || self.ui.sidebar_collapsed;
+        let chrome_hidden = self.chrome_hidden();
         let decorations = window.window_decorations();
         let show_controls = match self.niri_floating {
             Some(floating) => floating,
@@ -1920,20 +1934,20 @@ impl Render for Browser {
                 .on_action(cx.listener(Self::open_history))
                 .on_action(cx.listener(Self::open_bookmarks))
                 .on_action(cx.listener(Self::bookmark_page))
+                .on_action(cx.listener(Self::toggle_fullscreen))
                 .capture_key_down(cx.listener(|browser, event: &KeyDownEvent, window, cx| {
                     if browser.extension_shortcut(event, window, cx) {
                         cx.stop_propagation();
                     }
                 }))
-                .child(sidebar)
+                .when(!chrome_hidden, |root| root.child(sidebar))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(strip)
-                        .child(progress_bar)
+                        .when(!chrome_hidden, |column| column.child(strip).child(progress_bar))
                         .children(render_save_problem(cx))
                         .child(div().flex_1().min_h_0().flex().child(page_area).children(privacy)),
                 );
