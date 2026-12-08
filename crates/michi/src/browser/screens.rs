@@ -109,6 +109,8 @@ impl Browser {
                         .w(width)
                         .h(height)
                         .flex()
+                        // The wheel scrolls the screen, never the page under it.
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .on_mouse_down(
                             gpui::MouseButton::Left,
                             cx.listener(|b, _, window, cx| b.close_screen(window, cx)),

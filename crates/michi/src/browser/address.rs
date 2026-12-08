@@ -120,6 +120,7 @@ impl Browser {
             return;
         }
         self.address_open = false;
+        self.address_for_new_tab = false;
         let shown = michi_engine::url::display(&self.address_shown);
         self.address.update(cx, |input, cx| input.set_value(shown, window, cx));
         self.page_focus.focus(window, cx);
@@ -226,12 +227,13 @@ impl Browser {
         let (width, height) = (page.size.width + beside, page.size.height);
         self.update_recall(cx);
         let searching = self.recall.typed.as_ref().is_some_and(|typed| !typed.is_empty());
-        let links = if searching {
+        let links = if searching || self.address_for_new_tab {
             Default::default()
         } else {
             self.tab(self.active).map(|tab| tab.links.clone()).unwrap_or_default()
         };
-        let on_web = self.tab(self.active).is_some_and(|tab| michi_engine::url::is_web(&tab.uri));
+        let on_web =
+            !self.address_for_new_tab && self.tab(self.active).is_some_and(|tab| michi_engine::url::is_web(&tab.uri));
 
         let field = div().px(px(20.)).py(px(16.)).border_b_1().border_color(rgb(EDGE)).child(
             div()
@@ -362,6 +364,8 @@ impl Browser {
                         .px(px(24.))
                         .py(px(56.))
                         .bg(rgba(SCRIM))
+                        // The wheel scrolls the panel, never the page under it.
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
                         .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
                             let key = event.keystroke.key.as_str();
                             if key == "escape" {

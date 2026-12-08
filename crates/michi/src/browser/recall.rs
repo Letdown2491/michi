@@ -69,7 +69,12 @@ impl Browser {
         if self.recall.typed.as_deref() == Some(typed.as_str()) {
             return;
         }
-        let groups = if typed.is_empty() { self.trail() } else { self.search_everywhere(&typed) };
+        // A new tab has no trail of its own yet.
+        let groups = match typed.is_empty() {
+            true if self.address_for_new_tab => Vec::new(),
+            true => self.trail(),
+            false => self.search_everywhere(&typed),
+        };
         self.recall = Recall { typed: Some(typed), groups, chosen: None };
     }
 

@@ -340,6 +340,9 @@ pub struct Browser {
     privacy: Option<privacy::Privacy>,
     /// Whether the address panel is open over the page.
     address_open: bool,
+    /// The address panel is open for a new tab: going somewhere opens one,
+    /// and closing the panel leaves none behind.
+    address_for_new_tab: bool,
     history: Rc<History>,
     /// The popover for the page's bookmark, while it's open.
     bookmark_editor: Option<bookmark::BookmarkEditor>,
@@ -593,6 +596,7 @@ impl Browser {
             closed: Vec::new(),
             privacy: None,
             address_open: false,
+            address_for_new_tab: false,
             history,
             bookmark_editor: None,
             recall: Default::default(),
@@ -651,7 +655,7 @@ impl Browser {
         if uris.is_empty() {
             match restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
                 Some(id) => browser.activate(id, window, cx),
-                None => browser.new_tab(&NewTab, window, cx),
+                None => browser.add_empty_tab(window, cx),
             }
         } else {
             // Each new tab goes on top, so the last address opens first.
@@ -661,7 +665,7 @@ impl Browser {
             }
             match first.or(restored).or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
                 Some(id) => browser.activate(id, window, cx),
-                None => browser.new_tab(&NewTab, window, cx),
+                None => browser.add_empty_tab(window, cx),
             }
             if let Some(uri) = uris.iter().find(|uri| is_screen_uri(uri)) {
                 browser.show_michi_address(uri, window, cx);
@@ -1043,6 +1047,7 @@ impl Browser {
     }
 
     fn go_to_typed_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let new_tab = self.address_open && std::mem::take(&mut self.address_for_new_tab);
         self.address_open = false;
         let typed = self.address.read(cx).value().to_string();
         // The address shown, unchanged: load it exactly, not as decoded.
@@ -1058,7 +1063,14 @@ impl Browser {
             self.address_shown.clear();
             return self.show_michi_address(&uri, window, cx);
         }
-        if let Some(page) = self.active_page() {
+        if new_tab {
+            let mut tab = Tab::new(self.take_id());
+            tab.uri = uri;
+            let id = tab.id;
+            let at = self.pinned_count();
+            self.tabs.insert(at, tab);
+            self.activate(id, window, cx);
+        } else if let Some(page) = self.active_page() {
             page.load_uri(&uri);
             if let Some(tab) = self.tab_mut(self.active) {
                 tab.uri = uri;
@@ -1214,7 +1226,7 @@ impl Browser {
                 .or_else(|| self.tabs.iter().find(|tab| tab.page.is_some()).map(|tab| tab.id));
             match next {
                 Some(next) => self.activate(next, window, cx),
-                None => self.new_tab(&NewTab, window, cx),
+                None => self.add_empty_tab(window, cx),
             }
         }
         cx.notify();
@@ -1540,7 +1552,20 @@ impl Browser {
     }
 
     /// Opens an empty tab. It gets a page once an address is typed.
+    /// Opens the address panel for a new tab, over the page shown. The tab
+    /// comes when there's somewhere to go.
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab(self.active).is_none() {
+            return self.add_empty_tab(window, cx);
+        }
+        self.focus_address(&FocusAddress, window, cx);
+        self.address_for_new_tab = true;
+        self.address.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    /// An empty tab, shown, with the address panel open on it: for when
+    /// there's no other tab to show.
+    fn add_empty_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = Tab::new(self.take_id());
         let id = tab.id;
         let at = self.pinned_count();
@@ -1554,6 +1579,7 @@ impl Browser {
         self.close_screen(window, cx);
         self.close_find(&CloseFind, window, cx);
         self.address_open = true;
+        self.address_for_new_tab = false;
         self.recall = Default::default();
         cx.notify();
         self.address.update(cx, |input, cx| {
