@@ -46,6 +46,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-12-08">
+      <description>
+        <p>Pages' dialogs, fullscreen video, notifications, a calendar on date fields and PDFs now work, with fuller right-click menus and the usual shortcuts.</p>
+      </description>
+    </release>
     <release version="0.1.2" date="2026-12-07">
       <description>
         <p>Michi installed from Orchard opens again. Earlier releases there couldn't find WebKit.</p>

@@ -2,6 +2,24 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
+## v0.2.0 (2026-12-08)
+
+Michi now handles the parts of the web that used to quietly fail: dialogs, fullscreen video, date fields, notifications and PDFs.
+
+- **Pages' dialogs are shown.** Alerts, confirmations, prompts and "Leave this page?" appear over the page they came from, named after the site. A site that keeps opening them can be told to stop.
+- **Fullscreen video, and F11.** Videos and games can fill the screen, and Escape brings Michi back. F11 hides the tab list and address bar for any page.
+- **Notifications for chat and mail sites.** Sites you allow can send desktop notifications, and clicking one brings its tab forward.
+- **A calendar on date fields,** in Michi's own colours.
+- **PDFs open in the tab,** named after their file, and save with their real names.
+- **Media keys and the desktop's player controls** pause and play what a tab is playing.
+- **Turn blocking off for one site** from the padlock, for the rare site that breaks without its ads or trackers. Settings lists the sites you've done this for.
+- **Fuller right-click menus,** for links, images, video, selected text and the page itself, including Save link, Bookmark link and Save page.
+- **The shortcuts you expect:** Ctrl+N, Ctrl+J for downloads, Ctrl+S to save, Ctrl+Shift+R to reload without the cache, Ctrl+M to mute, Ctrl+Shift+Page Up and Page Down to move a tab, Ctrl+wheel to zoom, and the mouse's back and forward buttons.
+- **A clearer address panel.** It says what Enter will do, search or go, and Ctrl+T opens a tab only once you go somewhere.
+- **Find says where you are,** as in "3 of 10", and wraps around at the end.
+- **Remove a page from History** from its right-click menu.
+- **Safer with tricky pages.** A page's dialog can't catch what you type in the address bar, hidden text-direction characters are stripped from names and messages, and the calendar only opens for a real click.
+
 ## v0.1.2 (2026-12-07)
 
 Michi installed from Orchard opens again.
