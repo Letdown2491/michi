@@ -88,11 +88,23 @@ Progress:
 - **Done, 6 December 2026:** the second audit's fixes: History survives failures and keeps no id twice, privacy deletions reach every page, the content blocker's counts can't be faked by pages, the notices are complete, and GitHub checks every push.
 - **Done, 7 December 2026:** Proton Pass fills passwords and passkeys in daily use, which completes the MVP.
 
-## After that
+## The road to 1.0
 
-1. **A reading view** (issue #21).
-2. **The rest of the extension runtime,** past the APIs Proton Pass needs, from the roughly 14-API subset in `research/findings.md`.
-3. **A Nostr extension store**, using orchard's NIP-82 event design.
+Agreed on 7 December 2026. 1.0 means a stranger can install Michi, make it their only browser, and trust it with their accounts: the everyday things work or Michi says plainly why not, security releases land quickly, and a screen reader or someone arriving from another browser isn't left out. Each release has one theme. Features are weighed by the same tests as everything else: no cost while unused, your data stays yours, nothing destroyed by surprise, actions come from the page, plain words, and nothing an extension or the desktop already does well.
+
+What WPE 2.54 can't do shapes the order. It has no printing API and no PDF viewer, WebRTC is off until 2.56 (due around March 2027), USB security keys have no WebAuthn support, and there's no Widevine for DRM. Spellchecking is there but turned off in Michi's build, and GPUI already includes AccessKit.
+
+1. **0.2, no dead ends.** Spellchecking with the system's languages; PDFs open in Michi through PDF.js, loaded only when a PDF opens; save as PDF (real printing can wait past 1.0); the slowness that builds up over long sessions; media keys and the desktop's player controls. Then the site sweep (#22).
+2. **0.3, the page tells you what it offers.** The reading view (#21), clean links when copying an address, and page actions for next, previous, feeds (#19) and the site's own search.
+3. **0.4, everyone can type and read.** Input methods (#12), and screen readers: Michi's interface through AccessKit, pages through AT-SPI, and full keyboard use.
+4. **0.5, separate identities and arriving.** Compartments such as Personal, Work and Banking, each with its own cookies, logins and storage on its own WebKit network session, with links routed by site. Import of History, bookmarks and open tabs from Firefox, Zen and Chrome; default browser setup and a short first run; Peek; a small window for links from other apps.
+5. **0.6 to 0.8, trust.** The rest of the extension runtime, tested against the most used Firefox extensions; a third audit; a written promise for how fast WebKit security releases ship; resource budgets (idle memory, twenty tabs, idle CPU, disk) checked every release; an aarch64 build.
+6. **0.9, calls.** WebRTC with WPE 2.56, tested on Meet, Jitsi and Discord, and screen sharing through the desktop portal. It comes last only because it waits for 2.56.
+7. **1.0** once every item above is done, or Michi explains plainly where it can't be (DRM, security keys).
+
+Left out on purpose: an AI assistant or agent (pages can steer one, and it isn't the browser's job), sync, split view (the compositor tiles windows), and for now a built-in password manager, which extensions such as Proton Pass cover. After 1.0: translation, picture in picture, real printing if WebKit allows it, and a Nostr extension store using Orchard's NIP-82 design.
+
+Still to decide: whether extensions are enough for passwords at 1.0, whether translation belongs in Michi or in an extension, and whether 1.0 goes on Flathub as well as Orchard.
 
 ## Open questions
 
