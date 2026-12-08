@@ -73,19 +73,17 @@ impl Profile {
             return;
         }
         self.gpc.set(enabled);
-        let scripts = if enabled {
-            vec![crate::content::user_script(&crate::content::PageScript {
+        let script = enabled.then(|| {
+            crate::content::user_script(&crate::content::PageScript {
                 source: GPC_SCRIPT.to_string_lossy().into_owned(),
                 world: None,
                 all_frames: true,
                 at_start: true,
                 allow: Vec::new(),
                 block: Vec::new(),
-            })]
-        } else {
-            Vec::new()
-        };
-        self.content.borrow_mut().set_own_scripts(scripts);
+            })
+        });
+        self.content.borrow_mut().set_own_script("gpc", script);
         crate::wake();
     }
 

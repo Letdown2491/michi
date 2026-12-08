@@ -24,6 +24,7 @@ use crate::{blocklists, keys, niri, pump};
 
 mod address;
 mod bookmark;
+mod date_picker;
 mod downloads;
 mod extensions;
 mod find_bar;
@@ -292,6 +293,8 @@ pub struct Browser {
     dialogs: page_dialog::DialogState,
     dialog_focus: FocusHandle,
     fullscreen: fullscreen::FullscreenState,
+    date_picker: Option<date_picker::DatePicker>,
+    date_focus: FocusHandle,
     /// The permission answers, for pages checking them.
     answers: Rc<RefCell<crate::sites::Answers>>,
     /// niri's answer to whether the window floats; `None` outside niri.
@@ -530,6 +533,8 @@ impl Browser {
             dialogs: Default::default(),
             dialog_focus: cx.focus_handle(),
             fullscreen: Default::default(),
+            date_picker: None,
+            date_focus: cx.focus_handle(),
             answers: Rc::default(),
             ext,
             closed: Vec::new(),
@@ -1227,6 +1232,8 @@ impl Browser {
                 PageEvent::FileChooser(request) => self.choose_files(request, cx),
                 PageEvent::Dialog { tab, dialog } => self.dialog_opened(tab, dialog, window, cx),
                 PageEvent::Fullscreen { tab, on } => self.page_fullscreen(tab, on, window, cx),
+                // The date fields' channel; see `date_picker`.
+                PageEvent::Extension { page, channel: 1, message, reply } => self.date_asked(page, message, reply, cx),
                 PageEvent::Extension { page, channel, message, reply } => {
                     self.extension_message(page, channel, message, reply, window, cx)
                 }
@@ -1253,6 +1260,7 @@ impl Browser {
         self.drop_stale_prompts();
         self.drop_stale_dialogs();
         self.leave_hidden_fullscreen();
+        self.drop_stale_date_picker();
         self.extension_tab_events();
         self.wake_backgrounds();
         self.prune_overlays();
@@ -1667,6 +1675,7 @@ impl Render for Browser {
         let find_field = self.find.open.then(|| self.render_find_field(cx));
         // A page's dialog comes first: the page is waiting on it.
         let page_dialog = self.render_page_dialog(window, cx);
+        let date_picker = self.render_date_picker(window, cx);
         let permission_prompt = if page_dialog.is_some() { None } else { self.render_permission_prompt(cx) };
         let downloads_button = self.render_downloads_button(window, cx);
         let extension_buttons = self.render_extension_buttons(cx);
@@ -1952,7 +1961,7 @@ impl Render for Browser {
                         .child(div().flex_1().min_h_0().flex().child(page_area).children(privacy)),
                 );
 
-        root = root.children(self.render_overlays(window));
+        root = root.children(self.render_overlays(window)).children(date_picker);
         if let Some(popup) = self.render_popup(window, cx) {
             root = root.child(popup);
         }

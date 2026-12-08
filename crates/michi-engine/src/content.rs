@@ -91,8 +91,9 @@ pub type MessageHandler = Rc<dyn Fn(u64, usize, String, Reply)>;
 pub(crate) struct Content {
     managers: Vec<*mut wk::WebKitUserContentManager>,
     filter: Option<*mut wk::WebKitUserContentFilter>,
-    /// Michi's own scripts, such as Global Privacy Control, then extensions'.
-    own_scripts: Vec<*mut wk::WebKitUserScript>,
+    /// Michi's own scripts by name, such as Global Privacy Control, then
+    /// extensions'.
+    own_scripts: Vec<(&'static str, *mut wk::WebKitUserScript)>,
     scripts: Vec<*mut wk::WebKitUserScript>,
     /// Message channels: a handler name and the world it's in.
     channels: Vec<(CString, Option<CString>)>,
@@ -168,7 +169,7 @@ impl Content {
     fn add_scripts(&self, manager: *mut wk::WebKitUserContentManager) {
         unsafe {
             wk::webkit_user_content_manager_remove_all_scripts(manager);
-            for script in self.own_scripts.iter().chain(&self.scripts) {
+            for script in self.own_scripts.iter().map(|(_, s)| s).chain(&self.scripts) {
                 wk::webkit_user_content_manager_add_script(manager, *script);
             }
         }
@@ -216,10 +217,13 @@ impl Content {
         }
     }
 
-    pub(crate) fn set_own_scripts(&mut self, scripts: Vec<*mut wk::WebKitUserScript>) {
-        for old in std::mem::replace(&mut self.own_scripts, scripts) {
+    /// Adds, replaces or removes one of Michi's own scripts.
+    pub(crate) fn set_own_script(&mut self, name: &'static str, script: Option<*mut wk::WebKitUserScript>) {
+        if let Some(index) = self.own_scripts.iter().position(|(n, _)| *n == name) {
+            let (_, old) = self.own_scripts.remove(index);
             unsafe { wk::webkit_user_script_unref(old) };
         }
+        self.own_scripts.extend(script.map(|s| (name, s)));
         for manager in &self.managers {
             self.add_scripts(*manager);
         }
@@ -232,7 +236,7 @@ impl Drop for Content {
             if let Some(filter) = self.filter.take() {
                 wk::webkit_user_content_filter_unref(filter);
             }
-            for script in self.own_scripts.drain(..).chain(self.scripts.drain(..)) {
+            for script in self.own_scripts.drain(..).map(|(_, s)| s).chain(self.scripts.drain(..)) {
                 wk::webkit_user_script_unref(script);
             }
         }

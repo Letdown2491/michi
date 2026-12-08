@@ -158,7 +158,12 @@ impl Extensions {
         Self {
             host: Host::default(),
             files: Rc::default(),
-            channels: vec![(extensions::PAGE_CHANNEL.into(), None)],
+            // Extensions' page channel, then the date fields' (see
+            // `date_picker`); each extension's comes after.
+            channels: vec![
+                (extensions::PAGE_CHANNEL.into(), None),
+                (michi_engine::FORMS_CHANNEL.into(), Some(michi_engine::FORMS_WORLD.into())),
+            ],
             channel_of: HashMap::new(),
             popup: None,
             surface,
@@ -226,6 +231,7 @@ impl Browser {
         self.profile.on_script_message(move |page, channel, message, reply| {
             events.borrow_mut().push(PageEvent::Extension { page, channel, message, reply });
         });
+        self.profile.offer_date_picker();
         self.profile.set_channels(&self.ext.channels);
         cx.observe_global::<ExtensionStore>(|browser, cx| browser.apply_extensions(cx)).detach();
         self.apply_extensions(cx);
