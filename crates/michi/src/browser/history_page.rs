@@ -161,6 +161,7 @@ impl HistoryPage {
 
     /// Shows the screen's `view`, with what's in History now.
     pub(super) fn show(&mut self, view: View, open: Vec<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        self.row_menu = None;
         if self.view != view {
             self.view = view;
             self.status = None;

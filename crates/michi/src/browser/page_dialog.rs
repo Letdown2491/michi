@@ -41,6 +41,13 @@ pub(super) struct DialogState {
     focused: Option<u64>,
 }
 
+impl DialogState {
+    /// The next dialog shown takes focus again, as after a tab switch.
+    pub(super) fn forget_focus(&mut self) {
+        self.focused = None;
+    }
+}
+
 impl Browser {
     pub(super) fn connect_dialogs(&self, id: u64, page: &michi_engine::Page) {
         let events = self.events.clone();
@@ -96,6 +103,11 @@ impl Browser {
         } else {
             pending.dialog.dismiss();
         }
+        // A page that was fullscreen when its dialog came couldn't finish
+        // leaving while it waited, so it's asked again now it can.
+        if let Some(page) = self.tab(tab).and_then(|t| t.page.as_ref()) {
+            page.leave_fullscreen();
+        }
         if !self.dialogs.pending.iter().any(|p| p.tab == self.active) {
             self.page_focus.focus(window, cx);
         }
@@ -135,9 +147,16 @@ impl Browser {
 
     /// The active tab's first dialog, if it has one.
     pub(super) fn render_page_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // It waits while the address panel is open, rather than cover it.
+        if self.address_open {
+            return None;
+        }
         let pending = self.dialogs.pending.iter().find(|p| p.tab == self.active)?;
         let tab = pending.tab;
-        if self.dialogs.focused != Some(pending.serial) {
+        // Never while you're typing somewhere else: a page could catch the
+        // rest of what you type in its prompt, or take Enter as OK.
+        let typing_elsewhere = self.screen.is_some() || self.find.open;
+        if self.dialogs.focused != Some(pending.serial) && !typing_elsewhere {
             self.dialogs.focused = Some(pending.serial);
             match &pending.input {
                 Some(input) => input.update(cx, |input, cx| input.focus(window, cx)),

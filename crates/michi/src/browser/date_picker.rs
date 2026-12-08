@@ -155,7 +155,7 @@ impl Browser {
 
     pub(super) fn render_date_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let picker = self.date_picker.as_mut()?;
-        if !picker.focused {
+        if !picker.focused && !self.address_open && self.screen.is_none() {
             picker.focused = true;
             self.date_focus.focus(window, cx);
         }

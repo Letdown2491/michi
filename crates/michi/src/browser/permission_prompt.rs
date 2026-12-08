@@ -84,6 +84,11 @@ impl Browser {
     }
 
     /// Drops questions from closed tabs and from sites the tab has left.
+    /// Whether the tab has a permission prompt waiting.
+    pub(super) fn has_prompt(&self, tab: u64) -> bool {
+        self.prompts.iter().any(|p| p.tab == tab)
+    }
+
     pub(super) fn drop_stale_prompts(&mut self) {
         let tabs = &self.tabs;
         self.prompts.retain(|prompt| {

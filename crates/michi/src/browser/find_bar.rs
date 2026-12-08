@@ -55,6 +55,7 @@ impl Browser {
         if self.screen == Some(super::screens::Screen::Settings) {
             return self.settings_page.update(cx, |page, cx| page.focus_search(window, cx));
         }
+        self.show_chrome(window, cx);
         self.find.open = true;
         self.find_input.update(cx, |input, cx| {
             input.focus(window, cx);

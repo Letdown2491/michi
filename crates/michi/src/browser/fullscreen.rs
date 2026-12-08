@@ -97,6 +97,41 @@ impl Browser {
     }
 
     /// A page stays fullscreen only while its tab is shown.
+    /// Escape leaves a page's fullscreen: WPE leaves it to the browser.
+    /// Gives whether it did.
+    pub(super) fn escape_fullscreen(&mut self) -> bool {
+        let Some(page) =
+            self.fullscreen.page.filter(|&tab| tab == self.active).and_then(|tab| self.tab(tab)?.page.clone())
+        else {
+            return false;
+        };
+        page.leave_fullscreen();
+        true
+    }
+
+    /// Brings the tab list and the address strip back, for something only
+    /// they can show: a page's dialog, a permission prompt, find.
+    pub(super) fn show_chrome(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fullscreen.window {
+            self.toggle_fullscreen(&ToggleFullscreen, window, cx);
+        }
+        if let Some(tab) = self.fullscreen.page {
+            if let Some(page) = self.tab(tab).and_then(|t| t.page.clone()) {
+                page.leave_fullscreen();
+            }
+            self.page_fullscreen(tab, false, window, cx);
+        }
+    }
+
+    /// Forgets a fullscreen whose page has gone, so the window comes back.
+    pub(super) fn drop_stale_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.fullscreen.page
+            && self.tab(tab).and_then(|t| t.page.as_ref()).is_none()
+        {
+            self.page_fullscreen(tab, false, window, cx);
+        }
+    }
+
     pub(super) fn leave_hidden_fullscreen(&mut self) {
         if let Some(tab) = self.fullscreen.page
             && tab != self.active

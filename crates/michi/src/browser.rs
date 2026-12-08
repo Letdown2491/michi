@@ -930,6 +930,7 @@ impl Browser {
         self.screen = None;
         if id != self.active {
             self.close_find(&CloseFind, window, cx);
+            self.dialogs.forget_focus();
         }
         if let Some(old) = self.tab(self.active).filter(|_| self.active != id) {
             old.shown.set(false);
@@ -1047,7 +1048,8 @@ impl Browser {
     }
 
     fn go_to_typed_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let new_tab = self.address_open && std::mem::take(&mut self.address_for_new_tab);
+        let new_tab =
+            (self.address_open && std::mem::take(&mut self.address_for_new_tab)) || self.tab(self.active).is_none();
         self.address_open = false;
         let typed = self.address.read(cx).value().to_string();
         // The address shown, unchanged: load it exactly, not as decoded.
@@ -1346,6 +1348,10 @@ impl Browser {
         self.drop_stale_prompts();
         self.drop_stale_dialogs();
         self.leave_hidden_fullscreen();
+        self.drop_stale_fullscreen(window, cx);
+        if self.chrome_hidden() && (self.has_dialog(self.active) || self.has_prompt(self.active)) {
+            self.show_chrome(window, cx);
+        }
         self.drop_stale_date_picker();
         self.extension_tab_events();
         self.wake_backgrounds();
@@ -1374,6 +1380,7 @@ impl Browser {
         }
         if self.page_clicked.take() {
             self.close_popup(cx);
+            self.date_picker = None;
             self.page_focus.focus(window, cx);
             self.menu = None;
             self.page_menu = None;
@@ -2018,6 +2025,10 @@ impl Render for Browser {
                 .font_family(FONT)
                 // Escape puts away a screen over the page, wherever the focus is.
                 .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
+                    if event.keystroke.key == "escape" && b.escape_fullscreen() {
+                        cx.stop_propagation();
+                        return;
+                    }
                     if event.keystroke.key == "escape" && b.screen.is_some() {
                         // An open dropdown closes first.
                         if !b.settings_page.update(cx, |page, cx| page.close_menu(cx)) {
@@ -2091,11 +2102,19 @@ impl Render for Browser {
                 }))
                 .on_mouse_down(
                     MouseButton::Navigate(gpui::NavigationDirection::Back),
-                    cx.listener(|b, _, w, cx| b.back(&Back, w, cx)),
+                    cx.listener(|b, _, w, cx| {
+                        if b.screen.is_none() {
+                            b.back(&Back, w, cx)
+                        }
+                    }),
                 )
                 .on_mouse_down(
                     MouseButton::Navigate(gpui::NavigationDirection::Forward),
-                    cx.listener(|b, _, w, cx| b.forward(&Forward, w, cx)),
+                    cx.listener(|b, _, w, cx| {
+                        if b.screen.is_none() {
+                            b.forward(&Forward, w, cx)
+                        }
+                    }),
                 )
                 .capture_key_down(cx.listener(|browser, event: &KeyDownEvent, window, cx| {
                     if browser.extension_shortcut(event, window, cx) {
@@ -2581,6 +2600,7 @@ impl Browser {
             TabCommand::CloseOthers => {
                 let others: Vec<u64> =
                     self.tabs.iter().filter(|t| t.id != id && t.pinned.is_none()).map(|t| t.id).collect();
+                self.activate(id, window, cx);
                 for other in others {
                     self.close(other, window, cx);
                 }
