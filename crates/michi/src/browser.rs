@@ -655,7 +655,7 @@ impl Browser {
         if uris.is_empty() {
             match restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
                 Some(id) => browser.activate(id, window, cx),
-                None => browser.add_empty_tab(window, cx),
+                None => browser.show_no_tab(window, cx),
             }
         } else {
             // Each new tab goes on top, so the last address opens first.
@@ -665,7 +665,7 @@ impl Browser {
             }
             match first.or(restored).or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
                 Some(id) => browser.activate(id, window, cx),
-                None => browser.add_empty_tab(window, cx),
+                None => browser.show_no_tab(window, cx),
             }
             if let Some(uri) = uris.iter().find(|uri| is_screen_uri(uri)) {
                 browser.show_michi_address(uri, window, cx);
@@ -1226,7 +1226,7 @@ impl Browser {
                 .or_else(|| self.tabs.iter().find(|tab| tab.page.is_some()).map(|tab| tab.id));
             match next {
                 Some(next) => self.activate(next, window, cx),
-                None => self.add_empty_tab(window, cx),
+                None => self.show_no_tab(window, cx),
             }
         }
         cx.notify();
@@ -1555,23 +1555,22 @@ impl Browser {
     /// Opens the address panel for a new tab, over the page shown. The tab
     /// comes when there's somewhere to go.
     fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tab(self.active).is_none() {
-            return self.add_empty_tab(window, cx);
-        }
         self.focus_address(&FocusAddress, window, cx);
         self.address_for_new_tab = true;
         self.address.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
-    /// An empty tab, shown, with the address panel open on it: for when
-    /// there's no other tab to show.
-    fn add_empty_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let tab = Tab::new(self.take_id());
-        let id = tab.id;
-        let at = self.pinned_count();
-        self.tabs.insert(at, tab);
-        self.activate(id, window, cx);
-        self.focus_address(&FocusAddress, window, cx);
+    /// With no tab to show, the address panel over an empty page: the tab
+    /// comes when there's somewhere to go, so the list never holds an empty
+    /// one.
+    fn show_no_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // No tab has the id 0: activating it hides the page shown, if any.
+        self.activate(0, window, cx);
+        self.active = 0;
+        self.presenter.borrow_mut().clear();
+        *self.current.borrow_mut() = None;
+        self.show_address(window, cx);
+        self.new_tab(&NewTab, window, cx);
     }
 
     fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
