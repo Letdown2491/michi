@@ -166,6 +166,20 @@ struct PageGestures {
     navigate: Cell<Option<bool>>,
     /// Wheel notches with Ctrl held, up as more, not yet zoomed.
     zoom: Cell<f32>,
+    /// When the last of them came, so a new gesture starts afresh.
+    zoomed_at: Cell<Option<std::time::Instant>>,
+}
+
+impl PageGestures {
+    /// Adds wheel notches with Ctrl held. What's left of an earlier gesture,
+    /// or of one going the other way, is dropped rather than added on.
+    fn add_zoom(&self, notches: f32) {
+        let pause = self.zoomed_at.replace(Some(std::time::Instant::now()));
+        let fresh = pause.is_none_or(|at| at.elapsed() > std::time::Duration::from_millis(500));
+        let left = self.zoom.get();
+        let turned = left != 0. && left.signum() != notches.signum();
+        self.zoom.set(if fresh || turned { notches } else { left + notches });
+    }
 }
 
 /// A bar saying the last save failed, until it's dismissed.
@@ -467,7 +481,7 @@ impl Browser {
                             ScrollDelta::Lines(d) => d.y,
                             ScrollDelta::Pixels(d) => f32::from(d.y) / 50.,
                         };
-                        gestures.zoom.set(gestures.zoom.get() + notches);
+                        gestures.add_zoom(notches);
                         return handled;
                     }
                     // A right-click opens the page's menu, which a click closes.
@@ -2713,4 +2727,26 @@ fn window_controls() -> impl IntoElement {
             control("close-window", "icons/window-close.svg", "Close window")
                 .on_click(|_, window, _| window.remove_window()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PageGestures;
+
+    #[test]
+    fn wheel_zoom_starts_afresh() {
+        let gestures = PageGestures::default();
+        gestures.add_zoom(0.6);
+        gestures.add_zoom(0.6);
+        assert!((gestures.zoom.get() - 1.2).abs() < 1e-6);
+        // Turning the other way drops what was left.
+        gestures.zoom.set(0.2);
+        gestures.add_zoom(-0.3);
+        assert!((gestures.zoom.get() + 0.3).abs() < 1e-6);
+        // So does a pause.
+        gestures.zoom.set(0.4);
+        gestures.zoomed_at.set(Some(std::time::Instant::now() - std::time::Duration::from_secs(1)));
+        gestures.add_zoom(0.3);
+        assert!((gestures.zoom.get() - 0.3).abs() < 1e-6);
+    }
 }
