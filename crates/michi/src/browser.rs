@@ -2602,7 +2602,9 @@ impl Browser {
                     page.set_muted(muted);
                 }
             }
-            TabCommand::CopyAddress => cx.write_to_clipboard(gpui::ClipboardItem::new_string(uri)),
+            TabCommand::CopyAddress => {
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(michi_engine::url::clean_link(&uri)))
+            }
             TabCommand::Pin => self.toggle_pin(id, cx),
             TabCommand::BackToPinned => self.back_to_pinned(id, cx),
             TabCommand::Close => self.close(id, window, cx),

@@ -56,7 +56,7 @@ fn static_groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
     if let Some(link) = &target.link {
         let mut items = vec![
             ("Open link in new tab", Command::OpenInNewTab(link.clone())),
-            ("Copy link", Command::Copy(link.clone())),
+            ("Copy link", Command::Copy(michi_engine::url::clean_link(link))),
         ];
         if let Some(text) = &target.link_text {
             items.push(("Copy link text", Command::Copy(text.clone())));
@@ -72,14 +72,14 @@ fn static_groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
         groups.push(vec![
             ("Open image in new tab", Command::OpenInNewTab(image.clone())),
             ("Save image", Command::Save(image.clone())),
-            ("Copy image address", Command::Copy(image.clone())),
+            ("Copy image address", Command::Copy(michi_engine::url::clean_link(image))),
         ]);
     }
     if let Some(media) = &target.media {
         groups.push(vec![
             ("Open video in new tab", Command::OpenInNewTab(media.clone())),
             ("Save video", Command::Save(media.clone())),
-            ("Copy video address", Command::Copy(media.clone())),
+            ("Copy video address", Command::Copy(michi_engine::url::clean_link(media))),
         ]);
     }
     if target.editable {

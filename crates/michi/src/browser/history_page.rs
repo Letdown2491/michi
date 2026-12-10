@@ -539,7 +539,7 @@ impl HistoryPage {
             })))
             .child(item("row-copy", "Copy address").on_click(cx.listener(move |history, _, _, cx| {
                 history.row_menu = None;
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_url.clone()));
+                cx.write_to_clipboard(gpui::ClipboardItem::new_string(michi_engine::url::clean_link(&copy_url)));
                 cx.notify();
             })))
             .when_some(menu.page, |list, page| {

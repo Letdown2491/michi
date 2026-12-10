@@ -146,6 +146,110 @@ pub fn is_deceptive(c: char) -> bool {
     )
 }
 
+/// Query parameters that only track where a click came from, on any site.
+const TRACKING: &[&str] = &[
+    "fbclid",
+    "gclid",
+    "gclsrc",
+    "dclid",
+    "gbraid",
+    "wbraid",
+    "msclkid",
+    "twclid",
+    "ttclid",
+    "li_fat_id",
+    "yclid",
+    "ysclid",
+    "mc_cid",
+    "mc_eid",
+    "_hsenc",
+    "_hsmi",
+    "__hssc",
+    "__hstc",
+    "__hsfp",
+    "mkt_tok",
+    "igshid",
+    "igsh",
+    "oly_anon_id",
+    "oly_enc_id",
+    "vero_conv",
+    "vero_id",
+    "rb_clickid",
+    "s_cid",
+    "_gl",
+    "srsltid",
+    "irclickid",
+    "wickedid",
+    "epik",
+];
+
+/// Parameters that track on particular sites, and may mean something
+/// elsewhere.
+const TRACKING_ON: &[(&str, &[&str])] = &[
+    ("youtube.com", &["si", "pp", "feature"]),
+    ("youtu.be", &["si", "feature"]),
+    ("spotify.com", &["si", "context"]),
+    ("x.com", &["s", "t", "ref_src", "ref_url"]),
+    ("twitter.com", &["s", "t", "ref_src", "ref_url"]),
+    ("tiktok.com", &["_r", "_t", "is_from_webapp", "sender_device", "is_copy_url"]),
+    ("instagram.com", &["utm_source", "igsh", "img_index"]),
+    ("reddit.com", &["share_id", "rdt"]),
+    ("linkedin.com", &["trk", "trackingId", "lipi", "originalSubdomain"]),
+    (
+        "amazon.com",
+        &[
+            "tag",
+            "linkCode",
+            "linkId",
+            "pd_rd_r",
+            "pd_rd_w",
+            "pd_rd_wg",
+            "pf_rd_p",
+            "pf_rd_r",
+            "psc",
+            "ref_",
+            "content-id",
+        ],
+    ),
+];
+
+/// The address with the parameters that only track the click taken out,
+/// for copying. Everything else stays exactly as it was, in its order and
+/// its encoding; addresses that aren't on the web come back unchanged.
+pub fn clean_link(uri: &str) -> String {
+    if !is_web(uri) {
+        return uri.to_string();
+    }
+    let (rest, fragment) = match uri.split_once('#') {
+        Some((rest, fragment)) => (rest, Some(fragment)),
+        None => (uri, None),
+    };
+    let Some((base, query)) = rest.split_once('?') else { return uri.to_string() };
+    let host = host(uri).unwrap_or_default();
+    let on_site: Vec<&str> = TRACKING_ON
+        .iter()
+        .filter(|(domain, _)| within(&host, domain))
+        .flat_map(|(_, names)| names.iter().copied())
+        .collect();
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| {
+            let name = pair.split('=').next().unwrap_or("");
+            !(pair.is_empty() || name.starts_with("utm_") || TRACKING.contains(&name) || on_site.contains(&name))
+        })
+        .collect();
+    let mut clean = base.to_string();
+    if !kept.is_empty() {
+        clean.push('?');
+        clean.push_str(&kept.join("&"));
+    }
+    if let Some(fragment) = fragment {
+        clean.push('#');
+        clean.push_str(fragment);
+    }
+    clean
+}
+
 /// The file name at the end of an address, decoded: `Annual Report.pdf`
 /// from `https://a.example/Annual%20Report.pdf?x=1`. `None` when the
 /// address ends in a folder.
@@ -365,6 +469,26 @@ fn adapt(delta: u32, points: u32, first: bool) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleans_links() {
+        use super::clean_link;
+        assert_eq!(clean_link("https://a.example/x?utm_source=n&id=4&fbclid=Ab"), "https://a.example/x?id=4");
+        assert_eq!(clean_link("https://a.example/x?utm_medium=e#part"), "https://a.example/x#part");
+        assert_eq!(clean_link("https://www.youtube.com/watch?v=abc&si=XyZ"), "https://www.youtube.com/watch?v=abc");
+        assert_eq!(clean_link("https://youtu.be/abc?si=XyZ&t=42"), "https://youtu.be/abc?t=42");
+        // Only on the sites where it tracks.
+        assert_eq!(clean_link("https://a.example/search?si=1&t=2"), "https://a.example/search?si=1&t=2");
+        assert_eq!(clean_link("https://x.com/a/status/1?s=20&t=Q"), "https://x.com/a/status/1");
+        // Encoding and order stay as they were.
+        assert_eq!(
+            clean_link("https://a.example/?q=a%20b&gclid=1&z=%E2%9C%93"),
+            "https://a.example/?q=a%20b&z=%E2%9C%93"
+        );
+        assert_eq!(clean_link("https://a.example/?a=1&&b=2"), "https://a.example/?a=1&b=2");
+        assert_eq!(clean_link("https://a.example/plain"), "https://a.example/plain");
+        assert_eq!(clean_link("file:///tmp/a.html?utm_source=x"), "file:///tmp/a.html?utm_source=x");
+    }
 
     #[test]
     fn reads_file_names() {

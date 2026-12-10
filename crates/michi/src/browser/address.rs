@@ -115,6 +115,23 @@ impl Browser {
         cx.notify();
     }
 
+    /// Copying the whole address of the page shown gives it without the
+    /// parts that only track the click. Gives whether it did; anything else
+    /// is the field's own to copy.
+    fn copy_clean_address(&self, cx: &mut Context<Self>) -> bool {
+        if self.address_shown.is_empty() || !michi_engine::url::is_web(&self.address_shown) {
+            return false;
+        }
+        let field = self.address.read(cx);
+        let value = field.value();
+        let whole = !value.is_empty() && field.selected_value() == value;
+        if !whole || value.trim() != michi_engine::url::display(&self.address_shown) {
+            return false;
+        }
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(michi_engine::url::clean_link(&self.address_shown)));
+        true
+    }
+
     pub(super) fn close_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.address_open {
             return;
@@ -366,6 +383,12 @@ impl Browser {
                         .bg(rgba(SCRIM))
                         // The wheel scrolls the panel, never the page under it.
                         .on_scroll(|_, _, cx| cx.stop_propagation())
+                        // The field's Copy, on its way there.
+                        .capture_action(cx.listener(|b, _: &gpui_kit::component::input::Copy, _, cx| {
+                            if b.copy_clean_address(cx) {
+                                cx.stop_propagation();
+                            }
+                        }))
                         .capture_key_down(cx.listener(|b, event: &KeyDownEvent, window, cx| {
                             let key = event.keystroke.key.as_str();
                             if key == "escape" {
