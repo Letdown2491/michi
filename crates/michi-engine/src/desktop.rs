@@ -76,6 +76,17 @@ fn bus() -> Option<*mut gio::GDBusConnection> {
                 None,
             );
         }
+        // A notification service that stops, or restarts, forgets what it
+        // showed, and a new one may give the same numbers to others.
+        gio::g_bus_watch_name_on_connection(
+            bus,
+            SERVICE.as_ptr(),
+            gio::G_BUS_NAME_WATCHER_FLAGS_NONE,
+            None,
+            Some(service_gone),
+            ptr::null_mut(),
+            None,
+        );
         STATE.with_borrow_mut(|state| state.bus = Some(bus));
         Some(bus)
     }
@@ -198,6 +209,24 @@ unsafe extern "C" fn page_closed(notification: *mut wk::WebKitNotification, _: g
         }
         unsafe { g_object_unref(gone.notification.cast()) };
     }
+}
+
+/// The notification service went away: what it showed is gone, and each
+/// page hears its notification closed. Those it hasn't answered for yet
+/// stay, as asking may be what starts it again.
+unsafe extern "C" fn service_gone(_: *mut gio::GDBusConnection, _: *const std::ffi::c_char, _: glib::gpointer) {
+    let gone: Vec<Shown> = STATE.with_borrow_mut(|state| {
+        let (gone, kept) = std::mem::take(&mut state.shown).into_iter().partition(|s| s.id.is_some());
+        state.shown = kept;
+        gone
+    });
+    for entry in gone {
+        unsafe {
+            wk::webkit_notification_close(entry.notification);
+            g_object_unref(entry.notification.cast());
+        }
+    }
+    crate::wake();
 }
 
 fn close_on_desktop(id: u32) {
