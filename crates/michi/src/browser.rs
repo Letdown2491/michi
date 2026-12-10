@@ -1330,9 +1330,7 @@ impl Browser {
                 },
                 PageEvent::Menu { tab, target } => {
                     if tab == self.active {
-                        self.menu = None;
-                        self.page_menu = Some(PageMenu { tab, target, position: self.right_click_at.get() });
-                        cx.notify();
+                        self.open_page_menu(tab, target, cx);
                     }
                 }
                 PageEvent::Download(event) => {

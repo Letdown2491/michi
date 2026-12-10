@@ -63,21 +63,6 @@ impl Page {
         crate::wake();
     }
 
-    /// Puts `text` in place of the word at the caret, where a right-click
-    /// on a misspelled word left it.
-    pub fn replace_word(&self, text: &str) {
-        let Ok(text) = CString::new(text) else { return };
-        unsafe {
-            wk::webkit_web_view_execute_editing_command(self.web_view, c"SelectWord".as_ptr());
-            wk::webkit_web_view_execute_editing_command_with_argument(
-                self.web_view,
-                c"InsertText".as_ptr(),
-                text.as_ptr(),
-            )
-        }
-        crate::wake();
-    }
-
     /// Downloads `uri` to the downloads folder, as the page would.
     pub fn download(&self, uri: &str) {
         let Ok(uri) = CString::new(uri) else { return };

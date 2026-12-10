@@ -10,6 +10,65 @@ use michi_engine::{Edit, MenuTarget};
 use super::{Back, Browser, Forward, Reload, share_clipboard};
 use crate::theme::*;
 
+/// Notes where the misspelled word is: the right-click put the caret in it,
+/// or selected it. A suggestion then replaces that word, wherever the caret
+/// goes meanwhile.
+const MARK_WORD_SCRIPT: &str = r#"
+const letter = (c) => c !== undefined && /[\p{L}\p{M}\p{N}'’_-]/u.test(c);
+// The word around a caret in `text`, or what is selected.
+const word = (text, start, end) => {
+  if (start === end) {
+    while (start > 0 && letter(text[start - 1])) start--;
+    while (end < text.length && letter(text[end])) end++;
+  }
+  return [start, end];
+};
+const field = document.activeElement;
+globalThis.michiWord = null;
+if (field instanceof HTMLTextAreaElement || field instanceof HTMLInputElement) {
+  const [start, end] = word(field.value, field.selectionStart, field.selectionEnd);
+  globalThis.michiWord = { field, start, end, word: field.value.slice(start, end) };
+} else {
+  const selection = getSelection();
+  if (selection && selection.rangeCount) {
+    const range = selection.getRangeAt(0).cloneRange();
+    const node = range.startContainer;
+    if (range.collapsed && node.nodeType === Node.TEXT_NODE) {
+      const [start, end] = word(node.data, range.startOffset, range.startOffset);
+      range.setStart(node, start);
+      range.setEnd(node, end);
+    }
+    globalThis.michiWord = { range, word: range.toString() };
+  }
+}
+"#;
+
+/// Puts `GUESS` in place of the noted word, if it's still there as it was,
+/// the way typing would, so it can be undone.
+const REPLACE_WORD_SCRIPT: &str = r#"
+const spot = globalThis.michiWord;
+globalThis.michiWord = null;
+if (!spot || !spot.word) return false;
+if (spot.field) {
+  const { field, start, end, word } = spot;
+  if (!field.isConnected || field.value.slice(start, end) !== word) return false;
+  field.focus();
+  field.setSelectionRange(start, end);
+} else {
+  const { range, word } = spot;
+  if (range.toString() !== word) return false;
+  const selection = getSelection();
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+return document.execCommand("insertText", false, GUESS);
+"#;
+
+/// The world the spelling scripts keep the noted word in. WebKit keeps a
+/// world only while something uses it, and the date fields' script keeps
+/// this one for every page.
+const SPELLING_WORLD: &str = michi_engine::FORMS_WORLD;
+
 pub(super) struct PageMenu {
     pub tab: u64,
     pub target: MenuTarget,
@@ -101,6 +160,18 @@ fn static_groups(target: &MenuTarget) -> Vec<Vec<(&'static str, Command)>> {
 }
 
 impl Browser {
+    /// Opens the menu for a right-click in the active tab's page.
+    pub(super) fn open_page_menu(&mut self, tab: u64, target: MenuTarget, cx: &mut Context<Self>) {
+        if target.spelling.is_some()
+            && let Some(page) = self.tab(tab).and_then(|t| t.page.as_ref())
+        {
+            page.evaluate(MARK_WORD_SCRIPT, Some(SPELLING_WORLD), true, |_| {});
+        }
+        self.menu = None;
+        self.page_menu = Some(PageMenu { tab, target, position: self.right_click_at.get() });
+        cx.notify();
+    }
+
     fn run(&mut self, command: Command, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(menu) = self.page_menu.take() else { return };
         let page = self.tab(menu.tab).and_then(|tab| tab.page.clone());
@@ -137,7 +208,8 @@ impl Browser {
             }
             Command::Replace(text) => {
                 if let Some(page) = page {
-                    page.replace_word(&text);
+                    let guess = serde_json::Value::String(text).to_string();
+                    page.evaluate(&REPLACE_WORD_SCRIPT.replace("GUESS", &guess), Some(SPELLING_WORLD), true, |_| {});
                 }
                 self.page_focus.focus(window, cx);
             }
