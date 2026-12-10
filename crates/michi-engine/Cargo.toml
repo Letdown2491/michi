@@ -6,6 +6,10 @@ license.workspace = true
 repository.workspace = true
 version.workspace = true
 
+[features]
+# For tests only: keeps what goes wrong on each page. See src/control.rs.
+control = []
+
 [dependencies]
 glib-sys.workspace = true
 gobject-sys.workspace = true

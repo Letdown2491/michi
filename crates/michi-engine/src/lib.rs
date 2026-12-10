@@ -14,6 +14,8 @@ mod appearance;
 mod clipboard;
 mod content;
 mod context_menu;
+#[cfg(feature = "control")]
+mod control;
 mod crash;
 mod desktop;
 mod dialog;
@@ -38,6 +40,8 @@ pub mod url;
 pub use appearance::webkit_version;
 pub use content::{PageScript, Reply, Served};
 pub use context_menu::{Edit, MenuTarget};
+#[cfg(feature = "control")]
+pub use control::PROBLEMS_SCRIPT;
 pub use dialog::{DialogKind, ScriptDialog};
 pub use downloads::DownloadEvent;
 pub use favicon::Icon;

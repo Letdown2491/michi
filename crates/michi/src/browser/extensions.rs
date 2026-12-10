@@ -232,6 +232,10 @@ impl Browser {
             events.borrow_mut().push(PageEvent::Extension { page, channel, message, reply });
         });
         self.profile.offer_date_picker();
+        #[cfg(feature = "control")]
+        if self.control.is_some() {
+            self.profile.collect_page_problems();
+        }
         self.profile.set_channels(&self.ext.channels);
         cx.observe_global::<ExtensionStore>(|browser, cx| browser.apply_extensions(cx)).detach();
         self.apply_extensions(cx);

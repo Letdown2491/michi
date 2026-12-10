@@ -12,9 +12,12 @@ developer can watch. Input still goes into cage's own seat, never to the
 desktop's other windows. On niri the window floats at 1280x720 and focus goes
 back to where it was.
 
-It runs the release binary that `dev/michi-dev cargo build --release` makes,
-and michi_build makes it. The container image comes from
-dev/drive/Containerfile and is built the first time it's needed.
+It runs the release binary that michi_build makes with
+`dev/michi-dev cargo build --release --features michi/control`. The control
+feature gives Michi a socket that michi_page, michi_tabs, michi_go and
+michi_eval ask about the page in plain text, so most checks need no
+screenshot. The container image comes from dev/drive/Containerfile and is
+built the first time it's needed.
 
 The repo's .mcp.json registers it for Claude Code. In a harness that takes
 only a command, give this file's absolute path: it runs itself.
@@ -410,7 +413,7 @@ def place_window(before, focused):
 # Tools.
 
 def tool_build(arguments):
-    result = run([str(REPO / "dev" / "michi-dev"), "cargo", "build", "--release", "--locked"], timeout=3600, check=False)
+    result = run([str(REPO / "dev" / "michi-dev"), "cargo", "build", "--release", "--locked", "--features", "michi/control"], timeout=3600, check=False)
     output = (result.stdout + result.stderr).decode(errors="replace").strip().splitlines()
     tail = "\n".join(output[-40:])
     if result.returncode != 0:
@@ -451,6 +454,7 @@ def tool_start(arguments):
          "--env", "XDG_DATA_HOME=/src/target/drive/data",
          "--env", "XDG_CACHE_HOME=/src/target/drive/cache",
          "--env", "WLR_RENDERER=gles2", *backend,
+         "--env", "MICHI_CONTROL=/tmp/rt/control",
          CONTAINER, "sh", "-c", launch, "sh"] + urls
     )
     if visible and windows is not None:
@@ -582,6 +586,53 @@ def tool_clipboard_get(arguments):
     return [{"type": "text", "text": result.stdout.decode(errors="replace")}]
 
 
+def ask(request, timeout=35):
+    """Sends one request to Michi's control socket and gives the answer. The
+    socket exists only in builds with the control feature, as michi_build
+    makes them."""
+    need_michi()
+    path = RUNTIME / "control"
+    if not path.exists():
+        raise Failure("Michi has no control socket: rebuild with michi_build, then michi_start.")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+        conn.settimeout(timeout)
+        conn.connect(str(path))
+        conn.sendall(request.replace("\n", " ").encode() + b"\n")
+        chunks = []
+        while True:
+            chunk = conn.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    return b"".join(chunks).decode(errors="replace").rstrip("\n")
+
+
+def tool_page(arguments):
+    return [{"type": "text", "text": ask("page")}]
+
+
+def tool_tabs(arguments):
+    return [{"type": "text", "text": ask("tabs")}]
+
+
+def tool_eval(arguments):
+    return [{"type": "text", "text": ask("eval " + arguments.get("script", ""))}]
+
+
+def tool_go(arguments):
+    answer = ask("go " + arguments.get("url", ""))
+    if answer != "ok":
+        return [{"type": "text", "text": answer}]
+    # Waits for the page to load, then gives its state.
+    deadline = time.time() + float(arguments.get("wait_s", 20))
+    time.sleep(1)
+    page = ask("page")
+    while "state: loading" in page and time.time() < deadline:
+        time.sleep(0.5)
+        page = ask("page")
+    return [{"type": "text", "text": page}]
+
+
 def read_log(lines, grep=None):
     path = DRIVE / "michi.log"
     if not path.exists():
@@ -630,13 +681,22 @@ TOOLS = {
         "mime": {"type": "string", "description": "Offer only this type, such as text/plain. By default wl-copy offers the usual text types."},
     }),
     "michi_clipboard_get": (tool_clipboard_get, "Reads the clipboard, to test copying out of Michi.", {}),
+    "michi_page": (tool_page, "Says what's on the current tab as text: address, title, whether it has loaded, how many requests the ad blocker stopped, and what went wrong on the page (script errors, files that didn't load, rejected promises, console.error).", {}),
+    "michi_tabs": (tool_tabs, "Lists the tabs, one per line: * marks the current one, then its id, address and title.", {}),
+    "michi_go": (tool_go, "Loads an address in the current tab, waits for it to load, and gives the same answer as michi_page.", {
+        "url": {"type": "string"},
+        "wait_s": {"type": "number", "description": "How long to wait for the page to load, in seconds (default 20)."},
+    }),
+    "michi_eval": (tool_eval, "Runs JavaScript in the current page, as the page's own scripts run, and gives the result as JSON. A script that returns a promise is not awaited.", {
+        "script": {"type": "string"},
+    }),
     "michi_log": (tool_log, "Reads the end of Michi's log.", {
         "lines": {"type": "integer", "description": "How many lines (default 60)."},
         "grep": {"type": "string", "description": "Only lines containing this, ignoring case."},
     }),
 }
 
-REQUIRED = {"michi_type": ["text"], "michi_click": ["x", "y"], "michi_key": ["keys"], "michi_clipboard_set": ["text"]}
+REQUIRED = {"michi_go": ["url"], "michi_eval": ["script"], "michi_type": ["text"], "michi_click": ["x", "y"], "michi_key": ["keys"], "michi_clipboard_set": ["text"]}
 
 
 def tool_list():

@@ -24,6 +24,8 @@ use crate::{blocklists, keys, niri, pump};
 
 mod address;
 mod bookmark;
+#[cfg(feature = "control")]
+mod control;
 mod date_picker;
 mod downloads;
 mod extensions;
@@ -286,6 +288,9 @@ impl Render for DraggedTab {
 }
 
 pub struct Browser {
+    /// For tests only; see `crate::control`.
+    #[cfg(feature = "control")]
+    control: Option<crate::control::Control>,
     engine: Rc<Engine>,
     profile: Rc<Profile>,
     presenter: Rc<RefCell<Presenter>>,
@@ -552,6 +557,8 @@ impl Browser {
             events: Rc::default(),
             page_clicked,
             page_gestures,
+            #[cfg(feature = "control")]
+            control: crate::control::Control::open(),
             tabs: Vec::new(),
             active: 0,
             next_id: 1,
@@ -1357,6 +1364,8 @@ impl Browser {
         self.wake_backgrounds();
         self.prune_overlays();
         self.apply_zoom(cx);
+        #[cfg(feature = "control")]
+        self.answer_control(window, cx);
         if self.ext.popup_clicked.take() {
             self.ext.focus_popup(window, cx);
         }

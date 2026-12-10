@@ -6,6 +6,8 @@ mod blocklists;
 mod bookmarks_file;
 mod browser;
 mod console;
+#[cfg(feature = "control")]
+mod control;
 mod extensions;
 mod fetch;
 mod history;

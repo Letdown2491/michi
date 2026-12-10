@@ -6,6 +6,11 @@ license.workspace = true
 repository.workspace = true
 version.workspace = true
 
+[features]
+# For tests only: a socket that answers questions about the page, opened
+# when MICHI_CONTROL names one. Release builds and the Flatpak leave it out.
+control = ["michi-engine/control"]
+
 [dependencies]
 michi-engine = { path = "../michi-engine" }
 gpui = { package = "gpui-fast", version = "0.1.22" }
