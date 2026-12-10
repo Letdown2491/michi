@@ -197,7 +197,7 @@ impl SiteStore {
         for (site, answers) in &self.permissions {
             let Some(decision) = answers.get(permission_key(Permission::Notifications)) else { continue };
             let list = if *decision == Decision::Allow { &mut allowed } else { &mut blocked };
-            for host in [site.clone(), format!("www.{site}")] {
+            for host in origin_hosts(site) {
                 list.push(format!("https://{host}"));
                 list.push(format!("http://{host}"));
             }
@@ -351,6 +351,21 @@ impl SiteStore {
     }
 }
 
+/// The hosts a site's notification answer covers, as they go in an origin:
+/// the site, and its `www.` name if it's a domain name. An IP address has
+/// no `www.` name, and WebKit stops Michi on the origin of one made up.
+fn origin_hosts(site: &str) -> Vec<String> {
+    if site.contains(':') {
+        let bare = site.trim_start_matches('[').trim_end_matches(']');
+        return vec![format!("[{bare}]")];
+    }
+    let numeric = site.rsplit('.').next().is_some_and(|label| label.chars().all(|c| c.is_ascii_digit()));
+    if numeric || !site.contains('.') {
+        return vec![site.to_string()];
+    }
+    vec![site.to_string(), format!("www.{site}")]
+}
+
 /// A site as the settings show it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Site {
@@ -401,6 +416,15 @@ mod tests {
         assert!(!store.site_blocks(&site));
         store.set_site_blocking(&site, true);
         assert!(store.blocks("news.example.com"));
+    }
+
+    #[test]
+    fn notification_origins_are_real() {
+        assert_eq!(origin_hosts("example.org"), ["example.org", "www.example.org"]);
+        assert_eq!(origin_hosts("127.0.0.1"), ["127.0.0.1"]);
+        assert_eq!(origin_hosts("localhost"), ["localhost"]);
+        assert_eq!(origin_hosts("::1"), ["[::1]"]);
+        assert_eq!(origin_hosts("[::1]"), ["[::1]"]);
     }
 
     #[test]
