@@ -468,6 +468,7 @@ def tool_start(arguments):
          "--env", "XDG_CACHE_HOME=/src/target/drive/cache",
          "--env", "WLR_RENDERER=gles2", *backend,
          "--env", "MICHI_CONTROL=/tmp/rt/control",
+         *(["--env", f"MICHI_USER_AGENT={arguments['user_agent']}"] if arguments.get("user_agent") else []),
          CONTAINER, "sh", "-c", launch, "sh"] + urls
     )
     if visible and windows is not None:
@@ -663,6 +664,25 @@ def looks(display=None, area=PAGE_AREA):
     return f"content: {len(counts)} colours, the most common {hex_colour} at {share:.0%}"
 
 
+# Bot checks: Cloudflare, DataDome, Akamai and the like. They answer an
+# automated, headless browser, whichever engine it is, so a sweep can't judge
+# the site behind them, and never tries to get past them.
+BOT_CHECK = (
+    r"just a moment|verify you are human|performing security verification|verification required"
+    r"|unusual activity|are you a robot|access denied|attention required|something went wrong on our end"
+)
+
+
+def page_text_match(pattern):
+    answer = ask("eval (document.title + '\\n' + (document.body ? document.body.innerText : '')).slice(0, 20000)"
+                 ".match(new RegExp(" + json.dumps(pattern) + ", 'i'))?.[0] ?? ''")
+    try:
+        found = json.loads(answer)
+    except ValueError:
+        return ""
+    return found if isinstance(found, str) else ""
+
+
 def unsupported_text():
     answer = ask("eval (document.body ? document.body.innerText : '').slice(0, 20000).match(new RegExp("
                  + json.dumps(UNSUPPORTED) + ", 'i'))?.[0] ?? ''")
@@ -679,6 +699,9 @@ def page_report():
     found = unsupported_text()
     if found:
         text += f"\nsays: {found!r}"
+    wall = page_text_match(BOT_CHECK)
+    if wall:
+        text += f"\nbot check: {wall!r}"
     return text
 
 
@@ -751,14 +774,15 @@ def sweep_sites(path):
 
 
 def trouble(report):
-    """What looks wrong in a page report, if anything."""
+    """What looks wrong in a page report, if anything. A page still loading
+    after the wait isn't: many keep a request open for good."""
+    if "\nbot check: " in report:
+        return ["bot check"]
     reasons = []
     if "looks: blank" in report:
         reasons.append("blank")
     if "\nsays: " in report:
         reasons.append("unsupported browser")
-    if "state: loading" in report:
-        reasons.append("still loading")
     return reasons
 
 
@@ -772,7 +796,7 @@ def tool_sweep(arguments):
         raise Failure("Write the report outside the repo.")
     wait_s = float(arguments.get("wait_s", 15))
     lines = [f"# Site sweep, {time.strftime('%Y-%m-%d %H:%M')}", "", f"{len(sites)} sites, Michi with blocking on. Sites that looked wrong were tried again with blocking off, and in WebKit's own MiniBrowser.", ""]
-    flagged = {}
+    flagged, walled = {}, []
     tool_start({"urls": ["about:blank"], "settle_s": 3})
     for site in sites:
         log(f"sweep: {site}")
@@ -781,7 +805,9 @@ def tool_sweep(arguments):
         except Exception as error:  # noqa: BLE001  one site shouldn't stop the sweep
             report = f"error: {error}"
         reasons = trouble(report) or (["didn't load"] if report.startswith("error") else [])
-        if reasons:
+        if reasons == ["bot check"]:
+            walled.append(site)
+        elif reasons:
             flagged[site] = {"reasons": reasons, "michi": report}
         lines += [f"## {site}", "", "```", report, "```", ""]
     if flagged:
@@ -815,6 +841,8 @@ def tool_sweep(arguments):
         else:
             verdict = "Only in Michi: a Michi problem, or the site turning Michi away"
         summary.append(f"- **{site}** ({reasons}): {verdict}. MiniBrowser: {entry['baseline']}.")
+    if walled:
+        summary += ["", "Behind a bot check, so not judged: " + ", ".join(walled) + "."]
     summary.append("")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n".join(lines[:4] + summary + lines[4:]))
@@ -868,6 +896,7 @@ TOOLS = {
         "urls": {"type": "array", "items": {"type": "string"}, "description": "Pages to open, such as file:///src/target/drive/test.html (the repo is at /src)."},
         "keep_profile": {"type": "boolean", "description": "Keep the profile from the last run: tabs, History, settings."},
         "blocking": {"type": "boolean", "description": "Set false to start with ad and tracker blocking off, to see whether blocking breaks a page."},
+        "user_agent": {"type": "string", "description": "A user agent to try in place of Michi's own."},
         "visible": {"type": "boolean", "description": "Show Michi in a window on the developer's desktop, so they can watch. Input still goes only to Michi."},
         "settle_s": {"type": "number", "description": "Seconds to wait after starting (default 3)."},
         "screenshot": {"type": "boolean", "description": "Return a screenshot of the window once it's up."},

@@ -8,8 +8,11 @@
 # wl-clipboard is GPL, like the compilers in the development image.
 # libwpebackend-fdo (BSD) lets WebKit's own MiniBrowser run, as a baseline for
 # telling Michi's bugs from WebKit's; MiniBrowser comes with WebKit itself.
+# gstreamer1.0-libav and plugins-bad play H.264 and AAC, as the Flatpak does
+# with the runtime's codecs-extra extension, so sites with video test the same.
 FROM localhost/michi-dev:latest
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         cage wtype grim wl-clipboard procps libwpebackend-fdo-1.0-1 \
+        gstreamer1.0-libav gstreamer1.0-plugins-bad \
     && rm -rf /var/lib/apt/lists/*

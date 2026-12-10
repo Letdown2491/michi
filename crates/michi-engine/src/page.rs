@@ -108,6 +108,11 @@ impl Page {
             // stopped. The embedder reads them there.
             let settings = wk::webkit_web_view_get_settings(web_view);
             wk::webkit_settings_set_enable_write_console_messages_to_stdout(settings, 1);
+            // Tests can try another user agent: MICHI_USER_AGENT.
+            #[cfg(feature = "control")]
+            if let Ok(agent) = std::env::var("MICHI_USER_AGENT") {
+                wk::webkit_settings_set_user_agent(settings, crate::c_string(&agent).as_ptr());
+            }
             save_power(web_view);
             // Clicks are noted first, as HTTPS-only may take a click over.
             let gesture: *mut crate::profile::LastGesture = Box::into_raw(Box::default());
