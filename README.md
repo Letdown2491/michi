@@ -20,6 +20,7 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **Bookmarks with tags** rather than folders. Import a bookmarks file from any browser, and its folders become tags; export them the same way. History, Bookmarks and Settings open in a panel over the page rather than taking a tab.
 - **Per-site settings** for zoom, permissions and stored data, each with a one-click Forget this site.
 - **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them. As you type, it also offers to search the site you're on with the site's own search.
+- **A reading view** for articles: the text alone, in clean type that follows light and dark. It ends with the article's next page when it has one, and going there keeps reading, so a series reads as one. The page's own scripts don't run in it.
 - **Clean links:** copying a link or the page's address leaves out the parts that only track where a click came from, such as `utm_source` and `fbclid`.
 - **The web's own pieces, done Michi's way:** pages' dialogs over the page they came from, named after the site, with a way to stop a site that keeps opening them; fullscreen video, and F11 for any page; a calendar on date fields; PDFs read in the tab and saved with their real names; and right-click menus for links, images, video, text and the page.
 - **Fits the desktop:** notifications from the sites you allow, which bring their tab forward when clicked, and media keys and the desktop's player controls for whatever a tab is playing.
@@ -101,6 +102,7 @@ flatpak --user install -y --reinstall michi-local io.github.Letdown2491.michi
 | Ctrl+S | Save the page |
 | Ctrl+J | Downloads |
 | Ctrl+Alt+Z | Fold or unfold the tab list |
+| Ctrl+Alt+R | Reading view |
 | Ctrl+D | Bookmark the page |
 | Ctrl+H | History |
 | Ctrl+Shift+O | Bookmarks |

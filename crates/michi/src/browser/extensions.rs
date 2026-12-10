@@ -2261,6 +2261,7 @@ const RESERVED_KEYS: &[&str] = &[
     "Alt+Left",
     "Alt+Right",
     "Ctrl+Alt+Z",
+    "Ctrl+Alt+R",
     "Ctrl+F",
     "Ctrl+G",
     "F3",

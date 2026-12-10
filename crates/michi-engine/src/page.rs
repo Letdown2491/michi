@@ -750,6 +750,14 @@ impl Page {
         crate::wake();
     }
 
+    /// Shows `html` in place of the page at `uri`, as if it came from
+    /// there: links and images resolve against `uri`.
+    pub fn show_html(&self, html: &str, uri: &str) {
+        let (html, uri) = (crate::c_string(html), crate::c_string(uri));
+        unsafe { wk::webkit_web_view_load_alternate_html(self.web_view, html.as_ptr(), uri.as_ptr(), uri.as_ptr()) }
+        crate::wake();
+    }
+
     pub fn reload(&self) {
         self.reader_asked();
         unsafe { wk::webkit_web_view_reload(self.web_view) }

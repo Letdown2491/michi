@@ -36,6 +36,7 @@ mod page_dialog;
 mod page_menu;
 mod permission_prompt;
 mod privacy;
+mod reader;
 mod recall;
 mod screens;
 mod settings_page;
@@ -81,7 +82,8 @@ actions!(
         OpenSettings,
         OpenHistory,
         OpenBookmarks,
-        BookmarkPage
+        BookmarkPage,
+        ToggleReading
     ]
 );
 
@@ -132,6 +134,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("alt-left", Back, None),
         KeyBinding::new("alt-right", Forward, None),
         KeyBinding::new("ctrl-alt-z", ToggleSidebar, None),
+        KeyBinding::new("ctrl-alt-r", ToggleReading, None),
         KeyBinding::new("ctrl-f", Find, None),
         KeyBinding::new("ctrl-g", FindNext, None),
         KeyBinding::new("f3", FindNext, None),
@@ -1148,6 +1151,7 @@ impl Browser {
                     .update(cx, |browser, cx| {
                         if let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri) {
                             tab.links = links;
+                            browser.keep_reading(id, cx);
                             cx.notify();
                         }
                     })
@@ -2048,6 +2052,7 @@ impl Render for Browser {
                 }))
                 .on_action(cx.listener(Self::new_tab))
                 .on_action(cx.listener(Self::focus_address))
+                .on_action(cx.listener(Self::toggle_reading))
                 // With a screen over the page, Ctrl+W puts the screen away, as
                 // it did when screens were tabs.
                 .on_action(cx.listener(|b, _: &CloseTab, w, cx| {

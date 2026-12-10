@@ -187,10 +187,12 @@ impl Browser {
     /// Buttons for the next steps the page links to: previous, next, its
     /// feed, and itself in another language.
     pub(super) fn render_page_actions(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let links = &self.tab(self.active)?.links;
-        if links.is_empty() {
+        let tab = self.tab(self.active)?;
+        let links = &tab.links;
+        if links.is_empty() && tab.reading.is_none() {
             return None;
         }
+        let reading = tab.reading.is_some();
         let button = |id: &'static str, url: &str, label: String| {
             let url = url.to_string();
             div()
@@ -209,6 +211,25 @@ impl Browser {
         };
         let icon = |path: &'static str| svg().path(path).size(px(16.)).text_color(rgb(STATUS));
         let mut row = div().flex().items_center().gap(px(2.));
+        if links.article || reading {
+            let label = if reading { "Leave reading view (Ctrl+Alt+R)" } else { "Reading view (Ctrl+Alt+R)" };
+            row = row.child(
+                div()
+                    .id("page-reading")
+                    .tooltip(super::tooltip::plain(label))
+                    .h(px(32.))
+                    .min_w(px(32.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .when(reading, |button| button.bg(rgb(RAISED)))
+                    .hover(|s| s.bg(rgb(RAISED)))
+                    .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(|b, _, window, cx| b.toggle_reading(&super::ToggleReading, window, cx)))
+                    .child(icon("icons/file-text.svg").when(reading, |icon| icon.text_color(rgb(TEXT_STRONG)))),
+            );
+        }
         if let Some(link) = &links.prev {
             row =
                 row.child(button("page-prev", &link.url, "Previous page".into()).child(icon("icons/chevron-left.svg")));

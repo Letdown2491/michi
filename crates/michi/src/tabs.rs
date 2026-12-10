@@ -58,6 +58,12 @@ pub struct Tab {
     pub links: PageLinks,
     /// The address `links` were read from.
     pub links_for: String,
+    /// The address shown in the reading view, while it's on.
+    pub reading: Option<String>,
+    /// Whether the load under way is the reading view's own.
+    pub reading_load: bool,
+    /// The next page the reading view offered: going there keeps reading.
+    pub read_next: Option<String>,
     /// The tab's History entry, and the page in it last noted.
     pub entry: Option<i64>,
     pub entry_page: Option<i64>,
@@ -135,6 +141,8 @@ pub struct PageLinks {
     /// (kind "template"), or where its OpenSearch description is, still to
     /// be read (kind "opensearch"). Its title is the site's name.
     pub search: Option<Link>,
+    /// Whether the page looks like an article, for the reading view.
+    pub article: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
@@ -151,7 +159,8 @@ impl PageLinks {
     /// Whether the page links nowhere to go next. Its search doesn't count:
     /// it shows only while typing.
     pub fn is_empty(&self) -> bool {
-        self.next.is_none()
+        !self.article
+            && self.next.is_none()
             && self.prev.is_none()
             && self.up.is_none()
             && self.feeds.is_empty()
@@ -202,9 +211,13 @@ for (const u of doc.getElementsByTagName("Url")) {
 return null;
 "#;
 
-/// Finds a page's links. It runs in a world of Michi's own, so the page
-/// can't interfere.
-pub const LINKS_SCRIPT: &str = r#"(() => {
+/// Finds a page's links, and whether it's an article, with Readability's
+/// own check. It runs in a world of Michi's own, so the page can't
+/// interfere.
+pub const LINKS_SCRIPT: &str = concat!(
+    include_str!("../assets/reader/Readability-readerable.js"),
+    r#"
+(() => {
   const abs = (h) => { try { return new URL(h, document.baseURI).href; } catch { return null; } };
   const ok = (u) => u && /^https?:/.test(u);
   const text = (e) => (e.getAttribute("title") || e.textContent || "").trim().replace(/\s+/g, " ").slice(0, 80);
@@ -257,8 +270,9 @@ pub const LINKS_SCRIPT: &str = r#"(() => {
     const url = e && abs(e.getAttribute("href"));
     return ok(url) ? { url, title: siteName(), kind: "opensearch" } : null;
   };
-  return { next: one("next"), prev: one("prev") || one("previous"), up: one("up"), feeds: feeds.slice(0, 4), languages: languages.slice(0, 8), search: searchForm() || openSearch() };
-})()"#;
+  return { next: one("next"), prev: one("prev") || one("previous"), up: one("up"), feeds: feeds.slice(0, 4), languages: languages.slice(0, 8), search: searchForm() || openSearch(), article: isProbablyReaderable(document) };
+})()"#
+);
 
 fn without_fragment(uri: &str) -> &str {
     uri.split_once('#').map_or(uri, |(page, _)| page)
@@ -318,6 +332,9 @@ impl Tab {
             blocked: Blocked::default(),
             links: PageLinks::default(),
             links_for: String::new(),
+            reading: None,
+            reading_load: false,
+            read_next: None,
             entry: None,
             entry_page: None,
             noted: Default::default(),
@@ -365,6 +382,14 @@ impl Tab {
             || (loading && (progress - self.progress).abs() > 0.02);
         if loading != self.loading {
             log::debug!("{} {uri} ({:.0}%)", if loading { "loading" } else { "loaded" }, progress * 100.);
+        }
+        // Any load but the reading view's own, or another address, leaves it.
+        if loading && !self.loading && !std::mem::take(&mut self.reading_load) {
+            self.reading = None;
+        }
+        if self.reading.as_ref().is_some_and(|reading| *reading != uri) {
+            self.reading = None;
+            self.reading_load = false;
         }
         if !loading && (loading != self.loading || uri != self.uri) {
             self.set_saved_history(page.history().map(|bytes| crate::base64::encode(&bytes).into()));

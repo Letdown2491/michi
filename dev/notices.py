@@ -205,6 +205,13 @@ def main():
     lucide = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "crates/michi/assets/icons/LICENSE-LUCIDE")
     with open(lucide, encoding="utf-8") as file:
         out.write("## Michi's icons\n\nMichi's icons are from Lucide, under the ISC licence:\n\n")
+        out.write(f"```text\n{file.read().strip()}\n```\n\n")
+    # The reading view runs Mozilla's Readability, kept in the repo as is.
+    readability = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "..", "crates/michi/assets/reader/LICENSE-READABILITY.md"
+    )
+    with open(readability, encoding="utf-8") as file:
+        out.write("## The reading view\n\nThe reading view uses Mozilla's Readability 0.6.0, under the Apache License 2.0:\n\n")
         out.write(f"```text\n{file.read().strip()}\n```\n\n## Crates\n\n")
     out.write("| Crate | Version | Licence | Texts |\n|---|---|---|---|\n")
     for package, chosen, refs in rows:
