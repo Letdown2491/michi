@@ -10,3 +10,4 @@
 /packaging/build/
 /.flatpak-builder/
 /packaging/repo/
+__pycache__/

@@ -78,13 +78,34 @@ impl Browser {
         page.evaluate(michi_engine::PROBLEMS_SCRIPT, None, false, move |result| {
             let problems = match result.map(|json| serde_json::from_str::<Vec<String>>(&json)) {
                 Ok(Ok(list)) if list.is_empty() => "problems: none".to_string(),
-                Ok(Ok(list)) => {
-                    format!("problems:\n{}", list.iter().map(|p| format!("  {p}")).collect::<Vec<_>>().join("\n"))
-                }
+                Ok(Ok(list)) => format!("problems:\n{}", counted(&list).join("\n")),
                 Ok(Err(error)) => format!("problems: couldn't read them: {error}"),
                 Err(error) => format!("problems: couldn't ask the page: {error:#}"),
             };
             reply.send(format!("{summary}\n{problems}")).ok();
         });
+    }
+}
+
+/// The problems in order, each once, with how many times it happened.
+fn counted(problems: &[String]) -> Vec<String> {
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    for problem in problems {
+        match seen.iter_mut().find(|(p, _)| *p == problem.as_str()) {
+            Some((_, count)) => *count += 1,
+            None => seen.push((problem, 1)),
+        }
+    }
+    seen.into_iter()
+        .map(|(problem, count)| if count > 1 { format!("  {problem} ({count} times)") } else { format!("  {problem}") })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn counts_repeated_problems() {
+        let list = ["a".to_string(), "b".to_string(), "a".to_string()];
+        assert_eq!(super::counted(&list), ["  a (2 times)", "  b"]);
     }
 }

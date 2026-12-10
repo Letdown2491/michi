@@ -19,6 +19,12 @@ michi_eval ask about the page in plain text, so most checks need no
 screenshot. The container image comes from dev/drive/Containerfile and is
 built the first time it's needed.
 
+michi_baseline opens a page in WebKit's own MiniBrowser, from the same WebKit
+release, to tell Michi's bugs from WebKit's. michi_sweep visits the sites in
+dev/sites.txt once each and writes a report outside the repo. Sites that look
+blank, say the browser is unsupported or don't load are tried again with
+blocking off and in MiniBrowser, and the report says whose problem each is.
+
 The repo's .mcp.json registers it for Claude Code. In a harness that takes
 only a command, give this file's absolute path: it runs itself.
 
@@ -434,6 +440,13 @@ def tool_start(arguments):
         # The compiled ad blocking lists stay: compiling them takes seconds.
         shutil.rmtree(cache / "michi" / "default", ignore_errors=True)
     DRIVE.mkdir(parents=True, exist_ok=True)
+    if arguments.get("blocking") is False:
+        # Missing settings take their defaults, so this changes only blocking.
+        profile = data / "michi" / "default"
+        profile.mkdir(parents=True, exist_ok=True)
+        settings = profile / "settings.json"
+        current = json.loads(settings.read_text()) if settings.exists() else {}
+        settings.write_text(json.dumps(current | {"ad_blocking": False}))
     (DRIVE / "michi.log").unlink(missing_ok=True)
     inside(["sh", "-c", "rm -rf /tmp/rt/* /tmp/rt/.[!.]*"], check=False)
     urls = [u for u in arguments.get("urls", []) if isinstance(u, str)]
@@ -607,8 +620,206 @@ def ask(request, timeout=35):
     return b"".join(chunks).decode(errors="replace").rstrip("\n")
 
 
+# Michi's page, in the default window: right of the tab list, under the
+# address strip.
+PAGE_AREA = "252,46 1028x674"
+MINIBROWSER = "/usr/lib/x86_64-linux-gnu/wpe-webkit-2.0/MiniBrowser"
+UNSUPPORTED = (
+    r"(unsupported|not supported|isn't supported|is not supported|upgrade|update|outdated) (your |this )?browser"
+    r"|browser (is |isn't |is not )?(not )?(supported|compatible)"
+    r"|switch to (a )?(supported|different|modern) browser"
+)
+
+
+def looks(display=None, area=PAGE_AREA):
+    """Whether the page shows anything: the share of one colour in a sample
+    of its pixels, from a screenshot of the area."""
+    command = ["grim", "-t", "ppm"] + (["-g", area] if area else []) + ["-"]
+    env = {"WAYLAND_DISPLAY": display} if display else None
+    data = inside(command, timeout=30, env=env).stdout
+    fields, offset = [], 0
+    while len(fields) < 4:
+        end = data.index(b"\n", offset)
+        line = data[offset:end].split(b"#")[0].split()
+        fields += line
+        offset = end + 1
+    width, height = int(fields[1]), int(fields[2])
+    pixels = data[offset:]
+    counts = {}
+    samples = 0
+    for y in range(0, height, 6):
+        row = y * width * 3
+        for x in range(0, width, 6):
+            i = row + x * 3
+            colour = pixels[i:i + 3]
+            counts[colour] = counts.get(colour, 0) + 1
+            samples += 1
+    colour, most = max(counts.items(), key=lambda item: item[1])
+    share = most / samples
+    hex_colour = "#" + colour.hex()
+    # A short line of text on white is still under 99.7%; an empty page is 100%.
+    if share > 0.997:
+        return f"blank: {hex_colour} covers {share:.1%}"
+    return f"content: {len(counts)} colours, the most common {hex_colour} at {share:.0%}"
+
+
+def unsupported_text():
+    answer = ask("eval (document.body ? document.body.innerText : '').slice(0, 20000).match(new RegExp("
+                 + json.dumps(UNSUPPORTED) + ", 'i'))?.[0] ?? ''")
+    try:
+        found = json.loads(answer)
+    except ValueError:
+        return ""
+    return found if isinstance(found, str) else ""
+
+
+def page_report():
+    text = ask("page")
+    text += "\nlooks: " + looks()
+    found = unsupported_text()
+    if found:
+        text += f"\nsays: {found!r}"
+    return text
+
+
 def tool_page(arguments):
-    return [{"type": "text", "text": ask("page")}]
+    return [{"type": "text", "text": page_report()}]
+
+
+def baseline(url, wait_s=10):
+    """Opens an address in WebKit's own MiniBrowser, from the same WebKit
+    release, in a compositor of its own, and gives how it looks and a
+    screenshot."""
+    ensure_container()
+    inside(["sh", "-c", "pkill -f [w]pe-webkit-2.0/MiniBrowser; rm -f /tmp/rt/baseline-display"], check=False)
+    launch = ("cage -- sh -c 'echo \"$WAYLAND_DISPLAY\" > /tmp/rt/baseline-display; exec \"$0\" \"$1\"' "
+              + MINIBROWSER + ' "$1" > /src/target/drive/baseline.log 2>&1')
+    run(["podman", "exec", "--detach",
+         "--env", "XDG_RUNTIME_DIR=/tmp/rt", "--env", "WLR_RENDERER=gles2",
+         "--env", "WLR_BACKENDS=headless", "--env", "WLR_LIBINPUT_NO_DEVICES=1",
+         CONTAINER, "sh", "-c", launch, "sh", url])
+    display = None
+    deadline = time.time() + 15
+    while time.time() < deadline and not display:
+        found = inside(["cat", "/tmp/rt/baseline-display"], check=False)
+        display = found.stdout.decode().strip() if found.returncode == 0 else None
+        time.sleep(0.5)
+    if not display:
+        raise Failure("MiniBrowser's compositor didn't start.")
+    time.sleep(wait_s)
+    try:
+        verdict = looks(display, area=None)
+        shot = inside(["grim", "-"], timeout=30, env={"WAYLAND_DISPLAY": display}).stdout
+    finally:
+        # Only the baseline's compositor: Michi's runs on its own socket.
+        inside(["sh", "-c", "pkill -f [w]pe-webkit-2.0/MiniBrowser"], check=False)
+    return verdict, shot
+
+
+def tool_baseline(arguments):
+    verdict, shot = baseline(arguments["url"], float(arguments.get("wait_s", 10)))
+    SHOTS.mkdir(parents=True, exist_ok=True)
+    path = SHOTS / f"{time.strftime('%H%M%S')}-{next(_shot_number):03}-baseline.png"
+    path.write_bytes(shot)
+    content = [{"type": "text", "text": f"In WebKit's own MiniBrowser: {verdict}\nScreenshot saved at {path}."}]
+    if not TEXT_ONLY and arguments.get("screenshot"):
+        content.append({"type": "image", "data": base64.b64encode(shot).decode(), "mimeType": "image/png"})
+    return content
+
+
+def load(url, wait_s):
+    """Loads an address in Michi and waits for it, then gives its report."""
+    answer = ask("go " + url)
+    if answer != "ok":
+        return answer
+    deadline = time.time() + wait_s
+    time.sleep(1)
+    while "state: loading" in ask("page") and time.time() < deadline:
+        time.sleep(0.5)
+    # Late scripts and fonts.
+    time.sleep(2)
+    return page_report()
+
+
+def sweep_sites(path):
+    sites = []
+    for line in Path(path).read_text().splitlines():
+        line = line.split("#")[0].strip()
+        if line:
+            sites.append(line if "://" in line else "https://" + line)
+    return sites
+
+
+def trouble(report):
+    """What looks wrong in a page report, if anything."""
+    reasons = []
+    if "looks: blank" in report:
+        reasons.append("blank")
+    if "\nsays: " in report:
+        reasons.append("unsupported browser")
+    if "state: loading" in report:
+        reasons.append("still loading")
+    return reasons
+
+
+def tool_sweep(arguments):
+    sites = sweep_sites(arguments.get("sites") or REPO / "dev" / "sites.txt")
+    limit = arguments.get("limit")
+    if limit:
+        sites = sites[: int(limit)]
+    report_path = Path(arguments["report"]).expanduser()
+    if REPO in report_path.resolve().parents:
+        raise Failure("Write the report outside the repo.")
+    wait_s = float(arguments.get("wait_s", 15))
+    lines = [f"# Site sweep, {time.strftime('%Y-%m-%d %H:%M')}", "", f"{len(sites)} sites, Michi with blocking on. Sites that looked wrong were tried again with blocking off, and in WebKit's own MiniBrowser.", ""]
+    flagged = {}
+    tool_start({"urls": ["about:blank"], "settle_s": 3})
+    for site in sites:
+        log(f"sweep: {site}")
+        try:
+            report = load(site, wait_s)
+        except Exception as error:  # noqa: BLE001  one site shouldn't stop the sweep
+            report = f"error: {error}"
+        reasons = trouble(report) or (["didn't load"] if report.startswith("error") else [])
+        if reasons:
+            flagged[site] = {"reasons": reasons, "michi": report}
+        lines += [f"## {site}", "", "```", report, "```", ""]
+    if flagged:
+        tool_start({"urls": ["about:blank"], "settle_s": 3, "blocking": False})
+        for site, entry in flagged.items():
+            try:
+                entry["unblocked"] = trouble(load(site, wait_s))
+            except Exception as error:  # noqa: BLE001
+                entry["unblocked"] = [f"error: {error}"]
+        stop_michi()
+        for site, entry in flagged.items():
+            try:
+                entry["baseline"] = baseline(site, wait_s)[0]
+            except Exception as error:  # noqa: BLE001
+                entry["baseline"] = f"error: {error}"
+    else:
+        stop_michi()
+    summary = ["## Summary", ""]
+    if not flagged:
+        summary.append("Nothing looked wrong.")
+    for site, entry in flagged.items():
+        reasons = ", ".join(entry["reasons"])
+        if "unsupported browser" in entry["reasons"]:
+            verdict = "The site turns Michi away by its user agent (#24)"
+        elif not entry["unblocked"]:
+            verdict = "Fixed with blocking off, so a blocklist problem"
+        elif entry["baseline"].startswith("blank") and "blank" in entry["reasons"]:
+            verdict = "Blank in MiniBrowser too, so a WebKit problem"
+        elif entry["baseline"].startswith("error"):
+            verdict = "MiniBrowser couldn't check it"
+        else:
+            verdict = "Only in Michi: a Michi problem, or the site turning Michi away"
+        summary.append(f"- **{site}** ({reasons}): {verdict}. MiniBrowser: {entry['baseline']}.")
+    summary.append("")
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines[:4] + summary + lines[4:]))
+    return [{"type": "text", "text": "\n".join(summary) + f"\nThe full report is at {report_path}."}]
+
 
 
 def tool_tabs(arguments):
@@ -626,11 +837,9 @@ def tool_go(arguments):
     # Waits for the page to load, then gives its state.
     deadline = time.time() + float(arguments.get("wait_s", 20))
     time.sleep(1)
-    page = ask("page")
-    while "state: loading" in page and time.time() < deadline:
+    while "state: loading" in ask("page") and time.time() < deadline:
         time.sleep(0.5)
-        page = ask("page")
-    return [{"type": "text", "text": page}]
+    return [{"type": "text", "text": page_report()}]
 
 
 def read_log(lines, grep=None):
@@ -658,6 +867,7 @@ TOOLS = {
     "michi_start": (tool_start, "Starts Michi, or restarts it, in a headless compositor on a throwaway profile, and returns a screenshot. The window is 1280x720, and screenshot pixels are the coordinates michi_click takes.", {
         "urls": {"type": "array", "items": {"type": "string"}, "description": "Pages to open, such as file:///src/target/drive/test.html (the repo is at /src)."},
         "keep_profile": {"type": "boolean", "description": "Keep the profile from the last run: tabs, History, settings."},
+        "blocking": {"type": "boolean", "description": "Set false to start with ad and tracker blocking off, to see whether blocking breaks a page."},
         "visible": {"type": "boolean", "description": "Show Michi in a window on the developer's desktop, so they can watch. Input still goes only to Michi."},
         "settle_s": {"type": "number", "description": "Seconds to wait after starting (default 3)."},
         "screenshot": {"type": "boolean", "description": "Return a screenshot of the window once it's up."},
@@ -681,7 +891,18 @@ TOOLS = {
         "mime": {"type": "string", "description": "Offer only this type, such as text/plain. By default wl-copy offers the usual text types."},
     }),
     "michi_clipboard_get": (tool_clipboard_get, "Reads the clipboard, to test copying out of Michi.", {}),
-    "michi_page": (tool_page, "Says what's on the current tab as text: address, title, whether it has loaded, how many requests the ad blocker stopped, and what went wrong on the page (script errors, files that didn't load, rejected promises, console.error).", {}),
+    "michi_page": (tool_page, "Says what's on the current tab as text: address, title, whether it has loaded, how many requests the ad blocker stopped, what went wrong on the page (script errors, files that didn't load, rejected promises, console.error), whether the page looks blank, and any 'unsupported browser' wording.", {}),
+    "michi_baseline": (tool_baseline, "Opens an address in WebKit's own MiniBrowser, from the same WebKit release as the development build, and says whether the page looks blank. Something broken here too is WebKit's problem, not Michi's.", {
+        "url": {"type": "string"},
+        "wait_s": {"type": "number", "description": "Seconds to let the page load (default 10)."},
+        "screenshot": {"type": "boolean", "description": "Also return the screenshot."},
+    }),
+    "michi_sweep": (tool_sweep, "Visits each site in a list once, in order, without following links, and writes a report outside the repo. Sites that look blank, say the browser is unsupported or don't load are tried again with blocking off and in MiniBrowser, to say whose problem it is. Takes about 20 seconds a site.", {
+        "report": {"type": "string", "description": "Where to write the report, outside the repo."},
+        "sites": {"type": "string", "description": "A list of sites, one per line (default dev/sites.txt)."},
+        "limit": {"type": "integer", "description": "Only the first this many sites."},
+        "wait_s": {"type": "number", "description": "Seconds to wait for each page (default 15)."},
+    }),
     "michi_tabs": (tool_tabs, "Lists the tabs, one per line: * marks the current one, then its id, address and title.", {}),
     "michi_go": (tool_go, "Loads an address in the current tab, waits for it to load, and gives the same answer as michi_page.", {
         "url": {"type": "string"},
@@ -696,7 +917,7 @@ TOOLS = {
     }),
 }
 
-REQUIRED = {"michi_go": ["url"], "michi_eval": ["script"], "michi_type": ["text"], "michi_click": ["x", "y"], "michi_key": ["keys"], "michi_clipboard_set": ["text"]}
+REQUIRED = {"michi_baseline": ["url"], "michi_sweep": ["report"], "michi_go": ["url"], "michi_eval": ["script"], "michi_type": ["text"], "michi_click": ["x", "y"], "michi_key": ["keys"], "michi_clipboard_set": ["text"]}
 
 
 def tool_list():

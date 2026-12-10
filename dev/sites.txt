@@ -1,0 +1,95 @@
+# The sites the site sweep visits (michi_sweep in dev/drive/server.py), one
+# per line, so every run tests the same ones and reports can be compared.
+# Widely used sites across what people do every day. Only public pages: sites
+# that need a login are tested on their front or sign-in page, and nothing is
+# signed in. No adult sites. Add a site with a comment saying why.
+
+# Search and portals
+google.com
+bing.com
+duckduckgo.com
+yahoo.com
+startpage.com
+
+# Video, music and streaming
+youtube.com
+twitch.tv
+vimeo.com
+open.spotify.com
+soundcloud.com
+netflix.com
+
+# Social and community
+reddit.com
+x.com
+facebook.com
+instagram.com
+linkedin.com
+bsky.app
+mastodon.social
+pinterest.com
+tiktok.com
+discord.com
+quora.com
+
+# Reference and learning
+wikipedia.org
+en.wikipedia.org/wiki/Web_browser
+archive.org
+khanacademy.org
+duolingo.com
+imdb.com
+
+# News and weather
+bbc.com
+cnn.com
+nytimes.com
+theguardian.com
+reuters.com
+apnews.com
+weather.com
+
+# Shopping and travel
+amazon.com
+ebay.com
+etsy.com
+aliexpress.com
+ikea.com
+booking.com
+airbnb.com
+
+# Work, mail and productivity
+mail.google.com
+outlook.live.com
+proton.me
+docs.google.com
+notion.so
+slack.com
+zoom.us
+dropbox.com
+canva.com
+office.com
+
+# Tools and AI
+chatgpt.com
+claude.ai
+translate.google.com
+maps.google.com
+openstreetmap.org
+
+# Developers and Linux
+github.com
+gitlab.com
+stackoverflow.com
+developer.mozilla.org
+crates.io
+flathub.org
+archlinux.org
+fedoraproject.org
+ubuntu.com
+
+# Money and government front pages
+paypal.com
+chase.com
+usa.gov
+gov.uk

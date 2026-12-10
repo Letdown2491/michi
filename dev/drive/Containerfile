@@ -6,8 +6,10 @@
 #
 # These are development tools only and none of them ships with Michi.
 # wl-clipboard is GPL, like the compilers in the development image.
+# libwpebackend-fdo (BSD) lets WebKit's own MiniBrowser run, as a baseline for
+# telling Michi's bugs from WebKit's; MiniBrowser comes with WebKit itself.
 FROM localhost/michi-dev:latest
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-        cage wtype grim wl-clipboard procps \
+        cage wtype grim wl-clipboard procps libwpebackend-fdo-1.0-1 \
     && rm -rf /var/lib/apt/lists/*
