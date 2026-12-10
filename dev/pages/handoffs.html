@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Handoffs</title>
+<style>
+  body { font: 16px/1.5 system-ui, sans-serif; margin: 24px; }
+  section { margin-bottom: 16px; }
+  button, a { margin-right: 8px; }
+  #out { white-space: pre-wrap; border-top: 1px solid #ccc; padding-top: 8px; }
+</style>
+</head>
+<body>
+<!-- The things WebKit hands to the browser, one control each, for the site
+     sweep and for trying by hand. Serve it over http://127.0.0.1, which
+     counts as secure, so the permission prompts are allowed to ask. -->
+<h1>Handoffs</h1>
+<section>
+  <a id="blank" href="handoffs.html#opened" target="_blank">A target=_blank link</a>
+  <button id="popup">window.open on a click</button>
+  <button id="popup-late">window.open after a second</button>
+</section>
+<section>
+  <button id="notify">Ask for notifications</button>
+  <button id="where">Ask for location</button>
+  <button id="camera">Ask for the camera</button>
+</section>
+<section>
+  <a id="download" href="data:text/plain;charset=utf-8,Downloaded%20from%20the%20handoffs%20page." download="handoffs.txt">Download a file</a>
+  <button id="blob">Download a made file</button>
+  <input id="file" type="file">
+</section>
+<section>
+  <button id="alert">alert</button>
+  <button id="confirm">confirm</button>
+  <button id="prompt">prompt</button>
+</section>
+<div id="out"></div>
+<script>
+const out = (text) => { document.getElementById("out").textContent += text + "\n"; };
+const on = (id, run) => document.getElementById(id).addEventListener("click", run);
+on("popup", () => out("window.open: " + (window.open("handoffs.html#popup", "_blank") ? "opened" : "refused")));
+on("popup-late", () => setTimeout(() => out("late window.open: " + (window.open("handoffs.html#late", "_blank") ? "opened" : "refused")), 1000));
+on("notify", async () => out("notifications: " + await Notification.requestPermission()));
+on("where", () => navigator.geolocation.getCurrentPosition(
+  (p) => out("location: given"), (e) => out("location: " + e.message)));
+on("camera", async () => {
+  try { const s = await navigator.mediaDevices.getUserMedia({ video: true }); s.getTracks().forEach((t) => t.stop()); out("camera: given"); }
+  catch (e) { out("camera: " + e.name); }
+});
+on("blob", () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob(["Made on the handoffs page.\n"], { type: "text/plain" }));
+  a.download = "made.txt";
+  a.click();
+  out("made file: clicked");
+});
+document.getElementById("file").addEventListener("change", (e) => out("file picked: " + (e.target.files[0]?.name ?? "none")));
+on("alert", () => { alert("An alert."); out("alert: closed"); });
+on("confirm", () => out("confirm: " + confirm("A confirm.")));
+on("prompt", () => out("prompt: " + prompt("A prompt.", "default")));
+if (location.hash) out("opened as " + location.hash);
+</script>
+</body>
+</html>

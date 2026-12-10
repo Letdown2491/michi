@@ -773,6 +773,26 @@ def sweep_sites(path):
     return sites
 
 
+def log_size():
+    path = DRIVE / "michi.log"
+    return path.stat().st_size if path.exists() else 0
+
+
+def log_since(offset):
+    """Warnings, errors and panics Michi logged since `offset`."""
+    path = DRIVE / "michi.log"
+    if not path.exists():
+        return []
+    with path.open("rb") as file:
+        file.seek(offset)
+        text = file.read().decode(errors="replace")
+    keep = (" WARN ", " ERROR ", "panicked", "crashed", "ran out of memory")
+    # The container has no cursor theme, which says nothing about the site.
+    noise = ("cursor icon",)
+    lines = text.splitlines()
+    return [line for line in lines if any(w in line for w in keep) and not any(n in line for n in noise)][:20]
+
+
 def trouble(report):
     """What looks wrong in a page report, if anything. A page still loading
     after the wait isn't: many keep a request open for good."""
@@ -798,18 +818,28 @@ def tool_sweep(arguments):
     lines = [f"# Site sweep, {time.strftime('%Y-%m-%d %H:%M')}", "", f"{len(sites)} sites, Michi with blocking on. Sites that looked wrong were tried again with blocking off, and in WebKit's own MiniBrowser.", ""]
     flagged, walled = {}, []
     tool_start({"urls": ["about:blank"], "settle_s": 3})
+    logged = {}
     for site in sites:
         log(f"sweep: {site}")
+        offset = log_size()
         try:
             report = load(site, wait_s)
         except Exception as error:  # noqa: BLE001  one site shouldn't stop the sweep
             report = f"error: {error}"
+        noted = log_since(offset)
+        if not michi_running():
+            noted.append("Michi quit during this site, and was started again.")
+            tool_start({"urls": ["about:blank"], "settle_s": 3})
+        if noted:
+            logged[site] = noted
         reasons = trouble(report) or (["didn't load"] if report.startswith("error") else [])
         if reasons == ["bot check"]:
             walled.append(site)
         elif reasons:
             flagged[site] = {"reasons": reasons, "michi": report}
         lines += [f"## {site}", "", "```", report, "```", ""]
+        if noted:
+            lines += ["Michi's log:", "", "```", *noted, "```", ""]
     if flagged:
         tool_start({"urls": ["about:blank"], "settle_s": 3, "blocking": False})
         for site, entry in flagged.items():
@@ -843,6 +873,8 @@ def tool_sweep(arguments):
         summary.append(f"- **{site}** ({reasons}): {verdict}. MiniBrowser: {entry['baseline']}.")
     if walled:
         summary += ["", "Behind a bot check, so not judged: " + ", ".join(walled) + "."]
+    if logged:
+        summary += ["", "Michi logged warnings, errors or a crash during: " + ", ".join(f"{site} ({len(noted)})" for site, noted in logged.items()) + ". The lines are with each site below."]
     summary.append("")
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n".join(lines[:4] + summary + lines[4:]))
@@ -926,7 +958,7 @@ TOOLS = {
         "wait_s": {"type": "number", "description": "Seconds to let the page load (default 10)."},
         "screenshot": {"type": "boolean", "description": "Also return the screenshot."},
     }),
-    "michi_sweep": (tool_sweep, "Visits each site in a list once, in order, without following links, and writes a report outside the repo. Sites that look blank, say the browser is unsupported or don't load are tried again with blocking off and in MiniBrowser, to say whose problem it is. Takes about 20 seconds a site.", {
+    "michi_sweep": (tool_sweep, "Visits each site in a list once, in order, without following links, and writes a report outside the repo. Sites that look blank, say the browser is unsupported or don't load are tried again with blocking off and in MiniBrowser, to say whose problem it is. The warnings, errors and crashes Michi logs during each site are listed with it. Takes about 20 seconds a site.", {
         "report": {"type": "string", "description": "Where to write the report, outside the repo."},
         "sites": {"type": "string", "description": "A list of sites, one per line (default dev/sites.txt)."},
         "limit": {"type": "integer", "description": "Only the first this many sites."},
