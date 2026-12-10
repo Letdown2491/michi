@@ -110,9 +110,10 @@ impl Page {
             wk::webkit_settings_set_enable_write_console_messages_to_stdout(settings, 1);
             // Tests can try another user agent: MICHI_USER_AGENT.
             #[cfg(feature = "control")]
-            if let Ok(agent) = std::env::var("MICHI_USER_AGENT") {
-                wk::webkit_settings_set_user_agent(settings, crate::c_string(&agent).as_ptr());
-            }
+            let agent = std::env::var("MICHI_USER_AGENT").unwrap_or_else(|_| USER_AGENT.to_string());
+            #[cfg(not(feature = "control"))]
+            let agent = USER_AGENT;
+            wk::webkit_settings_set_user_agent(settings, crate::c_string(agent).as_ptr());
             save_power(web_view);
             // Clicks are noted first, as HTTPS-only may take a click over.
             let gesture: *mut crate::profile::LastGesture = Box::into_raw(Box::default());
@@ -1009,6 +1010,15 @@ unsafe extern "C" fn free_open_link_handler(data: gpointer, _: *mut gobject_sys:
 unsafe extern "C" fn free_close_handler(data: gpointer, _: *mut gobject_sys::GClosure) {
     drop(unsafe { Box::from_raw(data as *mut CloseHandler) });
 }
+
+/// Michi presents itself as Safari on a Mac, as GNOME Web does. WebKit's own
+/// user agent says Safari on Linux, at a version that doesn't exist, and
+/// some sites, claude.ai's artifacts among them, turn that away as an
+/// unsupported browser. The engine is the same as Safari's, so the pages
+/// they send work, and Michi blends in with a common browser rather than
+/// standing out. Like Safari, it keeps the macOS version frozen. Move the
+/// Safari version on when Safari's moves.
+pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
 
 /// Hidden pages wake less: their timers slow down the longer they stay
 /// hidden, and their CSS animations pause, as in Safari. WPE leaves these
