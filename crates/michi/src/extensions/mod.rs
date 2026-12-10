@@ -478,7 +478,8 @@ impl Extension {
         let own = trusted == Some(self.origin().as_str());
         let shared = !own && self.web_accessible(&path, Some(from));
         if !own && !shared {
-            log::info!("blocked {from} from loading {path} of {}", self.name);
+            log::info!("blocked a page from loading {path} of {}", self.name);
+            log::debug!("the page was {from}");
             return None;
         }
         if path == scripts::BACKGROUND_PAGE {

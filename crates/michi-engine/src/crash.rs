@@ -34,7 +34,9 @@ unsafe extern "C" fn terminated(
         if uri.is_null() { String::new() } else { CStr::from_ptr(uri).to_string_lossy().into_owned() }
     };
     let why = if reason == wk::WEBKIT_WEB_PROCESS_EXCEEDED_MEMORY_LIMIT { "ran out of memory" } else { "crashed" };
-    log::warn!("the page {uri} {why}");
+    // The address only when asked for more: the log isn't History.
+    log::warn!("a page {why}");
+    log::debug!("the page that {why} was {uri}");
     unsafe { gobject_sys::g_object_set_data(web_view.cast(), CRASHED.as_ptr(), 1 as gpointer) };
     let html = crate::c_string(crashed_page(&uri, why));
     let base = crate::c_string(uri);

@@ -169,7 +169,9 @@ unsafe extern "C" fn decide_destination(
     };
     let dir = tracked.downloads.dir.borrow().clone();
     let path = free_destination(&dir, &suggested);
-    log::info!("downloading to {}", path.display());
+    // Where a download goes says what was downloaded, which the log
+    // keeps only when asked for more.
+    log::debug!("downloading to {}", path.display());
     if let Ok(c_path) = path_cstring(&path) {
         unsafe {
             // The empty file free_destination made to claim the name.
