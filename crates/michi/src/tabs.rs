@@ -131,6 +131,10 @@ pub struct PageLinks {
     pub up: Option<Link>,
     pub feeds: Vec<Link>,
     pub languages: Vec<Link>,
+    /// The site's own search: a search address with `%s` where the words go
+    /// (kind "template"), or where its OpenSearch description is, still to
+    /// be read (kind "opensearch"). Its title is the site's name.
+    pub search: Option<Link>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
@@ -144,10 +148,59 @@ pub struct Link {
 }
 
 impl PageLinks {
+    /// Whether the page links nowhere to go next. Its search doesn't count:
+    /// it shows only while typing.
     pub fn is_empty(&self) -> bool {
-        *self == Self::default()
+        self.next.is_none()
+            && self.prev.is_none()
+            && self.up.is_none()
+            && self.feeds.is_empty()
+            && self.languages.is_empty()
+    }
+
+    /// The address that searches the page's own site for `words`, if it has
+    /// a search that stays on that site: a page can't send what's typed to
+    /// someone else under its own name.
+    pub fn site_search(&self, page: &str, words: &str) -> Option<(String, String)> {
+        let search = self.search.as_ref().filter(|search| search.kind == "template")?;
+        let site = michi_engine::url::site_of(page)?;
+        let goes_to = michi_engine::url::host(&search.url)?;
+        if !michi_engine::url::within(&goes_to, &site) || !search.url.contains("%s") {
+            return None;
+        }
+        let words = words.trim();
+        if words.is_empty() {
+            return None;
+        }
+        let name = if search.title.is_empty() { site } else { search.title.clone() };
+        Some((name, search.url.replacen("%s", &percent_encode(words), 1)))
     }
 }
+
+/// Reads a site's OpenSearch description, at `HREF`, into its search
+/// address. It runs as an awaited function in Michi's own world, only when
+/// someone types while on the page, and sends no cookies.
+pub const OPENSEARCH_SCRIPT: &str = r#"
+const href = HREF;
+const answer = await fetch(href, { credentials: "omit" });
+if (!answer.ok) return null;
+const doc = new DOMParser().parseFromString(await answer.text(), "application/xml");
+const name = (doc.getElementsByTagName("ShortName")[0]?.textContent || "").trim().slice(0, 40);
+for (const u of doc.getElementsByTagName("Url")) {
+  if ((u.getAttribute("type") || "").toLowerCase() !== "text/html") continue;
+  if ((u.getAttribute("method") || "get").toLowerCase() !== "get") continue;
+  let template = u.getAttribute("template") || "";
+  if (!template.includes("{searchTerms}")) continue;
+  template = template.replace("{searchTerms}", "MICHIWORDS").replace(/\{(inputEncoding|outputEncoding)\??\}/g, "UTF-8")
+    .replace(/([?&])[^=&?#]+=\{[^}]*\?\}(&|$)/g, (_, before, after) => after ? before : "").replace(/\{[^}]*\?\}/g, "");
+  if (/\{[^}]*\}/.test(template)) continue;
+  let url;
+  try { url = new URL(template, href); } catch { continue; }
+  if (!/^https?:$/.test(url.protocol)) continue;
+  return { url: url.href.replace("MICHIWORDS", "%s"), title: name, kind: "template" };
+}
+return null;
+"#;
 
 /// Finds a page's links. It runs in a world of Michi's own, so the page
 /// can't interfere.
@@ -176,7 +229,35 @@ pub const LINKS_SCRIPT: &str = r#"(() => {
       seen.add(url); languages.push({ url, title: "", kind: lang });
     }
   }
-  return { next: one("next"), prev: one("prev") || one("previous"), up: one("up"), feeds: feeds.slice(0, 4), languages: languages.slice(0, 8) };
+  // The site's own search: a search form in the page needs no request; an
+  // OpenSearch description is read later, only if someone types.
+  const siteName = () => (document.querySelector('meta[property="og:site_name" i]')?.content || "").trim().slice(0, 40);
+  const searchForm = () => {
+    const fields = document.querySelectorAll('form input[type="search" i][name], form[role="search" i] input[name], form input[name="q"], form input[name="query"], form input[name="search"], form input[name="s"]');
+    for (const field of fields) {
+      const form = field.form;
+      if (!form || (form.getAttribute("method") || "get").toLowerCase() !== "get") continue;
+      if (!["search", "text"].includes((field.type || "text").toLowerCase())) continue;
+      const action = abs(form.getAttribute("action") || location.href);
+      if (!ok(action)) continue;
+      const url = new URL(action);
+      url.search = ""; url.hash = "";
+      const pairs = [];
+      for (const e of form.elements) {
+        if (e === field || !e.name || e.disabled || (e.type || "").toLowerCase() !== "hidden") continue;
+        pairs.push(encodeURIComponent(e.name) + "=" + encodeURIComponent(e.value));
+      }
+      pairs.push(encodeURIComponent(field.name) + "=%s");
+      return { url: url.href + "?" + pairs.join("&"), title: siteName(), kind: "template" };
+    }
+    return null;
+  };
+  const openSearch = () => {
+    const e = document.querySelector('link[rel~="search" i][type="application/opensearchdescription+xml" i][href]');
+    const url = e && abs(e.getAttribute("href"));
+    return ok(url) ? { url, title: siteName(), kind: "opensearch" } : null;
+  };
+  return { next: one("next"), prev: one("prev") || one("previous"), up: one("up"), feeds: feeds.slice(0, 4), languages: languages.slice(0, 8), search: searchForm() || openSearch() };
 })()"#;
 
 fn without_fragment(uri: &str) -> &str {
@@ -465,6 +546,36 @@ fn percent_encode(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn searches_the_site_itself() {
+        let search = |url: &str, title: &str, kind: &str| super::PageLinks {
+            search: Some(super::Link { url: url.into(), title: title.into(), kind: kind.into() }),
+            ..Default::default()
+        };
+        let links = search("https://en.wikipedia.org/w/index.php?search=%s", "Wikipedia", "template");
+        assert_eq!(
+            links.site_search("https://en.wikipedia.org/wiki/Tea", " green tea "),
+            Some(("Wikipedia".into(), "https://en.wikipedia.org/w/index.php?search=green%20tea".into()))
+        );
+        // Another part of the same site is fine, and the site names it.
+        let links = search("https://search.example.org/?q=%s", "", "template");
+        assert_eq!(
+            links.site_search("https://www.example.org/", "a"),
+            Some(("example.org".into(), "https://search.example.org/?q=a".into()))
+        );
+        // Not another site, not unread descriptions, not nothing.
+        let links = search("https://elsewhere.example/?q=%s", "Example", "template");
+        assert_eq!(links.site_search("https://www.example.org/", "a"), None);
+        // Nor a neighbour on a shared domain.
+        let links = search("https://other.github.io/?q=%s", "", "template");
+        assert_eq!(links.site_search("https://mine.github.io/", "a"), None);
+        let links = search("https://www.example.org/opensearch.xml", "", "opensearch");
+        assert_eq!(links.site_search("https://www.example.org/", "a"), None);
+        let links = search("https://www.example.org/?q=%s", "", "template");
+        assert_eq!(links.site_search("https://www.example.org/", "  "), None);
+        assert!(links.is_empty());
+    }
+
     #[test]
     fn tells_addresses_from_searches() {
         assert_eq!(typed_address("example.com").as_deref(), Some("https://example.com"));

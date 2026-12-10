@@ -19,7 +19,8 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **History that follows your tabs.** Every page you read is listed, with the pages read in one tab kept together, and Reopen tab brings a tab back with its back and forward history. Search covers titles, addresses and the text of pages you read, kept on your device only. Each page fades as it ages and goes after 90 days, and clearing History or forgetting a site deletes it for good.
 - **Bookmarks with tags** rather than folders. Import a bookmarks file from any browser, and its folders become tags; export them the same way. History, Bookmarks and Settings open in a panel over the page rather than taking a tab.
 - **Per-site settings** for zoom, permissions and stored data, each with a one-click Forget this site.
-- **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them.
+- **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them. As you type, it also offers to search the site you're on with the site's own search.
+- **Clean links:** copying a link or the page's address leaves out the parts that only track where a click came from, such as `utm_source` and `fbclid`.
 - **The web's own pieces, done Michi's way:** pages' dialogs over the page they came from, named after the site, with a way to stop a site that keeps opening them; fullscreen video, and F11 for any page; a calendar on date fields; PDFs read in the tab and saved with their real names; and right-click menus for links, images, video, text and the page.
 - **Fits the desktop:** notifications from the sites you allow, which bring their tab forward when clicked, and media keys and the desktop's player controls for whatever a tab is playing.
 - Find in page with a count of matches, downloads with progress, and tabs restored after a restart.

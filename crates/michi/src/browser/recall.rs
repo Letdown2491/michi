@@ -70,12 +70,71 @@ impl Browser {
             return;
         }
         // A new tab has no trail of its own yet.
-        let groups = match typed.is_empty() {
+        let mut groups = match typed.is_empty() {
             true if self.address_for_new_tab => Vec::new(),
             true => self.trail(),
             false => self.search_everywhere(&typed),
         };
+        if let Some(found) = self.search_this_site(&typed, cx) {
+            groups.insert(0, ("THIS SITE", vec![found]));
+        }
         self.recall = Recall { typed: Some(typed), groups, chosen: None };
+    }
+
+    /// Searching the site shown for the words typed, with the site's own
+    /// search. Reads the site's OpenSearch description the first time it's
+    /// needed, and offers it once that's done.
+    fn search_this_site(&mut self, typed: &str, cx: &mut Context<Self>) -> Option<Found> {
+        if self.address_for_new_tab || typed.is_empty() || crate::tabs::typed_address(typed).is_some() {
+            return None;
+        }
+        let tab = self.tab(self.active)?;
+        if let Some((name, url)) = tab.links.site_search(&tab.uri, typed) {
+            return Some(Found {
+                title: format!("Search {name} for “{typed}”"),
+                address: michi_engine::url::host(&url).unwrap_or_default(),
+                url: url.clone(),
+                when: None,
+                kept: false,
+                target: Target::Page(url),
+            });
+        }
+        let description = tab.links.search.clone().filter(|search| search.kind == "opensearch")?;
+        self.read_opensearch(description.url, cx);
+        None
+    }
+
+    /// Reads the active page's OpenSearch description into its search.
+    fn read_opensearch(&mut self, href: String, cx: &mut Context<Self>) {
+        let id = self.active;
+        let Some(tab) = self.tab_mut(id) else { return };
+        let Some(page) = tab.page.clone() else { return };
+        // Read once: until it's done, and after it failed, there's none.
+        let search = tab.links.search.take();
+        let uri = tab.uri.clone();
+        let script = crate::tabs::OPENSEARCH_SCRIPT.replace("HREF", &serde_json::Value::String(href).to_string());
+        let (tx, rx) = async_channel::bounded(1);
+        page.evaluate(&script, Some("michi-links"), true, move |result| {
+            tx.try_send(result).ok();
+        });
+        cx.spawn(async move |browser, cx| {
+            let Ok(Ok(json)) = rx.recv().await else { return };
+            let Ok(Some(mut found)) = serde_json::from_str::<Option<crate::tabs::Link>>(&json) else { return };
+            if found.title.is_empty() {
+                found.title = search.map(|search| search.title).unwrap_or_default();
+            }
+            browser
+                .update(cx, |browser, cx| {
+                    if let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri) {
+                        tab.links.search = Some(found);
+                        // Offer it for what's typed now.
+                        browser.recall.typed = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// The pages read in the tab shown, newest first, but the page itself.
