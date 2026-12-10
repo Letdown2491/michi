@@ -1,5 +1,5 @@
-//! Sites asking for the camera, microphone, location or notifications, and
-//! showing notifications once allowed.
+//! Sites asking for the camera, microphone, location or notifications, frames
+//! asking for their cookies, and showing notifications once allowed.
 
 use std::ffi::{CStr, CString};
 use std::ptr;
@@ -18,6 +18,11 @@ pub enum Permission {
     Microphone,
     Location,
     Notifications,
+    /// A frame from another site asking for its own cookies and data, which
+    /// tracking prevention otherwise keeps from it: the Storage Access API.
+    /// WebKit remembers the answer for the pair of sites, so it isn't one of
+    /// [`Permission::ALL`], which are remembered per site.
+    Cookies,
 }
 
 impl Permission {
@@ -33,6 +38,8 @@ pub struct PermissionRequest {
     pub permissions: Vec<Permission>,
     /// The host of the page that asked.
     pub site: String,
+    /// For [`Permission::Cookies`], the site of the frame that asked.
+    pub embedded: Option<String>,
 }
 
 impl PermissionRequest {
@@ -84,6 +91,9 @@ unsafe fn classify(request: *mut wk::WebKitPermissionRequest) -> Option<Vec<Perm
         }
         if is_a(request, wk::webkit_notification_permission_request_get_type()) {
             return Some(vec![Permission::Notifications]);
+        }
+        if is_a(request, wk::webkit_website_data_access_permission_request_get_type()) {
+            return Some(vec![Permission::Cookies]);
         }
         None
     }
@@ -143,9 +153,19 @@ unsafe extern "C" fn permission_requested(
         let uri = wk::webkit_web_view_get_uri(web_view);
         let uri = if uri.is_null() { String::new() } else { CStr::from_ptr(uri).to_string_lossy().into_owned() };
         let Some(site) = crate::url::host(&uri) else { return GFALSE };
+        let embedded = if permissions == [Permission::Cookies] {
+            let data = request as *mut wk::WebKitWebsiteDataAccessPermissionRequest;
+            let domain = wk::webkit_website_data_access_permission_request_get_requesting_domain(data);
+            if domain.is_null() {
+                return GFALSE;
+            }
+            Some(CStr::from_ptr(domain).to_string_lossy().into_owned())
+        } else {
+            None
+        };
         g_object_ref(request.cast());
         let handler = &*(handler as *const PermissionHandler);
-        handler(PermissionRequest { raw: request, permissions, site: site.to_string() });
+        handler(PermissionRequest { raw: request, permissions, site: site.to_string(), embedded });
     }
     GTRUE
 }

@@ -1,6 +1,7 @@
 //! Asking whether a site may use the camera, microphone, location or
-//! notifications. The question hangs from the address bar, and the answer
-//! is remembered for the site.
+//! notifications, or whether something embedded may use its own cookies.
+//! The question hangs from the address bar. The answer is remembered for the
+//! site, or for an embed, by WebKit for that embed on that site.
 
 use gpui::{AnyElement, Context, ParentElement, Styled, anchored, deferred, div, prelude::*, px, rgb, svg};
 use michi_engine::{Page, Permission, PermissionRequest};
@@ -20,6 +21,7 @@ fn wants(permissions: &[Permission]) -> String {
     match permissions {
         [Permission::Location] => "wants to know your location".into(),
         [Permission::Notifications] => "wants to show notifications".into(),
+        [Permission::Cookies] => "wants to use its cookies and data here".into(),
         [one] => format!("wants to use your {}", permission_noun(*one)),
         many => {
             let nouns: Vec<_> = many.iter().map(|p| permission_noun(*p)).collect();
@@ -28,12 +30,18 @@ fn wants(permissions: &[Permission]) -> String {
     }
 }
 
+/// What allowing an embed its cookies means, under the question.
+fn embed_note(embed: &str, site: &str) -> String {
+    format!("It's part of the page on {site}. Allowing it lets {embed} recognise you here, as it does on its own site.")
+}
+
 fn icon(permission: Permission) -> &'static str {
     match permission {
         Permission::Camera => "icons/camera.svg",
         Permission::Microphone => "icons/mic.svg",
         Permission::Location => "icons/map-pin.svg",
         Permission::Notifications => "icons/bell.svg",
+        Permission::Cookies => "icons/globe.svg",
     }
 }
 
@@ -50,6 +58,13 @@ impl Browser {
     /// Answers from what's remembered, or asks.
     pub(super) fn permission_requested(&mut self, tab: u64, request: PermissionRequest, cx: &mut Context<Self>) {
         let store = sites::get(cx);
+        // WebKit has the answers for embeds, and asks only when it has none.
+        if request.embedded.is_some() {
+            self.prompts.retain(|p| p.tab != tab);
+            self.prompts.push(Prompt { tab, request });
+            cx.notify();
+            return;
+        }
         let answers: Vec<_> = request.permissions.iter().map(|p| store.decision(&request.site, *p)).collect();
         if answers.contains(&Some(Decision::Block)) {
             return request.deny();
@@ -70,7 +85,11 @@ impl Browser {
         let decision = if allow { Decision::Allow } else { Decision::Block };
         let site = prompt.request.site.clone();
         let permissions = prompt.request.permissions.clone();
+        let embed = prompt.request.embedded.is_some();
         sites::update(cx, |store| {
+            if embed {
+                return;
+            }
             for permission in permissions {
                 store.set_decision(&site, permission, Some(decision));
             }
@@ -113,6 +132,8 @@ impl Browser {
         let prompt = self.prompts.iter().find(|p| p.tab == self.active)?;
         let tab = prompt.tab;
         let request = &prompt.request;
+        // An embed asks for itself, on the site it's embedded in.
+        let asker = request.embedded.as_deref().unwrap_or(&request.site);
         let button = crate::theme::popover_button;
         let card = div()
             .id("permission-prompt")
@@ -137,17 +158,28 @@ impl Browser {
                         request.permissions.iter().map(|p| svg().path(icon(*p)).size(px(16.)).text_color(rgb(TEXT))),
                     ))
                     .child(
-                        div().flex_1().min_w_0().text_size(px(14.)).text_color(rgb(TEXT)).child(
-                            gpui::StyledText::new(format!("{} {}", request.site, wants(&request.permissions)))
-                                .with_highlights([(
-                                    0..request.site.len(),
-                                    gpui::HighlightStyle {
-                                        color: Some(rgb(TEXT_STRONG).into()),
-                                        font_weight: Some(gpui::FontWeight::SEMIBOLD),
-                                        ..Default::default()
-                                    },
-                                )]),
-                        ),
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .text_size(px(14.))
+                            .text_color(rgb(TEXT))
+                            .child(
+                                gpui::StyledText::new(format!("{asker} {}", wants(&request.permissions)))
+                                    .with_highlights([(
+                                        0..asker.len(),
+                                        gpui::HighlightStyle {
+                                            color: Some(rgb(TEXT_STRONG).into()),
+                                            font_weight: Some(gpui::FontWeight::SEMIBOLD),
+                                            ..Default::default()
+                                        },
+                                    )]),
+                            )
+                            .children(request.embedded.as_ref().map(|embed| {
+                                div().text_size(px(13.)).text_color(rgb(SOFT)).child(embed_note(embed, &request.site))
+                            })),
                     ),
             )
             .child(div().h(px(1.)).bg(rgb(LINE)))
@@ -185,5 +217,6 @@ mod tests {
         assert_eq!(wants(&[Permission::Camera, Permission::Microphone]), "wants to use your camera and microphone");
         assert_eq!(wants(&[Permission::Location]), "wants to know your location");
         assert_eq!(wants(&[Permission::Notifications]), "wants to show notifications");
+        assert_eq!(wants(&[Permission::Cookies]), "wants to use its cookies and data here");
     }
 }

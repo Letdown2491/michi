@@ -958,6 +958,7 @@ impl SettingsPage {
                     Permission::Microphone => "site-microphone",
                     Permission::Location => "site-location",
                     Permission::Notifications => "site-notifications",
+                    Permission::Cookies => "site-cookies",
                 };
                 row(
                     permission_title(permission),

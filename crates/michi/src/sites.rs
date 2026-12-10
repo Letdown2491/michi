@@ -27,6 +27,7 @@ pub fn permission_key(permission: Permission) -> &'static str {
         Permission::Microphone => "microphone",
         Permission::Location => "location",
         Permission::Notifications => "notifications",
+        Permission::Cookies => "cookies",
     }
 }
 
@@ -37,6 +38,7 @@ pub fn permission_noun(permission: Permission) -> &'static str {
         Permission::Microphone => "microphone",
         Permission::Location => "location",
         Permission::Notifications => "notifications",
+        Permission::Cookies => "cookies and data",
     }
 }
 
@@ -46,6 +48,7 @@ pub fn permission_title(permission: Permission) -> &'static str {
         Permission::Microphone => "Microphone",
         Permission::Location => "Location",
         Permission::Notifications => "Notifications",
+        Permission::Cookies => "Cookies in other sites",
     }
 }
 
