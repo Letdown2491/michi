@@ -6,8 +6,85 @@ use std::ffi::{CStr, CString};
 use glib_sys::{GFALSE, GTRUE, gboolean, gpointer};
 use wpe_webkit_sys as wk;
 
+use crate::content::{PageScript, user_script};
 use crate::page::Page;
-use crate::profile::connect;
+use crate::profile::{Profile, connect};
+
+/// The world the frame watcher runs in, and the channel it tells Michi
+/// through. WebKit doesn't say which frame opened a dialog, so a dialog is
+/// named after the page; the watcher says when the page holds a frame from
+/// another site, which may have opened it instead.
+pub const FRAMES_WORLD: &str = "michi-frames";
+pub const FRAMES_CHANNEL: &str = "michiFrames";
+
+/// Runs in the top frame, in a world the page can't reach, so the page
+/// can't tell Michi anything through it. It says `false` as each document
+/// starts, and `true` once, as soon as the document holds a frame whose
+/// document it can't read: one from another site, or a sandboxed one. It
+/// looks through frames of the page's own site, as those may hold others.
+const FRAMES_SCRIPT: &str = r#"(() => {
+  const SELECTOR = "iframe, frame, object";
+  const say = (embeds) => {
+    webkit.messageHandlers.michiFrames.postMessage(JSON.stringify(embeds)).catch(() => {});
+  };
+  say(false);
+  const watched = new WeakSet();
+  let observers = [];
+  const foreign = (frame) => {
+    try { return frame.contentDocument === null; } catch (_) { return true; }
+  };
+  const isFrame = (el) => el.localName === "iframe" || el.localName === "frame"
+    || (el.localName === "object" && !!el.data);
+  const scan = (doc, depth) => {
+    watch(doc);
+    for (const el of doc.querySelectorAll(SELECTOR)) {
+      if (!isFrame(el)) continue;
+      if (foreign(el)) return true;
+      if (depth < 8 && el.contentDocument && scan(el.contentDocument, depth + 1)) return true;
+    }
+    return false;
+  };
+  const check = () => {
+    if (!scan(document, 0)) return;
+    say(true);
+    for (const observer of observers) observer.disconnect();
+    observers = [];
+    for (const doc of docs) doc.removeEventListener("load", onLoad, true);
+  };
+  // Frames that arrive, change address, or load something new.
+  const touches = (records) => records.some((r) => r.type === "attributes"
+    || [...r.addedNodes].some((n) => n.nodeType === 1 && (n.matches(SELECTOR) || (n.firstElementChild && n.querySelector(SELECTOR)))));
+  const onLoad = (e) => { if (e.target.nodeType === 1 && isFrame(e.target)) check(); };
+  const docs = [];
+  const watch = (doc) => {
+    if (watched.has(doc)) return;
+    watched.add(doc);
+    docs.push(doc);
+    const observer = new MutationObserver((records) => { if (touches(records)) check(); });
+    observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "data", "sandbox"] });
+    observers.push(observer);
+    doc.addEventListener("load", onLoad, true);
+  };
+  check();
+})();"#;
+
+impl Profile {
+    /// Watches pages loaded from now on for frames from other sites, and
+    /// tells Michi through [`FRAMES_CHANNEL`], which the caller opens with
+    /// [`Profile::set_channels`].
+    pub fn watch_frames(&self) {
+        let script = user_script(&PageScript {
+            source: FRAMES_SCRIPT.to_string(),
+            world: Some(FRAMES_WORLD.to_string()),
+            all_frames: false,
+            at_start: true,
+            allow: Vec::new(),
+            block: Vec::new(),
+        });
+        self.content.borrow_mut().set_own_script("frames", Some(script));
+        crate::wake();
+    }
+}
 
 /// The longest message Michi shows, in characters, and the most lines.
 const MAX_CHARS: usize = 1000;

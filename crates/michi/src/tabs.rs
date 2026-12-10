@@ -64,6 +64,9 @@ pub struct Tab {
     pub reading_load: bool,
     /// The next page the reading view offered: going there keeps reading.
     pub read_next: Option<String>,
+    /// The page holds a frame from another site, which may be what opens
+    /// a dialog, as WebKit doesn't say which frame did.
+    pub embeds: bool,
     /// The tab's History entry, and the page in it last noted.
     pub entry: Option<i64>,
     pub entry_page: Option<i64>,
@@ -335,6 +338,7 @@ impl Tab {
             reading: None,
             reading_load: false,
             read_next: None,
+            embeds: false,
             entry: None,
             entry_page: None,
             noted: Default::default(),

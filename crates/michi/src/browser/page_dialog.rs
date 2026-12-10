@@ -140,6 +140,16 @@ impl Browser {
         self.dialogs.stopped.retain(|(tab, _)| open(tab));
     }
 
+    /// The frame watcher's word on whether a tab's page holds a frame from
+    /// another site.
+    pub(super) fn frames_seen(&mut self, page: u64, message: &str, reply: michi_engine::Reply) {
+        reply.send("null");
+        let tab = self.tabs.iter_mut().find(|t| t.page.as_ref().is_some_and(|p| p.content_id() == page));
+        if let Some(tab) = tab {
+            tab.embeds = message == "true";
+        }
+    }
+
     /// Whether the tab has a dialog waiting, for keeping its page loaded.
     pub(super) fn has_dialog(&self, tab: u64) -> bool {
         self.dialogs.pending.iter().any(|p| p.tab == tab)
@@ -153,6 +163,7 @@ impl Browser {
         }
         let pending = self.dialogs.pending.iter().find(|p| p.tab == self.active)?;
         let tab = pending.tab;
+        let embeds = self.tab(tab).is_some_and(|t| t.embeds);
         // Never while you're typing somewhere else: a page could catch the
         // rest of what you type in its prompt, or take Enter as OK.
         let typing_elsewhere = self.screen.is_some() || self.find.open;
@@ -211,6 +222,15 @@ impl Browser {
                         .text_color(rgb(TEXT))
                         .whitespace_normal()
                         .child(body),
+                )
+            })
+            .when(embeds && dialog.kind != DialogKind::LeavePage, |card| {
+                card.child(
+                    div()
+                        .text_size(px(13.))
+                        .text_color(rgb(MUTED))
+                        .whitespace_normal()
+                        .child("It may come from something embedded in the page, such as an ad."),
                 )
             })
             .children(pending.input.as_ref().map(Input::new))

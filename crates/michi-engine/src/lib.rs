@@ -42,7 +42,7 @@ pub use content::{PageScript, Reply, Served};
 pub use context_menu::{Edit, MenuTarget};
 #[cfg(feature = "control")]
 pub use control::PROBLEMS_SCRIPT;
-pub use dialog::{DialogKind, ScriptDialog};
+pub use dialog::{DialogKind, FRAMES_CHANNEL, FRAMES_WORLD, ScriptDialog};
 pub use downloads::DownloadEvent;
 pub use favicon::Icon;
 pub use file_chooser::FileChooser;

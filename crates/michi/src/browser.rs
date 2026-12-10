@@ -1346,6 +1346,7 @@ impl Browser {
                 PageEvent::Fullscreen { tab, on } => self.page_fullscreen(tab, on, window, cx),
                 // The date fields' channel; see `date_picker`.
                 PageEvent::Extension { page, channel: 1, message, reply } => self.date_asked(page, message, reply, cx),
+                PageEvent::Extension { page, channel: 2, message, reply } => self.frames_seen(page, &message, reply),
                 PageEvent::Extension { page, channel, message, reply } => {
                     self.extension_message(page, channel, message, reply, window, cx)
                 }

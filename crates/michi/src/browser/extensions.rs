@@ -159,10 +159,12 @@ impl Extensions {
             host: Host::default(),
             files: Rc::default(),
             // Extensions' page channel, then the date fields' (see
-            // `date_picker`); each extension's comes after.
+            // `date_picker`), then the frame watcher's (see `page_dialog`);
+            // each extension's comes after.
             channels: vec![
                 (extensions::PAGE_CHANNEL.into(), None),
                 (michi_engine::FORMS_CHANNEL.into(), Some(michi_engine::FORMS_WORLD.into())),
+                (michi_engine::FRAMES_CHANNEL.into(), Some(michi_engine::FRAMES_WORLD.into())),
             ],
             channel_of: HashMap::new(),
             popup: None,
@@ -232,6 +234,7 @@ impl Browser {
             events.borrow_mut().push(PageEvent::Extension { page, channel, message, reply });
         });
         self.profile.offer_date_picker();
+        self.profile.watch_frames();
         #[cfg(feature = "control")]
         if self.control.is_some() {
             self.profile.collect_page_problems();
