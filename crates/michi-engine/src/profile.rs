@@ -82,6 +82,13 @@ impl Profile {
         crate::wake();
     }
 
+    /// Blocks what `guard` lists on every site, including those let off
+    /// the content filter; `None` stops.
+    pub fn set_guard_filter(&self, guard: Option<&ContentFilter>) {
+        self.content.borrow_mut().set_guard(guard.map(|g| g.0));
+        crate::wake();
+    }
+
     /// Tracking prevention on; third-party cookies refused.
     fn protect(&self) {
         unsafe {

@@ -89,7 +89,9 @@ impl Profile {
 
     /// Stops blocking content.
     pub fn clear_content_filter(&self) {
-        self.content.borrow_mut().set_filter(None);
+        let mut content = self.content.borrow_mut();
+        content.set_filter(None);
+        content.set_guard(None);
         crate::wake();
     }
 

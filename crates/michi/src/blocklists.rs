@@ -6,6 +6,11 @@
 //! WebKit's format and compiles them into the content filter store. Startup
 //! loads the compiled lists from disk; a check for a newer release runs at
 //! most once a day, in the background, and whenever the choice changes.
+//!
+//! The malware lists are compiled apart, into a filter no site is let off,
+//! so they hold even while a page loads from a site that is let off the
+//! blocker. WebKit doesn't say whether a load is the page's own or a
+//! frame's until it has started, too late to change the blocker for it.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -25,6 +30,7 @@ pub const ANNOYANCES: [&str; 5] =
 /// Sites known for malware and scams.
 pub const MALWARE: [&str; 2] = ["ublock-badware", "urlhaus-full"];
 const FILTER_ID: &str = "ubol";
+const MALWARE_ID: &str = "ubol-malware";
 const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// Loads the stored lists into `profile`, then updates them if they're due
@@ -44,20 +50,30 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
     let stamp_path = dir.join("release");
     let stamp = std::fs::read_to_string(&stamp_path).ok();
 
-    let updated = Rc::new(std::cell::Cell::new(false));
-    {
+    let malware = lists.iter().any(|list| MALWARE.contains(list));
+    // Set once an update has applied a filter, so the stored one, loading
+    // more slowly, doesn't replace it.
+    let updated = Rc::new([std::cell::Cell::new(false), std::cell::Cell::new(false)]);
+    for (index, id) in [FILTER_ID, MALWARE_ID].into_iter().enumerate() {
+        if index == 1 && !malware {
+            profile.set_guard_filter(None);
+            continue;
+        }
         let profile = profile.clone();
         let updated = updated.clone();
         let stamp = stamp.clone();
         let wanted = wanted.clone();
-        store.load(FILTER_ID, move |result| match result {
-            // An update that finished first wins.
-            Ok(filter) if !updated.get() && wanted() => {
-                profile.set_content_filter(&filter);
-                log::info!("blocking ads with uBlock Origin Lite {}", stamp.as_deref().unwrap_or("lists").trim());
+        store.load(id, move |result| match result {
+            Ok(filter) if !updated[index].get() && wanted() => {
+                if index == 0 {
+                    profile.set_content_filter(&filter);
+                    log::info!("blocking ads with uBlock Origin Lite {}", stamp.as_deref().unwrap_or("lists").trim());
+                } else {
+                    profile.set_guard_filter(Some(&filter));
+                }
             }
             Ok(_) => {}
-            Err(_) => log::info!("no ad blocking lists stored yet"),
+            Err(_) => log::info!("no {id} lists stored yet"),
         });
     }
 
@@ -90,25 +106,42 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
                 update.skipped
             );
             let started = std::time::Instant::now();
-            store.compile(FILTER_ID, update.json, move |result| match result {
-                Ok(_) if !wanted() => {}
-                Ok(filter) => {
-                    updated.set(true);
-                    profile.set_content_filter(&filter);
-                    if let Err(error) = std::fs::write(&stamp_path, format!("{}\n", update.stamp)) {
-                        log::warn!("couldn't record the ad blocking release: {error}");
+            // The release is recorded once every list compiled.
+            let pending = Rc::new(std::cell::Cell::new(1 + usize::from(update.malware.is_some())));
+            let stamp_text = format!("{}\n", update.stamp);
+            let compiled = [(FILTER_ID, Some(update.json)), (MALWARE_ID, update.malware)];
+            for (index, (id, json)) in compiled.into_iter().enumerate() {
+                let Some(json) = json else { continue };
+                let (profile, updated, wanted) = (profile.clone(), updated.clone(), wanted.clone());
+                let (pending, stamp_path, stamp_text) = (pending.clone(), stamp_path.clone(), stamp_text.clone());
+                let release = update.stamp.clone();
+                store.compile(id, json, move |result| match result {
+                    Ok(_) if !wanted() => {}
+                    Ok(filter) => {
+                        updated[index].set(true);
+                        if index == 0 {
+                            profile.set_content_filter(&filter);
+                        } else {
+                            profile.set_guard_filter(Some(&filter));
+                        }
+                        pending.set(pending.get() - 1);
+                        if pending.get() > 0 {
+                            return;
+                        }
+                        if let Err(error) = std::fs::write(&stamp_path, stamp_text) {
+                            log::warn!("couldn't record the ad blocking release: {error}");
+                        }
+                        log::info!(
+                            "blocking ads with uBlock Origin Lite {release} (compiled in {:.1?})",
+                            started.elapsed()
+                        );
                     }
-                    log::info!(
-                        "blocking ads with uBlock Origin Lite {} (compiled in {:.1?})",
-                        update.stamp,
-                        started.elapsed()
-                    );
-                }
-                Err(error) => {
-                    log::warn!("couldn't compile the ad blocking lists: {error:#}");
-                    crate::store::tell(format!("Michi couldn't update its ad block lists: {error:#}"));
-                }
-            });
+                    Err(error) => {
+                        log::warn!("couldn't compile the {id} lists: {error:#}");
+                        crate::store::tell(format!("Michi couldn't update its ad block lists: {error:#}"));
+                    }
+                });
+            }
         }
         Ok(Err(error)) => {
             log::warn!("couldn't update the ad blocking lists: {error:#}");
@@ -128,6 +161,8 @@ struct Update {
     /// The release and converter version, as recorded in the stamp file.
     stamp: String,
     json: String,
+    /// The malware lists, compiled apart, when chosen.
+    malware: Option<String>,
     rules: usize,
     skipped: usize,
 }
@@ -135,7 +170,8 @@ struct Update {
 /// What the stamp records besides the release: the converter's version and
 /// the lists, so changing either compiles again.
 fn version_suffix(lists: &[&str]) -> String {
-    format!(" converter {} lists {}", rules::CONVERTER_VERSION, lists.join(","))
+    // "apart" since the malware lists became a filter of their own.
+    format!(" converter {} lists {} apart", rules::CONVERTER_VERSION, lists.join(","))
 }
 
 /// The release a stamp names.
@@ -185,10 +221,23 @@ fn fetch(current: Option<&str>, lists: &[&str]) -> Result<Option<Update>> {
         return Ok(None);
     }
 
-    let lists = lists
-        .iter()
-        .map(|list| get(&format!("https://raw.githubusercontent.com/{REPO}/{tag}/chromium/rulesets/main/{list}.json")))
-        .collect::<Result<Vec<_>>>()?;
-    let converted = rules::convert(&lists.iter().map(String::as_str).collect::<Vec<_>>())?;
-    Ok(Some(Update { stamp, json: converted.json, rules: converted.rules, skipped: converted.skipped }))
+    let (malware, blocker): (Vec<&str>, Vec<&str>) = lists.iter().partition(|list| MALWARE.contains(list));
+    let convert = |lists: &[&str]| -> Result<rules::Converted> {
+        let lists = lists
+            .iter()
+            .map(|list| {
+                get(&format!("https://raw.githubusercontent.com/{REPO}/{tag}/chromium/rulesets/main/{list}.json"))
+            })
+            .collect::<Result<Vec<_>>>()?;
+        rules::convert(&lists.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    let converted = convert(&blocker)?;
+    let guard = if malware.is_empty() { None } else { Some(convert(&malware)?) };
+    Ok(Some(Update {
+        stamp,
+        json: converted.json,
+        rules: converted.rules + guard.as_ref().map_or(0, |g| g.rules),
+        skipped: converted.skipped + guard.as_ref().map_or(0, |g| g.skipped),
+        malware: guard.map(|g| g.json),
+    }))
 }

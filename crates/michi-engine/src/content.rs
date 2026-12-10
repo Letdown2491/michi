@@ -90,7 +90,13 @@ pub type MessageHandler = Rc<dyn Fn(u64, usize, String, Reply)>;
 #[derive(Default)]
 pub(crate) struct Content {
     managers: Vec<*mut wk::WebKitUserContentManager>,
+    /// The blocker: ads, trackers and whatever else was chosen. Sites can
+    /// be let off it.
     filter: Option<*mut wk::WebKitUserContentFilter>,
+    /// Sites known for malware and scams, blocked everywhere: no site is
+    /// let off it, so it also holds while a load leaves a site that is let
+    /// off the blocker, before Michi can tell where the load goes.
+    guard: Option<*mut wk::WebKitUserContentFilter>,
     /// Michi's own scripts by name, such as Global Privacy Control, then
     /// extensions'.
     own_scripts: Vec<(&'static str, *mut wk::WebKitUserScript)>,
@@ -189,9 +195,7 @@ impl Content {
         {
             let state = content.borrow();
             // A new page blocks until it starts loading somewhere.
-            if let Some(filter) = state.filter {
-                unsafe { wk::webkit_user_content_manager_add_filter(manager, filter) };
-            }
+            state.install_filters(manager, true);
             state.add_scripts(manager);
         }
         let count = content.borrow().channels.len();
@@ -214,16 +218,30 @@ impl Content {
     }
 
     pub(crate) fn set_filter(&mut self, filter: Option<*mut wk::WebKitUserContentFilter>) {
-        if let Some(old) = self.filter.take() {
-            unsafe { wk::webkit_user_content_filter_unref(old) };
+        replace_filter(&mut self.filter, filter);
+        self.reinstall_filters();
+    }
+
+    pub(crate) fn set_guard(&mut self, guard: Option<*mut wk::WebKitUserContentFilter>) {
+        replace_filter(&mut self.guard, guard);
+        self.reinstall_filters();
+    }
+
+    fn reinstall_filters(&self) {
+        for &manager in &self.managers {
+            self.install_filters(manager, !self.unblocked.contains(&manager));
         }
-        self.filter = filter.map(|f| unsafe { wk::webkit_user_content_filter_ref(f) });
-        for manager in &self.managers {
-            unsafe {
-                wk::webkit_user_content_manager_remove_all_filters(*manager);
-                if let Some(filter) = self.filter.filter(|_| !self.unblocked.contains(manager)) {
-                    wk::webkit_user_content_manager_add_filter(*manager, filter);
-                }
+    }
+
+    /// Gives a page the guard, and the blocker when `blocking`.
+    fn install_filters(&self, manager: *mut wk::WebKitUserContentManager, blocking: bool) {
+        unsafe {
+            wk::webkit_user_content_manager_remove_all_filters(manager);
+            if let Some(guard) = self.guard {
+                wk::webkit_user_content_manager_add_filter(manager, guard);
+            }
+            if let Some(filter) = self.filter.filter(|_| blocking) {
+                wk::webkit_user_content_manager_add_filter(manager, filter);
             }
         }
     }
@@ -245,17 +263,12 @@ impl Content {
         if exempt == self.unblocked.contains(&manager) {
             return;
         }
-        unsafe {
-            if exempt {
-                self.unblocked.push(manager);
-                wk::webkit_user_content_manager_remove_all_filters(manager);
-            } else {
-                self.unblocked.retain(|m| *m != manager);
-                if let Some(filter) = self.filter {
-                    wk::webkit_user_content_manager_add_filter(manager, filter);
-                }
-            }
+        if exempt {
+            self.unblocked.push(manager);
+        } else {
+            self.unblocked.retain(|m| *m != manager);
         }
+        self.install_filters(manager, !exempt);
     }
 
     /// Adds, replaces or removes one of Michi's own scripts.
@@ -271,10 +284,17 @@ impl Content {
     }
 }
 
+fn replace_filter(slot: &mut Option<*mut wk::WebKitUserContentFilter>, new: Option<*mut wk::WebKitUserContentFilter>) {
+    if let Some(old) = slot.take() {
+        unsafe { wk::webkit_user_content_filter_unref(old) };
+    }
+    *slot = new.map(|f| unsafe { wk::webkit_user_content_filter_ref(f) });
+}
+
 impl Drop for Content {
     fn drop(&mut self) {
         unsafe {
-            if let Some(filter) = self.filter.take() {
+            for filter in [self.filter.take(), self.guard.take()].into_iter().flatten() {
                 wk::webkit_user_content_filter_unref(filter);
             }
             for script in self.own_scripts.drain(..).map(|(_, s)| s).chain(self.scripts.drain(..)) {
