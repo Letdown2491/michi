@@ -1365,8 +1365,7 @@ impl Browser {
                 }
                 PageEvent::FindResult { tab, count } => {
                     if tab == self.active && self.find.open {
-                        self.find.matches = Some(count);
-                        cx.notify();
+                        self.found(count, cx);
                     }
                 }
             }
@@ -1376,6 +1375,7 @@ impl Browser {
             changed |= tab.refresh();
         }
         self.read_page_links(cx);
+        self.search_new_page(cx);
         self.note_visits(cx);
         self.drop_stale_prompts();
         self.drop_stale_dialogs();

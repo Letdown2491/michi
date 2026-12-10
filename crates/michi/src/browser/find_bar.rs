@@ -7,15 +7,48 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use super::{Browser, CloseFind, Find, FindNext, FindPrevious, PageEvent};
 use crate::theme::*;
 
+/// Says which match WebKit shows, from 1, or `null` if it can't tell.
+/// WebKit selects the match it shows but doesn't say its place, so this
+/// counts the matches in the visible text before the selection, the way
+/// WebKit matches: ignoring case, with runs of spaces as one. A match in a
+/// frame, or in a form field, isn't in the page's own selection.
+const POSITION_SCRIPT: &str = r#"
+const squash = (text) => text.toLowerCase().replace(/\s+/g, " ");
+const query = squash(QUERY);
+const selection = getSelection();
+if (!query || !selection || selection.rangeCount === 0) return null;
+const range = selection.getRangeAt(0);
+if (squash(range.toString()) !== query) return null;
+const root = document.body || document.documentElement;
+const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+let before = "";
+for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+  const here = node === range.startContainer;
+  if (!here && range.comparePoint(node, 0) !== -1) break;
+  const parent = node.parentElement;
+  if (!parent || !parent.checkVisibility({ visibilityProperty: true })) continue;
+  before += here ? node.data.slice(0, range.startOffset) : node.data;
+  if (here) break;
+}
+const text = squash(before);
+let count = 0;
+for (let at = text.indexOf(query); at !== -1; at = text.indexOf(query, at + query.length)) count++;
+return count + 1;
+"#;
+
 /// What the find bar knows about the current search.
 #[derive(Default)]
 pub(super) struct FindState {
     pub open: bool,
     /// Matches for the current text, once WebKit has counted them.
     pub matches: Option<u32>,
-    /// Which match is shown, from 1. WebKit finds the first from the top,
-    /// then steps round, so counting the steps tells where it is.
-    pub current: u32,
+    /// Which match is shown, from 1, when Michi can tell.
+    pub current: Option<u32>,
+    /// The address searched, to search again on the next page.
+    pub searched: String,
+    /// Counts searches and steps, so a late answer about the shown match
+    /// is dropped.
+    serial: u64,
 }
 
 impl Browser {
@@ -30,10 +63,12 @@ impl Browser {
         input
     }
 
-    fn search(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn search(&mut self, cx: &mut Context<Self>) {
         let text = self.find_input.read(cx).value().to_string();
         self.find.matches = None;
-        self.find.current = 1;
+        self.find.current = None;
+        self.find.serial += 1;
+        self.find.searched = self.tab(self.active).map(|tab| tab.uri.clone()).unwrap_or_default();
         if let Some(page) = self.active_page() {
             page.find(&text);
         }
@@ -41,12 +76,50 @@ impl Browser {
     }
 
     fn step_match(&mut self, forward: bool) {
-        if let Some(n) = self.find.matches.filter(|&n| n > 0) {
-            let current = self.find.current.clamp(1, n);
-            self.find.current = if forward { current % n + 1 } else { (current + n - 2) % n + 1 };
-        }
+        // WebKit answers each step with a new count, and the place is
+        // found again then.
+        self.find.serial += 1;
         if let Some(page) = self.active_page() {
             if forward { page.find_next() } else { page.find_previous() }
+        }
+    }
+
+    /// WebKit found the text again: shows how many, and asks the page which
+    /// one is shown.
+    pub(super) fn found(&mut self, count: u32, cx: &mut Context<Self>) {
+        self.find.matches = Some(count);
+        self.find.current = None;
+        cx.notify();
+        let Some(page) = self.active_page().filter(|_| count > 0) else { return };
+        let query = serde_json::Value::String(self.find_input.read(cx).value().to_string()).to_string();
+        let script = POSITION_SCRIPT.replace("QUERY", &query);
+        let serial = self.find.serial;
+        let (tx, rx) = async_channel::bounded(1);
+        page.evaluate(&script, Some("michi-find"), true, move |result| {
+            tx.try_send(result).ok();
+        });
+        cx.spawn(async move |browser, cx| {
+            let Ok(Ok(json)) = rx.recv().await else { return };
+            let current = serde_json::from_str::<Option<u32>>(&json).ok().flatten();
+            browser
+                .update(cx, |browser, cx| {
+                    let find = &mut browser.find;
+                    if find.open && find.serial == serial {
+                        // Never a place past the count, which WebKit stops at 1000.
+                        find.current = current.filter(|&at| at >= 1 && find.matches.is_some_and(|n| at <= n));
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Searches again on a new page, whose highlights and count start over.
+    pub(super) fn search_new_page(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.tab(self.active) else { return };
+        if self.find.open && !tab.loading && tab.uri != self.find.searched {
+            self.search(cx);
         }
     }
 
@@ -93,13 +166,15 @@ impl Browser {
     /// The find field, shown in place of the address while finding.
     pub(super) fn render_find_field(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let has_text = !self.find_input.read(cx).value().is_empty();
-        let status = match self.find.matches {
+        let status = match (self.find.matches, self.find.current) {
             _ if !has_text => String::new(),
-            None => String::new(),
-            Some(0) => "No matches".into(),
-            Some(1) => "1 match".into(),
-            Some(n) if n >= 1000 => format!("{} of 1000+", self.find.current.min(n)),
-            Some(n) => format!("{} of {n}", self.find.current.min(n)),
+            (None, _) => String::new(),
+            (Some(0), _) => "No matches".into(),
+            (Some(n), Some(at)) if n >= 1000 => format!("{at} of 1000+"),
+            (Some(n), Some(at)) => format!("{at} of {n}"),
+            (Some(1), None) => "1 match".into(),
+            (Some(n), None) if n >= 1000 => "1000+ matches".into(),
+            (Some(n), None) => format!("{n} matches"),
         };
         let small = |id: &'static str, path: &'static str| {
             div()
