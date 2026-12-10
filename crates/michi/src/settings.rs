@@ -24,6 +24,8 @@ pub struct Settings {
     pub font_size: u32,
     /// The smallest text pages may use, in CSS pixels; 0 for no limit.
     pub minimum_font_size: u32,
+    pub reading_font: ReadingFont,
+    pub reading_width: ReadingWidth,
     /// When tabs nobody looks at move to History.
     pub settle_after: SettleAfter,
     /// Whether the tab list shrinks to icons when the page would get narrow.
@@ -53,6 +55,8 @@ impl Default for Settings {
             page_colors: PageColors::System,
             font_size: 16,
             minimum_font_size: 0,
+            reading_font: ReadingFont::Serif,
+            reading_width: ReadingWidth::Medium,
             settle_after: SettleAfter::Day,
             collapse_when_narrow: true,
             ad_blocking: true,
@@ -160,6 +164,56 @@ impl Choice for PageColors {
         (PageColors::System, "system", "Same as the system"),
         (PageColors::Dark, "dark", "Dark"),
         (PageColors::Light, "light", "Light"),
+    ];
+}
+
+/// The reading view's type.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingFont {
+    Serif,
+    Sans,
+}
+
+impl ReadingFont {
+    pub fn css(self) -> &'static str {
+        match self {
+            ReadingFont::Serif => r#""Noto Serif", "Source Serif 4", Georgia, serif"#,
+            ReadingFont::Sans => r#""Noto Sans", "Source Sans 3", system-ui, sans-serif"#,
+        }
+    }
+}
+
+impl Choice for ReadingFont {
+    const ALL: &'static [(Self, &'static str, &'static str)] =
+        &[(ReadingFont::Serif, "serif", "Serif"), (ReadingFont::Sans, "sans", "Sans serif")];
+}
+
+/// How wide the reading view's column is.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReadingWidth {
+    Narrow,
+    Medium,
+    Wide,
+}
+
+impl ReadingWidth {
+    /// The column's width, in ems.
+    pub fn ems(self) -> u32 {
+        match self {
+            ReadingWidth::Narrow => 30,
+            ReadingWidth::Medium => 36,
+            ReadingWidth::Wide => 46,
+        }
+    }
+}
+
+impl Choice for ReadingWidth {
+    const ALL: &'static [(Self, &'static str, &'static str)] = &[
+        (ReadingWidth::Narrow, "narrow", "Narrow"),
+        (ReadingWidth::Medium, "medium", "Medium"),
+        (ReadingWidth::Wide, "wide", "Wide"),
     ];
 }
 

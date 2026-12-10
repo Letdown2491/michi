@@ -1016,6 +1016,20 @@ impl SettingsPage {
                 cx,
             ),
         );
+        let reading_site = site.clone();
+        let reading = row(
+            "Reading view",
+            Some("Its articles open in the reading view."),
+            self.select(
+                "site-reading",
+                vec![("off".into(), "Off".into()), ("on".into(), "On".into())],
+                if sites::get(cx).site_reads(site) { "on" } else { "off" }.into(),
+                move |_, key, cx| {
+                    sites::update(cx, |store| store.set_site_reading(&reading_site, key == "on"));
+                },
+                cx,
+            ),
+        );
         let stored = match &site.data {
             Some(data) => stored_summary(data),
             None => "Nothing stored".into(),
@@ -1061,7 +1075,12 @@ impl SettingsPage {
         };
         let mut groups = {
             permissions.push(blocking);
-            vec![group("Permissions", permissions), group("Zoom", vec![zoom]), group("Stored data", vec![forget])]
+            vec![
+                group("Permissions", permissions),
+                group("Zoom", vec![zoom]),
+                group("Reading view", vec![reading]),
+                group("Stored data", vec![forget]),
+            ]
         };
         if !site.hosts.is_empty() {
             groups.push(Block::Note(
@@ -1138,6 +1157,19 @@ impl SettingsPage {
                             cx,
                         ),
                     ),
+                ],
+            ),
+            group(
+                "Reading view",
+                vec![
+                    row("Font", None, self.choice("reading-font", |s| s.reading_font, |s, v| s.reading_font = v, cx))
+                        .keywords("reader typeface"),
+                    row(
+                        "Width",
+                        Some("How wide the column of text is."),
+                        self.choice("reading-width", |s| s.reading_width, |s, v| s.reading_width = v, cx),
+                    )
+                    .keywords("reader column"),
                 ],
             ),
             group(
@@ -1399,6 +1431,9 @@ fn summary(store: &SiteStore, site: &Site) -> String {
     }
     if let Some(zoom) = store.site_zoom(site) {
         parts.push(format!("Zoom {}", percent(zoom)));
+    }
+    if store.site_reads(site) {
+        parts.push("Reading view".into());
     }
     parts.join(" · ")
 }

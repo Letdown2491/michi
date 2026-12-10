@@ -1,6 +1,7 @@
 //! What Michi remembers about each site: its zoom, kept as `zoom.json`, the
 //! permissions it was given or refused, kept as `permissions.json`, and
-//! whether its data goes when its tab closes, kept as `delete-on-close.json`.
+//! whether its data goes when its tab closes, kept as `delete-on-close.json`,
+//! and whether its articles open in the reading view, kept as `reading.json`.
 //!
 //! Both are keyed by host. A lookup for `mail.example.org` also finds an
 //! answer given for `example.org`, so a choice made for a whole site in the
@@ -73,6 +74,8 @@ pub struct SiteStore {
     delete_on_close: BTreeSet<String>,
     /// Sites that ads and trackers aren't blocked on.
     unblocked: BTreeSet<String>,
+    /// Sites whose articles open in the reading view.
+    reading: BTreeSet<String>,
 }
 
 impl Global for SiteStore {}
@@ -98,6 +101,7 @@ impl SiteStore {
             permissions: BTreeMap::new(),
             delete_on_close: BTreeSet::new(),
             unblocked: BTreeSet::new(),
+            reading: BTreeSet::new(),
         }
     }
 
@@ -108,26 +112,40 @@ impl SiteStore {
             permissions: crate::store::load(&profile_dir.join("permissions.json")),
             delete_on_close: crate::store::load(&profile_dir.join("delete-on-close.json")),
             unblocked: crate::store::load(&profile_dir.join("unblocked.json")),
+            reading: crate::store::load(&profile_dir.join("reading.json")),
         }
     }
 
-    fn save(&self, before: (&BTreeMap<String, f64>, &Permissions, &BTreeSet<String>, &BTreeSet<String>)) {
-        if *before.0 != self.zoom {
+    fn save(&self, before: Snapshot) {
+        if before.0 != self.zoom {
             let _ = crate::store::save(&self.dir.join("zoom.json"), &self.zoom, "site zoom levels");
         }
-        if *before.1 != self.permissions {
+        if before.1 != self.permissions {
             let _ = crate::store::save(&self.dir.join("permissions.json"), &self.permissions, "site permissions");
         }
-        if *before.2 != self.delete_on_close {
+        if before.2 != self.delete_on_close {
             let _ = crate::store::save(
                 &self.dir.join("delete-on-close.json"),
                 &self.delete_on_close,
                 "which sites' data to delete",
             );
         }
-        if *before.3 != self.unblocked {
+        if before.3 != self.unblocked {
             let _ = crate::store::save(&self.dir.join("unblocked.json"), &self.unblocked, "sites not blocked on");
         }
+        if before.4 != self.reading {
+            let _ = crate::store::save(&self.dir.join("reading.json"), &self.reading, "sites read in the reading view");
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        (
+            self.zoom.clone(),
+            self.permissions.clone(),
+            self.delete_on_close.clone(),
+            self.unblocked.clone(),
+            self.reading.clone(),
+        )
     }
 
     /// The zoom for `host`, if it or its site has one.
@@ -194,7 +212,7 @@ impl SiteStore {
             .iter()
             .map(|d| (d.domain.clone(), Site { name: d.domain.clone(), hosts: Vec::new(), data: Some(d.clone()) }))
             .collect();
-        for host in self.zoom.keys().chain(self.permissions.keys()).chain(&self.unblocked) {
+        for host in self.zoom.keys().chain(self.permissions.keys()).chain(&self.unblocked).chain(&self.reading) {
             let owner = and_parents(host).find(|h| sites.get(*h).is_some_and(|s| s.data.is_some()));
             let name = owner.map(str::to_string).unwrap_or_else(|| michi_engine::url::site(host).to_string());
             let site = sites.entry(name.clone()).or_insert_with(|| Site { name, hosts: Vec::new(), data: None });
@@ -242,6 +260,21 @@ impl SiteStore {
             self.zoom.remove(host);
             self.permissions.remove(host);
             self.unblocked.remove(host);
+            self.reading.remove(host);
+        }
+    }
+
+    /// Whether the whole site's articles open in the reading view.
+    pub fn site_reads(&self, site: &Site) -> bool {
+        Self::keys(site).any(|h| self.reading.contains(h))
+    }
+
+    pub fn set_site_reading(&mut self, site: &Site, reading: bool) {
+        for host in Self::keys(site) {
+            self.reading.remove(host);
+        }
+        if reading {
+            self.reading.insert(site.name.clone());
         }
     }
 
@@ -282,6 +315,21 @@ impl SiteStore {
 }
 
 impl SiteStore {
+    /// Whether articles on `host`'s site open in the reading view.
+    pub fn reads(&self, host: &str) -> bool {
+        and_parents(michi_engine::url::site(host)).any(|h| self.reading.contains(h))
+    }
+
+    /// Sets whether articles on `host`'s whole site open in the reading view.
+    pub fn set_reading(&mut self, host: &str, reading: bool) {
+        for h in and_parents(michi_engine::url::site(host)) {
+            self.reading.remove(h);
+        }
+        if reading {
+            self.reading.insert(michi_engine::url::site(host).to_string());
+        }
+    }
+
     /// Whether ads and trackers are blocked on `host`'s site.
     pub fn blocks(&self, host: &str) -> bool {
         !and_parents(michi_engine::url::site(host)).any(|h| self.unblocked.contains(h))
@@ -317,13 +365,15 @@ pub fn get(cx: &App) -> &SiteStore {
     cx.global::<SiteStore>()
 }
 
+/// What the store held before a change, to save only what changed.
+type Snapshot = (BTreeMap<String, f64>, Permissions, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
+
 /// Changes what's remembered about sites, and saves it.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut SiteStore)) {
     cx.update_global::<SiteStore, _>(|store, _| {
-        let (zoom, permissions, delete, unblocked) =
-            (store.zoom.clone(), store.permissions.clone(), store.delete_on_close.clone(), store.unblocked.clone());
+        let before = store.snapshot();
         change(store);
-        store.save((&zoom, &permissions, &delete, &unblocked));
+        store.save(before);
     });
 }
 
@@ -351,6 +401,19 @@ mod tests {
         assert!(!store.site_blocks(&site));
         store.set_site_blocking(&site, true);
         assert!(store.blocks("news.example.com"));
+    }
+
+    #[test]
+    fn reads_per_site() {
+        let mut store = store();
+        assert!(!store.reads("www.example.com"));
+        store.set_reading("www.example.com", true);
+        assert!(store.reads("example.com") && store.reads("news.example.com"));
+        assert!(!store.reads("example.org"));
+        let site = store.sites(&[]).into_iter().find(|s| s.name == "example.com").unwrap();
+        assert!(store.site_reads(&site));
+        store.set_reading("example.com", false);
+        assert!(!store.reads("news.example.com"));
     }
 
     #[test]

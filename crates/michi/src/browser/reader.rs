@@ -39,6 +39,12 @@ struct Article {
     content: String,
 }
 
+/// How the reading view looks, from Settings.
+struct Look {
+    font: &'static str,
+    width: u32,
+}
+
 /// The page next in the series, offered at the end.
 struct Next<'a> {
     url: &'a str,
@@ -63,7 +69,7 @@ fn escape(text: &str) -> String {
 /// The reading view's page. Readability has already taken scripts out of
 /// the article; the page's policy stops anything else from running, and
 /// lets it load only images and media.
-fn page(article: &Article, next: Option<Next>) -> String {
+fn page(article: &Article, next: Option<Next>, look: &Look) -> String {
     let attribute = |name: &str, value: &str| {
         let ok = !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
         if ok { format!(" {name}=\"{value}\"") } else { String::new() }
@@ -93,8 +99,8 @@ fn page(article: &Article, next: Option<Next>) -> String {
   :root {{ --text: #e8e4dc; --muted: #a39d93; --edge: #3a3631; --link: #f0a37f; --bg: #1c1a17; }}
 }}
 html {{ background: var(--bg); color: var(--text); }}
-body {{ margin: 0; padding: 56px 24px 96px; font: 1.2rem/1.65 "Noto Serif", "Source Serif 4", Georgia, serif; }}
-main {{ max-width: 36em; margin: 0 auto; }}
+body {{ margin: 0; padding: 56px 24px 96px; font: 1.2rem/1.65 {font}; }}
+main {{ max-width: {width}em; margin: 0 auto; }}
 header {{ margin-bottom: 2.5em; padding-bottom: 1.2em; border-bottom: 1px solid var(--edge); }}
 h1 {{ font-size: 2em; line-height: 1.2; margin: 0 0 0.4em; }}
 .about {{ color: var(--muted); font: 0.8em/1.4 system-ui, sans-serif; }}
@@ -128,23 +134,34 @@ td, th {{ border: 1px solid var(--edge); padding: 0.3em 0.6em; }}
         title = escape(article.title.trim()),
         about = if about.is_empty() { String::new() } else { format!("<div class=\"about\">{about}</div>") },
         content = article.content,
+        font = look.font,
+        width = look.width,
     )
 }
 
 impl Browser {
     /// Turns the reading view on for the page shown, or off again.
+    /// The site is remembered either way: its articles open in the reading
+    /// view from now on, or no longer do.
     pub(super) fn toggle_reading(&mut self, _: &ToggleReading, _: &mut Window, cx: &mut Context<Self>) {
         let id = self.active;
         let Some(tab) = self.tab_mut(id) else { return };
+        let host = michi_engine::url::host(tab.reading.as_deref().unwrap_or(&tab.uri));
         if let Some(uri) = tab.reading.take() {
             tab.read_next = None;
             if let Some(page) = tab.page.clone() {
                 page.load_uri(&uri);
             }
+            if let Some(host) = host {
+                crate::sites::update(cx, |sites| sites.set_reading(&host, false));
+            }
             cx.notify();
             return;
         }
         if tab.links.article {
+            if let Some(host) = host {
+                crate::sites::update(cx, |sites| sites.set_reading(&host, true));
+            }
             self.read(id, cx);
         }
     }
@@ -166,7 +183,9 @@ impl Browser {
                 .update(cx, |browser, cx| {
                     let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri) else { return };
                     let Some(page) = tab.page.clone() else { return };
-                    let html = page_html(&article, next.as_ref());
+                    let settings = crate::settings::get(cx);
+                    let look = Look { font: settings.reading_font.css(), width: settings.reading_width.ems() };
+                    let html = page_html(&article, next.as_ref(), &look);
                     tab.reading = Some(uri.clone());
                     tab.reading_load = true;
                     tab.read_next = next.map(|next| next.url);
@@ -178,19 +197,24 @@ impl Browser {
         .detach();
     }
 
-    /// Once a page's links are read: a page reached from the reading view's
-    /// next link opens in the reading view too.
+    /// Once a page's links are read: an article opens in the reading view
+    /// when it's the next page of one read there, or on a site whose
+    /// articles open there, which also brings Back to it there.
     pub(super) fn keep_reading(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_mut(id) else { return };
-        let Some(next) = tab.read_next.take() else { return };
-        if next == tab.uri && tab.links.article {
+        let next = tab.read_next.take();
+        if tab.reading.is_some() || !tab.links.article {
+            return;
+        }
+        let site_reads = michi_engine::url::host(&tab.uri).is_some_and(|host| crate::sites::get(cx).reads(&host));
+        if next.as_deref() == Some(tab.uri.as_str()) || site_reads {
             self.read(id, cx);
         }
     }
 }
 
-fn page_html(article: &Article, next: Option<&crate::tabs::Link>) -> String {
-    page(article, next.map(|link| Next { url: &link.url, title: &link.title }))
+fn page_html(article: &Article, next: Option<&crate::tabs::Link>, look: &Look) -> String {
+    page(article, next.map(|link| Next { url: &link.url, title: &link.title }), look)
 }
 
 #[cfg(test)]
@@ -207,14 +231,16 @@ mod tests {
             dir: "ltr\" onload=\"x".into(),
             content: "<p>Leaves.</p>".into(),
         };
-        let html = page(&article, Some(Next { url: "https://a.example/2?a=1&b=2", title: "" }));
+        let look = Look { font: "serif", width: 30 };
+        let html = page(&article, Some(Next { url: "https://a.example/2?a=1&b=2", title: "" }), &look);
+        assert!(html.contains("max-width: 30em"));
         assert!(html.contains("<html lang=\"en-GB\">"));
         assert!(html.contains("<h1>Tea &lt;and&gt; &quot;you&quot;</h1>"));
         assert!(html.contains("Slow Web · A. Writer"));
         assert!(html.contains("<article><p>Leaves.</p></article>"));
         assert!(html.contains("href=\"https://a.example/2?a=1&amp;b=2\"><span>Next page</span>Next page</a>"));
         assert!(html.contains("default-src 'none'"));
-        let html = page(&Article { content: "<p>x</p>".into(), ..Default::default() }, None);
+        let html = page(&Article { content: "<p>x</p>".into(), ..Default::default() }, None, &look);
         assert!(!html.contains("class=\"next\"") && !html.contains("class=\"about\""));
     }
 }
