@@ -230,9 +230,9 @@ impl History {
         db.execute_batch(&entries_table("entries"))?;
         db.execute_batch(&pages_table("pages"))?;
         db.execute_batch(SCHEMA)?;
-        // Deleting a page deletes its words from the index, not only marks
-        // them deleted.
-        db.execute("INSERT INTO text (text, rank) VALUES ('secure-delete', 1)", [])?;
+        // The index's own secure-delete option does nothing on a
+        // contentless-delete table, and SQLite 3.55 refuses it. Deleted
+        // words leave the index when `tidy` merges it instead.
         let history = Self { db };
         history.migrate()?;
         Ok(history)
