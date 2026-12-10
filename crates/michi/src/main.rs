@@ -13,6 +13,7 @@ mod fetch;
 mod history;
 mod keys;
 mod niri;
+mod notice;
 mod presenter;
 mod pump;
 mod settings;

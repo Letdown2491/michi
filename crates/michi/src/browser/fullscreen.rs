@@ -2,12 +2,55 @@
 //! F11. Either hides the tab list and the address strip. A page's
 //! fullscreen also makes the window fullscreen, and undoes it after.
 
-use gpui::{Context, Window};
+use std::rc::Rc;
+use std::time::Duration;
+
+use anyhow::{Context as _, Result, bail};
+use gpui::{Bounds, Context, DevicePixels, Window, WindowCompositionSurface, point, size};
+use raw_window_handle::RawWindowHandle;
 
 use super::{Browser, ToggleFullscreen};
+use crate::notice::{self, NoticeSurface};
 
-#[derive(Default)]
+/// How long the full screen notice stays.
+const NOTICE_FOR: Duration = Duration::from_secs(4);
+
+pub(super) struct Notice {
+    surface: Rc<WindowCompositionSurface>,
+    pixels: NoticeSurface,
+    /// Counts notices, so a late drawing or timer for an old one does nothing.
+    serial: u64,
+}
+
+impl Notice {
+    pub(super) fn surface_id(&self) -> gpui::CompositionSurfaceId {
+        self.surface.id()
+    }
+}
+
+/// Makes the surface the full screen notice shows on, above `below`.
+pub(super) fn notice_surface(
+    composition: &gpui::WindowComposition,
+    display: *mut std::ffi::c_void,
+    below: gpui::CompositionSurfaceId,
+) -> Result<Notice> {
+    let surface = Rc::new(composition.create_native_surface()?);
+    composition.place_above(surface.id(), below).ok();
+    let platform = surface.platform_surface()?;
+    platform.set_visible(false).ok();
+    let handle = platform.platform_handle()?;
+    let Ok(handle) = handle.downcast::<RawWindowHandle>() else { bail!("the notice's surface has no window handle") };
+    let RawWindowHandle::Wayland(handle) = *handle else { bail!("the notice's surface isn't a Wayland surface") };
+    // Safety: `display` is GPUI's own Wayland display, and the surface is
+    // GPUI's, on it.
+    let pixels =
+        unsafe { NoticeSurface::new(display, handle.surface.as_ptr()) }.context("couldn't set up the notice")?;
+    Ok(Notice { surface, pixels, serial: 0 })
+}
+
 pub(super) struct FullscreenState {
+    /// Where "Press Esc to exit full screen" shows.
+    notice: Option<Notice>,
     /// The tab whose page is fullscreen.
     page: Option<u64>,
     /// F11 is on.
@@ -16,6 +59,12 @@ pub(super) struct FullscreenState {
     made_window: bool,
     /// Where the page was before its controls were hidden.
     bounds_before: Option<gpui::Bounds<gpui::Pixels>>,
+}
+
+impl FullscreenState {
+    pub(super) fn new(notice: Option<Notice>) -> Self {
+        Self { notice, page: None, window: false, made_window: false, bounds_before: None }
+    }
 }
 
 impl Browser {
@@ -32,8 +81,10 @@ impl Browser {
                 window.toggle_fullscreen();
                 self.fullscreen.made_window = true;
             }
+            self.show_notice("Press Esc to exit full screen", window, cx);
         } else if self.fullscreen.page == Some(tab) {
             self.fullscreen.page = None;
+            self.hide_notice();
             if self.fullscreen.made_window && !self.fullscreen.window {
                 // Not while WebKit is still leaving: the window is changed
                 // once this event has been handled.
@@ -66,13 +117,71 @@ impl Browser {
         self.fullscreen.window = !self.fullscreen.window;
         if self.fullscreen.window {
             self.remember_bounds();
+            if self.fullscreen.page.is_none() {
+                self.show_notice("Press F11 to exit full screen", window, cx);
+            }
         } else {
+            self.hide_notice();
             self.restore_bounds(window);
         }
         if self.fullscreen.window != window.is_fullscreen() && self.fullscreen.page.is_none() {
             window.toggle_fullscreen();
         }
         Self::redraw_after_toggle(window, cx);
+    }
+
+    /// Shows the notice for a few seconds. Its surface is placed now, so the
+    /// frame that hides Michi's controls maps it; the drawing comes after.
+    fn show_notice(&mut self, text: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(notice) = &mut self.fullscreen.notice else { return };
+        notice.serial += 1;
+        let serial = notice.serial;
+        let scale = window.scale_factor();
+        let width = f32::from(window.viewport_size().width);
+        if let Ok(platform) = notice.surface.platform_surface() {
+            let device = |logical: f32| DevicePixels((logical * scale).round() as i32);
+            platform
+                .set_bounds(Bounds {
+                    origin: point(device(0.), device(0.)),
+                    size: size(device(width), device(notice::STRIP_HEIGHT)),
+                })
+                .ok();
+            platform.set_visible(true).ok();
+        }
+        let drawing = cx.background_executor().spawn(async move { notice::draw(text, width, scale) });
+        let timer = cx.background_executor().timer(NOTICE_FOR);
+        cx.spawn(async move |browser, cx| {
+            let pixels = drawing.await;
+            let shown = browser.update(cx, |browser, _| {
+                let notice = browser.fullscreen.notice.as_mut().filter(|n| n.serial == serial)?;
+                if let Err(error) = notice.pixels.show(&pixels) {
+                    log::warn!("couldn't show the full screen notice: {error:#}");
+                }
+                Some(())
+            });
+            if !matches!(shown, Ok(Some(()))) {
+                return;
+            }
+            timer.await;
+            browser
+                .update(cx, |browser, _| {
+                    if browser.fullscreen.notice.as_ref().is_some_and(|n| n.serial == serial) {
+                        browser.hide_notice();
+                    }
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    /// Takes the notice away. It needs no frame from Michi to go.
+    fn hide_notice(&mut self) {
+        let Some(notice) = &mut self.fullscreen.notice else { return };
+        notice.serial += 1;
+        if let Ok(platform) = notice.surface.platform_surface() {
+            platform.set_visible(false).ok();
+        }
+        notice.pixels.clear();
     }
 
     fn remember_bounds(&mut self) {
@@ -93,6 +202,15 @@ impl Browser {
             && let Ok(platform) = self.surface.platform_surface()
         {
             platform.set_bounds(bounds.to_device_pixels(window.scale_factor())).ok();
+            // The page draws at its new size only once Michi has drawn a
+            // frame, and until then it covers the window, so the compositor
+            // asks Michi for no frames: each would wait for the other until
+            // the next click, which would then land where the page was. So
+            // the new size is applied to the frame already shown, and Michi's
+            // own surface shows again. A page waiting in a dialog, which
+            // can't draw at all, shows its dialog this way too.
+            self.page_bounds.set(bounds);
+            self.presenter.borrow_mut().apply_size();
         }
     }
 

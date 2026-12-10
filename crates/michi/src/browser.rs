@@ -521,6 +521,26 @@ impl Browser {
                 DispatchEventResult { propagate: false, default_prevented: true }
             })?;
         }
+        // The full screen notice shows above everything else.
+        let notice = match fullscreen::notice_surface(&composition, display, popup_surface.id()) {
+            Ok(notice) => {
+                // It sits over the page: what the pointer does there is the
+                // page's.
+                let current = current.clone();
+                let page_bounds = page_bounds.clone();
+                composition.on_input(notice.surface_id(), move |input| {
+                    if let Some(page) = current.borrow().as_ref() {
+                        forward_pointer(page, page_bounds.get(), input);
+                    }
+                    DispatchEventResult { propagate: false, default_prevented: true }
+                })?;
+                Some(notice)
+            }
+            Err(error) => {
+                log::warn!("no full screen notice: {error:#}");
+                None
+            }
+        };
         drop(composition);
         let ext = extensions::Extensions::new(
             popup_surface,
@@ -598,7 +618,7 @@ impl Browser {
             prompts: Vec::new(),
             dialogs: Default::default(),
             dialog_focus: cx.focus_handle(),
-            fullscreen: Default::default(),
+            fullscreen: fullscreen::FullscreenState::new(notice),
             date_picker: None,
             date_focus: cx.focus_handle(),
             answers: Rc::default(),

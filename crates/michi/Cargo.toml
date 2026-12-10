@@ -23,6 +23,8 @@ serde_json.workspace = true
 # ureq's default of aws-lc, which would build a second crypto library in C.
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# Draws the full screen notice. GPUI already builds it, with these features.
+cosmic-text = "0.19"
 image = { version = "0.25", default-features = false, features = ["png"] }
 log.workspace = true
 env_logger.workspace = true
