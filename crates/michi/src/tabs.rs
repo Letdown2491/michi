@@ -146,6 +146,8 @@ pub struct PageLinks {
     pub search: Option<Link>,
     /// Whether the page looks like an article, for the reading view.
     pub article: bool,
+    /// Whether the page is itself a feed, for the feed view.
+    pub feed: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Deserialize)]
@@ -163,6 +165,7 @@ impl PageLinks {
     /// it shows only while typing.
     pub fn is_empty(&self) -> bool {
         !self.article
+            && !self.feed
             && self.next.is_none()
             && self.prev.is_none()
             && self.up.is_none()
@@ -221,6 +224,19 @@ pub const LINKS_SCRIPT: &str = concat!(
     include_str!("../assets/reader/Readability-readerable.js"),
     r#"
 (() => {
+  // A feed opened in the tab: RSS, RSS 1.0, Atom or JSON Feed.
+  const isFeed = () => {
+    const type = (document.contentType || "").toLowerCase(), root = document.documentElement;
+    if (type.includes("xml") && root) {
+      return root.localName === "rss" || root.localName === "RDF"
+        || (root.localName === "feed" && root.namespaceURI === "http://www.w3.org/2005/Atom");
+    }
+    if (type.includes("json")) {
+      try { return /^https?:\/\/jsonfeed\.org\/version\//.test(JSON.parse(document.body?.textContent || "").version); } catch { return false; }
+    }
+    return false;
+  };
+  if (isFeed()) return { feed: true };
   const abs = (h) => { try { return new URL(h, document.baseURI).href; } catch { return null; } };
   const ok = (u) => u && /^https?:/.test(u);
   const text = (e) => (e.getAttribute("title") || e.textContent || "").trim().replace(/\s+/g, " ").slice(0, 80);

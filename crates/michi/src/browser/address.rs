@@ -211,8 +211,13 @@ impl Browser {
         };
         let icon = |path: &'static str| svg().path(path).size(px(16.)).text_color(rgb(STATUS));
         let mut row = div().flex().items_center().gap(px(2.));
-        if links.article || reading {
-            let label = if reading { "Leave reading view (Ctrl+Alt+R)" } else { "Reading view (Ctrl+Alt+R)" };
+        if links.article || links.feed || reading {
+            let label = match (links.feed, reading) {
+                (true, true) => "Show the feed's source (Ctrl+Alt+R)",
+                (true, false) => "Show the feed's stories (Ctrl+Alt+R)",
+                (false, true) => "Leave reading view (Ctrl+Alt+R)",
+                (false, false) => "Reading view (Ctrl+Alt+R)",
+            };
             row = row.child(
                 div()
                     .id("page-reading")

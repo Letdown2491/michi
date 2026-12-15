@@ -51,7 +51,7 @@ struct Next<'a> {
     title: &'a str,
 }
 
-fn escape(text: &str) -> String {
+pub(super) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -152,13 +152,16 @@ impl Browser {
             if let Some(page) = tab.page.clone() {
                 page.load_uri(&uri);
             }
-            if let Some(host) = host {
+            // A feed's source is shown only this once.
+            if let Some(host) = host.filter(|_| !tab.links.feed) {
                 crate::sites::update(cx, |sites| sites.set_reading(&host, false));
             }
             cx.notify();
             return;
         }
-        if tab.links.article {
+        if tab.links.feed {
+            self.show_feed(id, cx);
+        } else if tab.links.article {
             if let Some(host) = host {
                 crate::sites::update(cx, |sites| sites.set_reading(&host, true));
             }
@@ -199,9 +202,16 @@ impl Browser {
 
     /// Once a page's links are read: an article opens in the reading view
     /// when it's the next page of one read there, or on a site whose
-    /// articles open there, which also brings Back to it there.
+    /// articles open there, which also brings Back to it there. A feed
+    /// always opens in the feed view.
     pub(super) fn keep_reading(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(tab) = self.tab_mut(id) else { return };
+        if tab.links.feed {
+            if tab.reading.is_none() {
+                self.show_feed(id, cx);
+            }
+            return;
+        }
         let next = tab.read_next.take();
         if tab.reading.is_some() || !tab.links.article {
             return;

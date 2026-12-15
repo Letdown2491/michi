@@ -29,6 +29,7 @@ mod control;
 mod date_picker;
 mod downloads;
 mod extensions;
+mod feed;
 mod find_bar;
 mod fullscreen;
 mod history_page;
