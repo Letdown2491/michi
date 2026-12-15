@@ -26,8 +26,12 @@ anyhow = "1"
 strip = true
 
 # Builds to publish (`cargo build --profile dist`) also optimize across
-# crates: 39 MB, but a full build takes about 10 minutes.
+# crates, and for size: 30 MB, against 41 MB optimized for speed, with no
+# difference in memory or CPU in dev/bench/bench.py (15 December 2026). WebKit
+# does the heavy work, and Michi's code mapped into memory shrinks with it. A
+# full build takes about 10 minutes.
 [profile.dist]
 inherits = "release"
+opt-level = "s"
 lto = "fat"
 codegen-units = 1
