@@ -1,0 +1,30 @@
+{
+  "one": {
+    "window_s": 1.5,
+    "peak_mb": 550,
+    "end_mb": 450,
+    "idle_cpu_pct": 25,
+    "written_mb": 20,
+    "processes": 6,
+    "quit_s": 1.0,
+    "binary_mb": 35
+  },
+  "five": {
+    "window_s": 2.0,
+    "peak_mb": 1500,
+    "end_mb": 1200,
+    "idle_cpu_pct": 36,
+    "written_mb": 100,
+    "processes": 12,
+    "quit_s": 1.0
+  },
+  "ten": {
+    "window_s": 2.0,
+    "peak_mb": 2100,
+    "end_mb": 1200,
+    "idle_cpu_pct": 36,
+    "written_mb": 130,
+    "processes": 20,
+    "quit_s": 1.0
+  }
+}
