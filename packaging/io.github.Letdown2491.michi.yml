@@ -3,7 +3,6 @@ runtime: org.freedesktop.Platform
 runtime-version: "26.08"
 sdk: org.freedesktop.Sdk
 sdk-extensions:
-  - org.freedesktop.Sdk.Extension.rust-stable
   # libclang, for xkbcommon-sys's bindings
   - org.freedesktop.Sdk.Extension.llvm23
 default-branch: stable
@@ -93,6 +92,9 @@ modules:
       # Debug information would make the build several times larger and
       # slower; Michi's own release builds leave symbols out too.
       no-debuginfo: true
+      # Without debug information flatpak-builder doesn't strip by itself,
+      # and the symbol tables alone are about 43 MB.
+      strip: true
       cflags: -O2 -pipe
       cflags-override: true
       cxxflags: -O2 -pipe
@@ -120,8 +122,8 @@ modules:
       - -DDBUS_PROXY_EXECUTABLE=/usr/bin/xdg-dbus-proxy
     sources:
       - type: archive
-        url: https://wpewebkit.org/releases/wpewebkit-2.54.4.tar.xz
-        sha256: 1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+        url: https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz
+        sha256: f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c
 
   - name: michi
     buildsystem: simple
@@ -146,13 +148,6 @@ modules:
       - install -Dm644 packaging/io.github.Letdown2491.michi.png "${FLATPAK_DEST}/share/icons/hicolor/512x512/apps/io.github.Letdown2491.michi.png"
       - install -Dm644 LICENSE "${FLATPAK_DEST}/share/licenses/io.github.Letdown2491.michi/LICENSE"
       - install -Dm644 THIRD-PARTY-NOTICES.md "${FLATPAK_DEST}/share/licenses/io.github.Letdown2491.michi/THIRD-PARTY-NOTICES.md"
-      # WebKit is built without debug information, which also stops
-      # flatpak-builder from stripping it, so its symbol tables (about 43 MB)
-      # are dropped here. Move this to the wpewebkit module (strip: true) the
-      # next time WebKit has to be rebuilt anyway.
-      # Earlier modules' files can be replaced but not changed in place.
-      - for f in "${FLATPAK_DEST}"/lib/libWPEWebKit-2.0.so.*.*.* "${FLATPAK_DEST}"/lib/libwoff2*.so.*.*.* "${FLATPAK_DEST}"/libexec/wpe-webkit-2.0/*;
-        do strip --strip-unneeded -o "$f.stripped" "$f" && chmod --reference="$f" "$f.stripped" && mv -f "$f.stripped" "$f"; done
       # The licences of the libraries built above that ship with Michi.
       # They're copied here, not in those modules, so changing this doesn't
       # rebuild WebKit.
@@ -175,8 +170,8 @@ modules:
         sha256: cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
         dest: rust-dist
       - type: archive
-        url: https://wpewebkit.org/releases/wpewebkit-2.54.4.tar.xz
-        sha256: 1c26f099933666c14a87424907a67b0cb08263e8ea7c7065af644817c05051f7
+        url: https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz
+        sha256: f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c
         dest: webkit-source
       - type: archive
         url: https://github.com/google/woff2/archive/refs/tags/v1.0.3.tar.gz

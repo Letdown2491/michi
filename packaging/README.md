@@ -10,7 +10,6 @@ One time, on the host:
 flatpak install -y flathub \
   org.freedesktop.Platform//26.08 \
   org.freedesktop.Sdk//26.08 \
-  org.freedesktop.Sdk.Extension.rust-stable//26.08 \
   org.freedesktop.Sdk.Extension.llvm23//26.08 \
   org.flatpak.Builder
 ```

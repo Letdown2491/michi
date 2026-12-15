@@ -62,7 +62,6 @@ You'll need [Flatpak](https://flatpak.org/setup/) and the Flathub remote, and th
 ```sh
 flatpak install -y flathub org.flatpak.Builder \
   org.freedesktop.Sdk//26.08 \
-  org.freedesktop.Sdk.Extension.rust-stable//26.08 \
   org.freedesktop.Sdk.Extension.llvm23//26.08
 
 git clone https://github.com/Letdown2491/michi.git
