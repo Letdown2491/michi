@@ -13,9 +13,9 @@ control = ["michi-engine/control"]
 
 [dependencies]
 michi-engine = { path = "../michi-engine" }
-gpui = { package = "gpui-fast", version = "0.1.22" }
-gpui_platform = { package = "gpui-fast-platform", version = "0.1.22", features = ["wayland"] }
-gpui-kit = { version = "0.13", default-features = false, features = ["gpui-fast", "component", "assets"] }
+gpui = { package = "gpui-fast", version = "0.1.23" }
+gpui_platform = { package = "gpui-fast-platform", version = "0.1.23", features = ["wayland"] }
+gpui-kit = { version = "1.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
 glib.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -481,6 +481,8 @@ impl Browser {
                         let notches = match e.delta {
                             ScrollDelta::Lines(d) => d.y,
                             ScrollDelta::Pixels(d) => f32::from(d.y) / 50.,
+                            // A page at a time: a notch each.
+                            ScrollDelta::Pages(d) => d.y.signum(),
                         };
                         gestures.add_zoom(notches);
                         return handled;
@@ -1735,6 +1737,11 @@ fn forward_pointer(page: &Page, bounds: Bounds<Pixels>, input: &PlatformInput) {
                     michi_engine::ScrollDelta::Pixels(f32::from(d.x) as f64, f32::from(d.y) as f64)
                 }
                 ScrollDelta::Lines(d) => michi_engine::ScrollDelta::Lines(d.x as f64, d.y as f64),
+                // GPUI's pages are the page's own width and height.
+                ScrollDelta::Pages(d) => michi_engine::ScrollDelta::Pixels(
+                    (d.x * f32::from(bounds.size.width)) as f64,
+                    (d.y * f32::from(bounds.size.height)) as f64,
+                ),
             };
             page.scroll(delta, x, y, modifiers(&e.modifiers));
         }

@@ -76,13 +76,13 @@ limitations under the License.
 
 | Crate | Version | Licence | Texts |
 |---|---|---|---|
-| accesskit | 0.24.1 | MIT | [f431070ea372](#text-f431070ea372) |
-| accesskit_atspi_common | 0.19.1 | MIT | [336e5f8b3c3e](#text-336e5f8b3c3e) |
-| accesskit_consumer | 0.38.0 | MIT | [182c447bbfd0](#text-182c447bbfd0) |
-| accesskit_unix | 0.22.1 | MIT | [ccba3d32a79a](#text-ccba3d32a79a) |
+| accesskit | 0.25.2 | MIT | [f431070ea372](#text-f431070ea372) |
+| accesskit_atspi_common | 0.21.2 | MIT | [336e5f8b3c3e](#text-336e5f8b3c3e) |
+| accesskit_consumer | 0.39.3 | MIT | [182c447bbfd0](#text-182c447bbfd0) |
+| accesskit_unix | 0.24.2 | MIT | [ccba3d32a79a](#text-ccba3d32a79a) |
 | addr2line | 0.27.1 | MIT | [288ceccbec5d](#text-288ceccbec5d) |
 | adler2 | 2.0.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| aes | 0.8.4 | MIT | [33e996382660](#text-33e996382660) |
+| aes | 0.9.4 | MIT | [fc794e17e5ea](#text-fc794e17e5ea) |
 | aho-corasick | 1.1.5 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | aligned | 0.4.3 | MIT | [8adee6e9dc6d](#text-8adee6e9dc6d) |
 | aligned-vec | 0.6.4 | MIT | [f3d5a6ab65e6](#text-f3d5a6ab65e6) |
@@ -101,6 +101,7 @@ limitations under the License.
 | as-slice | 0.2.1 | MIT | [42926e590380](#text-42926e590380) |
 | ash | 0.38.0+1.3.281 | MIT | [14bcf8625560](#text-14bcf8625560) |
 | ashpd | 0.13.13 | MIT | [28f22dc50ebc](#text-28f22dc50ebc) |
+| ashpd | 0.14.3 | MIT | [28f22dc50ebc](#text-28f22dc50ebc) |
 | async-broadcast | 0.7.2 | MIT | [48d36a6709db](#text-48d36a6709db) |
 | async-channel | 2.5.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-executor | 1.14.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -123,15 +124,14 @@ limitations under the License.
 | backtrace | 0.3.77 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
 | base62 | 2.2.6 | MIT | [0916878bd093](#text-0916878bd093) |
 | base64 | 0.23.1 | MIT | [2ff8d9734312](#text-2ff8d9734312) |
-| bit-set | 0.10.0 | MIT | [bfa628d75499](#text-bfa628d75499) |
-| bit-vec | 0.9.1 | MIT | [4c4e6eed8b86](#text-4c4e6eed8b86) |
+| bit-set | 0.11.1 | MIT | [4c4e6eed8b86](#text-4c4e6eed8b86) |
+| bit-vec | 0.10.2 | MIT | [4c4e6eed8b86](#text-4c4e6eed8b86) |
 | bit_field | 0.10.4 | MIT | [3e772b508808](#text-3e772b508808) |
 | bitflags | 1.3.2 | MIT | [14435fbcd271](#text-14435fbcd271) |
 | bitflags | 2.13.2 | MIT | [14435fbcd271](#text-14435fbcd271) |
 | bitstream-io | 4.10.0 | MIT | [39cf2da102e4](#text-39cf2da102e4) |
-| block-buffer | 0.10.4 | MIT | [5ff5253f2cb9](#text-5ff5253f2cb9) |
 | block-buffer | 0.12.2 | MIT | [775a3e20a9af](#text-775a3e20a9af) |
-| block-padding | 0.3.3 | MIT | [5ff5253f2cb9](#text-5ff5253f2cb9) |
+| block-padding | 0.4.2 | MIT | [775a3e20a9af](#text-775a3e20a9af) |
 | blocking | 1.7.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | bstr | 1.14.0 | MIT | [8649bf6c5eca](#text-8649bf6c5eca), [ffea24dba8d2](#text-ffea24dba8d2) |
 | bumpalo | 3.20.4 | MIT | [5662394bebb1](#text-5662394bebb1) |
@@ -142,9 +142,10 @@ limitations under the License.
 | bytes | 1.12.2 | MIT | [51f778ffff2c](#text-51f778ffff2c) |
 | calloop | 0.14.5 | MIT | [13c0147abe1c](#text-13c0147abe1c) |
 | calloop-wayland-source | 0.4.1 | MIT | [e7ed841a425b](#text-e7ed841a425b) |
-| cbc | 0.1.2 | MIT | [f3bd9e2e7745](#text-f3bd9e2e7745) |
+| cbc | 0.2.1 | MIT | [f3bd9e2e7745](#text-f3bd9e2e7745) |
 | cfg-if | 1.0.5 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
-| cipher | 0.4.4 | MIT | [92f01fc7ca90](#text-92f01fc7ca90) |
+| cipher | 0.5.2 | MIT | [28afb21f14a0](#text-28afb21f14a0) |
+| cmov | 0.5.4 | MIT | [a1aa15c3898d](#text-a1aa15c3898d) |
 | codespan-reporting | 0.13.1 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
 | color_quant | 1.1.0 | MIT | [a24abca538cd](#text-a24abca538cd) |
 | colorchoice | 1.0.6 | MIT | [4498464c2864](#text-4498464c2864) |
@@ -155,18 +156,17 @@ limitations under the License.
 | core_detect | 1.0.0 | MIT | [57895cdbc8fe](#text-57895cdbc8fe) |
 | core_maths | 0.1.1 | MIT | [9ebf8c4cc0b7](#text-9ebf8c4cc0b7) |
 | cosmic-text | 0.19.0 | MIT | [1c8b217734ab](#text-1c8b217734ab) |
-| cpufeatures | 0.2.17 | MIT | [6334e52844d6](#text-6334e52844d6) |
+| cpubits | 0.1.1 | MIT | [34a493355890](#text-34a493355890) |
 | cpufeatures | 0.3.1 | MIT | [ea753cf1e3ec](#text-ea753cf1e3ec) |
 | crc32fast | 1.5.6 | MIT | [9599127e421e](#text-9599127e421e) |
 | crossbeam-deque | 0.8.8 | MIT | [5a7d13c6710c](#text-5a7d13c6710c) |
 | crossbeam-epoch | 0.9.21 | MIT | [5a7d13c6710c](#text-5a7d13c6710c) |
 | crossbeam-utils | 0.8.23 | MIT | [5a7d13c6710c](#text-5a7d13c6710c) |
-| crypto-common | 0.1.7 | MIT | [692b1604961d](#text-692b1604961d) |
 | crypto-common | 0.2.2 | MIT | [dec912e37f88](#text-dec912e37f88) |
+| ctutils | 0.4.9 | MIT | [44924708b169](#text-44924708b169) |
 | data-url | 0.3.2 | MIT | [7a8093fb4a93](#text-7a8093fb4a93) |
 | derive_more | 2.1.1 | MIT | [4a4d43f3f90d](#text-4a4d43f3f90d) |
 | derive_more-impl | 2.1.1 | MIT | [4a4d43f3f90d](#text-4a4d43f3f90d) |
-| digest | 0.10.7 | MIT | [9c5127ab88e8](#text-9c5127ab88e8) |
 | digest | 0.11.3 | MIT | [c8d7f4fd612a](#text-c8d7f4fd612a) |
 | dirs | 5.0.1 | MIT | [f25a5b606859](#text-f25a5b606859) |
 | dirs | 6.0.0 | MIT | [f25a5b606859](#text-f25a5b606859) |
@@ -192,7 +192,7 @@ limitations under the License.
 | equator-macro | 0.4.2 | MIT | [fcda9ee8d6c9](#text-fcda9ee8d6c9) |
 | equivalent | 1.0.3 | MIT | [4428cd87371a](#text-4428cd87371a) |
 | errno | 0.3.15 | MIT | [7f91c2a4eddb](#text-7f91c2a4eddb) |
-| etagere | 0.2.15 | MIT | [f4a78942160e](#text-f4a78942160e) |
+| etagere | 0.3.1 | MIT | [f4a78942160e](#text-f4a78942160e) |
 | euclid | 0.22.14 | MIT | [537db9073524](#text-537db9073524), [3bfacc197ff2](#text-3bfacc197ff2) |
 | event-listener | 5.4.2 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | event-listener-strategy | 0.5.4 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -227,7 +227,6 @@ limitations under the License.
 | futures-sink | 0.3.34 | MIT | [b420d8add23b](#text-b420d8add23b) |
 | futures-task | 0.3.34 | MIT | [b420d8add23b](#text-b420d8add23b) |
 | futures-util | 0.3.34 | MIT | [b420d8add23b](#text-b420d8add23b) |
-| generic-array | 0.14.7 | MIT | [ad4fcfaf8d5b](#text-ad4fcfaf8d5b) |
 | getrandom | 0.2.17 | MIT | [478d530cbce7](#text-478d530cbce7) |
 | getrandom | 0.3.4 | MIT | [73af2019a565](#text-73af2019a565) |
 | getrandom | 0.4.4 | MIT | [94b1870d380c](#text-94b1870d380c) |
@@ -240,27 +239,27 @@ limitations under the License.
 | glob | 0.3.4 | MIT | [14435fbcd271](#text-14435fbcd271) |
 | globset | 0.4.22 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | globwalk | 0.8.1 | MIT | [3234ac558162](#text-3234ac558162) |
-| glow | 0.17.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| glow | 0.18.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | gobject-sys | 0.22.9 | MIT | [21a2121221d2](#text-21a2121221d2) |
 | gpu-allocator | 0.28.0 | MIT | [ad41be6cc653](#text-ad41be6cc653) |
-| gpui-base | 0.13.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-component | 0.13.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-component-macros | 0.13.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-fast | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-linux | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-macros | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-platform | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-scheduler | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-wgpu | 0.1.22 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-kit | 0.13.0 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
-| gpui-kit-assets | 0.13.0 | Apache-2.0 | [ee35498e6684](#text-ee35498e6684), [283ea6cc2997](#text-283ea6cc2997) |
-| gpui-pre-derive-refineable | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-http-client | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui-base | 1.0.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-component | 1.0.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-component-macros | 1.0.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-fast | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-linux | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-macros | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-platform | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-scheduler | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-wgpu | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-kit | 1.0.0 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
+| gpui-kit-assets | 1.0.0 | Apache-2.0 | [ee35498e6684](#text-ee35498e6684), [283ea6cc2997](#text-283ea6cc2997) |
 | gpui-pre-macros | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-refineable | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-shared-string | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-sum-tree | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
-| gpui-pre-util | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui_derive_refineable | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui_http_client | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui_refineable | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui_shared_string | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui_sum_tree | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
+| gpui_util | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
 | granit-parser | 1.3.0 | MIT | [e18bcd13f585](#text-e18bcd13f585) |
 | half | 2.7.1 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | harfrust | 0.12.0 | MIT | [31b628c2f6d7](#text-31b628c2f6d7) |
@@ -272,8 +271,8 @@ limitations under the License.
 | heapless | 0.9.4 | MIT | [8adee6e9dc6d](#text-8adee6e9dc6d) |
 | heck | 0.5.0 | MIT | [033a9383ff21](#text-033a9383ff21) |
 | hex | 0.4.3 | MIT | [9dde4a6ad496](#text-9dde4a6ad496) |
-| hkdf | 0.12.4 | MIT | [2ab57d98da83](#text-2ab57d98da83) |
-| hmac | 0.12.1 | MIT | [9c5127ab88e8](#text-9c5127ab88e8) |
+| hkdf | 0.13.0 | MIT | [2ab57d98da83](#text-2ab57d98da83) |
+| hmac | 0.13.0 | MIT | [9c5127ab88e8](#text-9c5127ab88e8) |
 | html5ever | 0.27.0 | MIT | [35af0fd88338](#text-35af0fd88338) |
 | http | 1.6.0 | MIT | [f47894ff9c86](#text-f47894ff9c86) |
 | http-body | 1.1.0 | MIT | [57f841bc9767](#text-57f841bc9767) |
@@ -300,8 +299,7 @@ limitations under the License.
 | indexmap | 2.14.2 | MIT | [4f2ac128e429](#text-4f2ac128e429) |
 | inotify | 0.11.5 | ISC | [f68878c9ca61](#text-f68878c9ca61) |
 | inotify-sys | 0.1.8 | ISC | [f68878c9ca61](#text-f68878c9ca61) |
-| inout | 0.1.4 | MIT | [71366a4092ad](#text-71366a4092ad) |
-| instant | 0.1.13 | BSD-3-Clause | [e98cbfde5298](#text-e98cbfde5298) |
+| inout | 0.2.6 | MIT | [13ec53eb1d4d](#text-13ec53eb1d4d) |
 | inventory | 0.3.25 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | is-docker | 0.2.0 | MIT | [d9da1a97dd07](#text-d9da1a97dd07) |
 | is-wsl | 0.4.0 | MIT | [d9da1a97dd07](#text-d9da1a97dd07) |
@@ -331,11 +329,13 @@ limitations under the License.
 | lyon_geom | 1.0.20 | MIT | [9d5b37aa57c3](#text-9d5b37aa57c3) |
 | lyon_path | 1.0.19 | MIT | [1749b72e3795](#text-1749b72e3795) |
 | mac | 0.1.1 | MIT | [f9fda93f74d6](#text-f9fda93f74d6) |
+| macro_rules_attribute | 0.2.3 | MIT | [87bdea8dbd05](#text-87bdea8dbd05) |
+| macro_rules_attribute-proc_macro | 0.2.3 | MIT | [87bdea8dbd05](#text-87bdea8dbd05) |
 | markdown | 1.0.0 | MIT | [8885adee5b78](#text-8885adee5b78) |
 | markup5ever | 0.12.1 | MIT | [35af0fd88338](#text-35af0fd88338) |
 | markup5ever_rcdom | 0.3.0 | MIT | [35af0fd88338](#text-35af0fd88338) |
 | maybe-rayon | 0.1.1 | MIT | [0492c8a4e61d](#text-0492c8a4e61d) |
-| md-5 | 0.10.6 | MIT | [4031faf6212e](#text-4031faf6212e) |
+| md-5 | 0.11.0 | MIT | [535a6aa345e8](#text-535a6aa345e8) |
 | memchr | 2.8.4 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | memmap2 | 0.9.12 | MIT | [c18ee669bac9](#text-c18ee669bac9) |
 | mime | 0.3.18 | MIT | [a302dc760d97](#text-a302dc760d97) |
@@ -347,8 +347,8 @@ limitations under the License.
 | multiversion | 0.8.1 | MIT | [309a4d30eeef](#text-309a4d30eeef) |
 | multiversion-macros | 0.8.1 | MIT | [309a4d30eeef](#text-309a4d30eeef) |
 | multiversion_no_op | 1.0.0 | MIT | [e08d6d9195b9](#text-e08d6d9195b9), [7dc2f6402447](#text-7dc2f6402447) |
-| naga | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
-| naga-types | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
+| naga | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
+| naga-types | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
 | new_debug_unreachable | 1.0.6 | MIT | [42d8a095dbff](#text-42d8a095dbff) |
 | no_std_io2 | 0.9.4 | MIT | [8b36c5b71ae0](#text-8b36c5b71ae0) |
 | nohash-hasher | 0.2.0 | MIT | [53df29ad4e72](#text-53df29ad4e72) |
@@ -370,7 +370,7 @@ limitations under the License.
 | num_cpus | 1.17.0 | MIT | [8502803cebb3](#text-8502803cebb3) |
 | object | 0.40.0 | MIT | [3526044d67fd](#text-3526044d67fd) |
 | once_cell | 1.21.4 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| oo7 | 0.6.0 | MIT | [2959c6c0f2ea](#text-2959c6c0f2ea) |
+| oo7 | 0.7.3 | MIT | [2959c6c0f2ea](#text-2959c6c0f2ea) |
 | open | 5.4.5 | MIT | [c3ca23514163](#text-c3ca23514163) |
 | option-ext | 0.2.0 | MPL-2.0 | [fb72181dd024](#text-fb72181dd024) |
 | ordered-float | 5.5.1 | MIT | [42d8a095dbff](#text-42d8a095dbff) |
@@ -380,16 +380,17 @@ limitations under the License.
 | parking_lot_core | 0.9.12 | MIT | [8d1f81ea4e87](#text-8d1f81ea4e87) |
 | paste | 1.0.15 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | pastey | 0.1.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| pastey | 0.2.3 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | pathfinder_geometry | 0.5.1 | MIT | [ecb88a7cfacb](#text-ecb88a7cfacb) |
 | pathfinder_simd | 0.5.7 | MIT | [9411baac910c](#text-9411baac910c) |
-| pbkdf2 | 0.12.2 | MIT | [d1fd0ccf6437](#text-d1fd0ccf6437) |
+| pbkdf2 | 0.13.0 | MIT | [d1fd0ccf6437](#text-d1fd0ccf6437) |
 | percent-encoding | 2.3.2 | MIT | [7a8093fb4a93](#text-7a8093fb4a93) |
 | phf | 0.11.3 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
-| phf | 0.13.1 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
-| phf_generator | 0.13.1 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
-| phf_macros | 0.13.1 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
+| phf | 0.14.0 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
+| phf_generator | 0.14.0 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
+| phf_macros | 0.14.0 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
 | phf_shared | 0.11.3 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
-| phf_shared | 0.13.1 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
+| phf_shared | 0.14.0 | MIT | [ec5d7c323662](#text-ec5d7c323662) |
 | pico-args | 0.5.0 | MIT | [426cb3e489bc](#text-426cb3e489bc) |
 | pin-project | 1.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | pin-project-internal | 1.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -397,7 +398,7 @@ limitations under the License.
 | piper | 0.2.5 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | png | 0.18.1 | MIT | [80cdd90699e4](#text-80cdd90699e4) |
 | polling | 3.12.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| pollster | 0.4.0 | MIT | [d495abbfe409](#text-d495abbfe409) |
+| pollster | 1.0.3 | MIT | [d495abbfe409](#text-d495abbfe409) |
 | polycool | 0.4.0 | MIT | [0e297345cbd9](#text-0e297345cbd9) |
 | potential_utf | 0.1.6 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | ppv-lite86 | 0.2.21 | MIT | [b2a541f10560](#text-b2a541f10560) |
@@ -412,12 +413,9 @@ limitations under the License.
 | quick-error | 2.0.1 | MIT | [cf798811e9a0](#text-cf798811e9a0) |
 | quick-xml | 0.41.0 | MIT | [12bfa73c9eac](#text-12bfa73c9eac) |
 | quote | 1.0.47 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| rand | 0.8.8 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
 | rand | 0.9.5 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
-| rand_chacha | 0.3.1 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
 | rand_chacha | 0.9.0 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
 | rand_core | 0.10.1 | MIT | [c9027c55c930](#text-c9027c55c930), [704f0e5f1c84](#text-704f0e5f1c84) |
-| rand_core | 0.6.4 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
 | rand_core | 0.9.5 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
 | rangemap | 1.9.0 | MIT | [d67de7009d65](#text-d67de7009d65) |
 | rav1e | 0.8.1 | BSD-2-Clause | [c0333bf27066](#text-c0333bf27066) |
@@ -472,7 +470,6 @@ limitations under the License.
 | serde_spanned | 0.6.9 | MIT | [4498464c2864](#text-4498464c2864) |
 | serde_urlencoded | 0.7.1 | MIT | [b5dae9532426](#text-b5dae9532426) |
 | sha1_smol | 1.0.1 | BSD-3-Clause | [f7f7242d53eb](#text-f7f7242d53eb) |
-| sha2 | 0.10.9 | MIT | [4031faf6212e](#text-4031faf6212e) |
 | sha2 | 0.11.3 | MIT | [535a6aa345e8](#text-535a6aa345e8) |
 | shellexpand | 3.1.2 | MIT | [a06b0bda1e40](#text-a06b0bda1e40) |
 | signal-hook-registry | 1.4.9 | MIT | [aaac889d0a4a](#text-aaac889d0a4a) |
@@ -502,14 +499,12 @@ limitations under the License.
 | strum | 0.28.0 | MIT | [26da0e99dd33](#text-26da0e99dd33) |
 | strum_macros | 0.28.0 | MIT | [26da0e99dd33](#text-26da0e99dd33) |
 | subtle | 2.6.1 | BSD-3-Clause | [24fa06d8eae3](#text-24fa06d8eae3) |
-| svg_fmt | 0.4.5 | MIT | [48c83e39454b](#text-48c83e39454b) |
 | svgtypes | 0.16.2 | MIT | [0b3a181cccee](#text-0b3a181cccee) |
 | swash | 0.2.10 | MIT | [122dadfc2eb4](#text-122dadfc2eb4) |
 | syn | 2.0.119 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | syn | 3.0.10 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | synstructure | 0.14.0 | MIT | [3a036676ec8c](#text-3a036676ec8c) |
 | sys-locale | 0.3.2 | MIT | [29243dcc52a7](#text-29243dcc52a7) |
-| sysinfo | 0.31.4 | MIT | [0c19d7104c50](#text-0c19d7104c50) |
 | taffy | 0.16.1 | MIT | [dba4b68e642b](#text-dba4b68e642b) |
 | target-features | 0.1.6 | MIT | [b20ec547bed8](#text-b20ec547bed8) |
 | tendril | 0.4.3 | MIT | [dfa7fbad0178](#text-dfa7fbad0178) |
@@ -523,6 +518,7 @@ limitations under the License.
 | tiny-skia-path | 0.12.0 | BSD-3-Clause | [b6300e2c10f1](#text-b6300e2c10f1) |
 | tinystr | 0.8.5 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | tinyvec | 1.13.3 | MIT | [bccaa8b6c09f](#text-bccaa8b6c09f) |
+| tokio | 1.54.1 | MIT | [3e1bef82aa0d](#text-3e1bef82aa0d) |
 | toml | 0.8.23 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_datetime | 0.6.11 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
@@ -575,22 +571,21 @@ limitations under the License.
 | web-time | 1.1.0 | MIT | [32ae0b6c9e4c](#text-32ae0b6c9e4c) |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | [d30183ec6610](#text-d30183ec6610) |
 | weezl | 0.1.12 | MIT | [603c83c4c200](#text-603c83c4c200) |
-| wgpu | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
-| wgpu-core | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
-| wgpu-core-deps-windows-linux-android | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
-| wgpu-hal | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
-| wgpu-naga-bridge | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
-| wgpu-types | 30.0.2 | MIT | [359c5310b394](#text-359c5310b394) |
+| wgpu | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
+| wgpu-core | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
+| wgpu-core-deps-linux-android-bsd | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
+| wgpu-hal | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
+| wgpu-naga-bridge | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
+| wgpu-sync | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
+| wgpu-types | 31.0.1 | MIT | [6ad3b678bf7e](#text-6ad3b678bf7e) |
 | winnow | 0.7.15 | MIT | [8793aa4141de](#text-8793aa4141de) |
 | winnow | 1.0.5 | MIT | [8793aa4141de](#text-8793aa4141de) |
 | wpe-jsc-sys | 2.54.3 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | wpe-platform-sys | 2.54.3 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | wpe-webkit-sys | 2.54.3 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | writeable | 0.6.4 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
-| x11 | 2.21.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| xcb | 1.7.1 | MIT | [a1ac52c43da8](#text-a1ac52c43da8) |
 | xcursor | 0.3.12 | MIT | [a946b53db313](#text-a946b53db313) |
-| xkbcommon | 0.8.0 | MIT | [9fc7dc87fb29](#text-9fc7dc87fb29) |
+| xkbcommon | 0.9.0 | MIT | [9fc7dc87fb29](#text-9fc7dc87fb29) |
 | xkbcommon-sys | 1.4.1 | WTFPL | [4862b93f2227](#text-4862b93f2227) |
 | xkeysym | 0.2.1 | MIT | [cfbf6a2ee585](#text-cfbf6a2ee585) |
 | xml5ever | 0.18.1 | MIT | [35af0fd88338](#text-35af0fd88338) |
@@ -612,7 +607,6 @@ limitations under the License.
 | zbus_xml | 5.2.1 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zcheapstr | 1.4.0 | MIT | [36c68b249eb6](#text-36c68b249eb6) |
 | zed-font-kit | 0.14.1-zed | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| zed-scap | 0.0.8-zed | MIT | [cd2b1c388d0d](#text-cd2b1c388d0d) |
 | zeno | 0.3.3 | MIT | [122dadfc2eb4](#text-122dadfc2eb4) |
 | zerocopy | 0.8.66 | MIT | [a03d4daa4f46](#text-a03d4daa4f46) |
 | zerocopy-derive | 0.8.66 | MIT | [a03d4daa4f46](#text-a03d4daa4f46) |
@@ -623,6 +617,8 @@ limitations under the License.
 | zerotrie | 0.2.5 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | zerovec | 0.11.9 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | zerovec-derive | 0.11.7 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
+| zgvariant | 2.0.0 | MIT | [61e232974905](#text-61e232974905) |
+| zgvariant_derive | 2.0.0 | MIT | [61e232974905](#text-61e232974905) |
 | zip | 9.9.0 | MIT | [6ac8711fb340](#text-6ac8711fb340) |
 | zlib-rs | 0.6.9 | Zlib | [1a7d409d5142](#text-1a7d409d5142) |
 | zmij | 1.0.23 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -699,11 +695,12 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-33e996382660"></a>
+<a id="text-fc794e17e5ea"></a>
 
-### 33e996382660
+### fc794e17e5ea
 
 ```text
+Copyright (c) 2018-2024 The RustCrypto Project Developers
 Copyright (c) 2018 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -1419,38 +1416,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
-<a id="text-bfa628d75499"></a>
-
-### bfa628d75499
-
-```text
-Copyright (c) 2026 The Rust Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 <a id="text-4c4e6eed8b86"></a>
 
 ### 4c4e6eed8b86
@@ -1549,38 +1514,6 @@ DEALINGS IN THE SOFTWARE.
 
 ```text
 Copyright (c) 2017 Brian Langenberger
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
-<a id="text-5ff5253f2cb9"></a>
-
-### 5ff5253f2cb9
-
-```text
-Copyright (c) 2018-2019 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -1847,12 +1780,44 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-92f01fc7ca90"></a>
+<a id="text-28afb21f14a0"></a>
 
-### 92f01fc7ca90
+### 28afb21f14a0
 
 ```text
-Copyright (c) 2016-2020 RustCrypto Developers
+Copyright (c) 2016-2025 RustCrypto Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+<a id="text-a1aa15c3898d"></a>
+
+### a1aa15c3898d
+
+```text
+Copyright (c) 2022-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2446,12 +2411,12 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="text-6334e52844d6"></a>
+<a id="text-34a493355890"></a>
 
-### 6334e52844d6
+### 34a493355890
 
 ```text
-Copyright (c) 2020-2025 The RustCrypto Project Developers
+Copyright (c) 2023-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2540,12 +2505,12 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-692b1604961d"></a>
+<a id="text-dec912e37f88"></a>
 
-### 692b1604961d
+### dec912e37f88
 
 ```text
-Copyright (c) 2021 RustCrypto Developers
+Copyright (c) 2021-2026 RustCrypto Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2572,12 +2537,12 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-dec912e37f88"></a>
+<a id="text-44924708b169"></a>
 
-### dec912e37f88
+### 44924708b169
 
 ```text
-Copyright (c) 2021-2026 RustCrypto Developers
+Copyright (c) 2025-2026 The RustCrypto Project Developers
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -2662,38 +2627,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
-
-<a id="text-9c5127ab88e8"></a>
-
-### 9c5127ab88e8
-
-```text
-Copyright (c) 2017 Artyom Pavlov
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 ```
 
 <a id="text-c8d7f4fd612a"></a>
@@ -3738,34 +3671,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-```
-
-<a id="text-ad4fcfaf8d5b"></a>
-
-### ad4fcfaf8d5b
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015 Bartłomiej Kamiński
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
 ```
 
 <a id="text-478d530cbce7"></a>
@@ -4904,6 +4809,38 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
+<a id="text-9c5127ab88e8"></a>
+
+### 9c5127ab88e8
+
+```text
+Copyright (c) 2017 Artyom Pavlov
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 <a id="text-35af0fd88338"></a>
 
 ### 35af0fd88338
@@ -5024,38 +4961,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
-```
-
-<a id="text-a1aa15c3898d"></a>
-
-### a1aa15c3898d
-
-```text
-Copyright (c) 2022-2026 The RustCrypto Project Developers
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
 ```
 
 <a id="text-cde87abe221f"></a>
@@ -5223,12 +5128,12 @@ TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 
-<a id="text-71366a4092ad"></a>
+<a id="text-13ec53eb1d4d"></a>
 
-### 71366a4092ad
+### 13ec53eb1d4d
 
 ```text
-Copyright (c) 2022 The RustCrypto Project Developers
+Copyright (c) 2022-2025 The RustCrypto Project Developers
 Copyright (c) 2022 Artyom Pavlov
 
 Permission is hereby granted, free of charge, to any
@@ -5254,40 +5159,6 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
-```
-
-<a id="text-e98cbfde5298"></a>
-
-### e98cbfde5298
-
-```text
-Copyright (c) 2019, Sébastien Crozet
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the author nor the names of its contributors may be used
-   to endorse or promote products derived from this software without specific
-   prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
-ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
-WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 <a id="text-d9da1a97dd07"></a>
@@ -5867,6 +5738,34 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
 
+<a id="text-87bdea8dbd05"></a>
+
+### 87bdea8dbd05
+
+```text
+MIT License
+
+Copyright (c) 2019 Daniel Henry-Mantilla <daniel.henry.mantilla@gmail.com>
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 <a id="text-8885adee5b78"></a>
 
 ### 8885adee5b78
@@ -5924,14 +5823,15 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="text-4031faf6212e"></a>
+<a id="text-535a6aa345e8"></a>
 
-### 4031faf6212e
+### 535a6aa345e8
 
 ```text
-Copyright (c) 2006-2009 Graydon Hoare
-Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2016-2026 The RustCrypto Project Developers
 Copyright (c) 2016 Artyom Pavlov
+Copyright (c) 2009-2013 Mozilla Foundation
+Copyright (c) 2006-2009 Graydon Hoare
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -6443,14 +6343,14 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-359c5310b394"></a>
+<a id="text-6ad3b678bf7e"></a>
 
-### 359c5310b394
+### 6ad3b678bf7e
 
 ```text
 MIT License
 
-Copyright (c) 2025 The gfx-rs developers
+Copyright (c) 2026 The gfx-rs developers
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -9131,41 +9031,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-535a6aa345e8"></a>
-
-### 535a6aa345e8
-
-```text
-Copyright (c) 2016-2026 The RustCrypto Project Developers
-Copyright (c) 2016 Artyom Pavlov
-Copyright (c) 2009-2013 Mozilla Foundation
-Copyright (c) 2006-2009 Graydon Hoare
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 <a id="text-a06b0bda1e40"></a>
 
 ### a06b0bda1e40
@@ -9945,34 +9810,6 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-<a id="text-0c19d7104c50"></a>
-
-### 0c19d7104c50
-
-```text
-The MIT License (MIT)
-
-Copyright (c) 2015 Guillaume Gomez
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 <a id="text-b20ec547bed8"></a>
 
 ### b20ec547bed8
@@ -10062,6 +9899,34 @@ Permission is hereby granted, free of charge, to any person obtaining a copy of 
 The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
+<a id="text-3e1bef82aa0d"></a>
+
+### 3e1bef82aa0d
+
+```text
+MIT License
+
+Copyright (c) Tokio Contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 <a id="text-c1e08ee9a728"></a>
@@ -10677,39 +10542,6 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION
 WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-a1ac52c43da8"></a>
-
-### a1ac52c43da8
-
-```text
-Copyright (c) 2013 James Miller <james@aatch.net>
-Copyright (c) 2016-2023 Rémi Thebault <@rtbo> and many others
-
-Permission is hereby granted, free of charge, to any
-person obtaining a copy of this software and associated
-documentation files (the "Software"), to deal in the
-Software without restriction, including without
-limitation the rights to use, copy, modify, merge,
-publish, distribute, sublicense, and/or sell copies of
-the Software, and to permit persons to whom the Software
-is furnished to do so, subject to the following
-conditions:
-
-The above copyright notice and this permission notice
-shall be included in all copies or substantial portions
-of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
-TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
-PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
-SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
-CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
-OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
-IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 <a id="text-a946b53db313"></a>
 
 ### a946b53db313
@@ -10974,35 +10806,6 @@ IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 ```
 
-<a id="text-cd2b1c388d0d"></a>
-
-### cd2b1c388d0d
-
-```text
-MIT License
-
-Copyright (c) 2024 Siddharth Jha
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software").
-
-Permission to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software is only granted to those that have a higher competitive rank
-than the copyright holder in Valorant (Riot Games, 2020), subject to the following
-conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
 <a id="text-a03d4daa4f46"></a>
 
 ### a03d4daa4f46
@@ -11073,6 +10876,38 @@ DEALINGS IN THE SOFTWARE.
 
 ```text
 Copyright (c) 2019-2026 The RustCrypto Project Developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
+<a id="text-61e232974905"></a>
+
+### 61e232974905
+
+```text
+Copyright (c) 2026 Zeeshan Ali Khan & zgvariant contributors
 
 Permission is hereby granted, free of charge, to any
 person obtaining a copy of this software and associated
@@ -11601,20 +11436,6 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ```text
 Copyright (c) seahash authors: ticki, Tom Almeida
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
-```
-
-<a id="text-48c83e39454b"></a>
-
-### 48c83e39454b
-
-```text
-Copyright (c) svg_fmt authors: Nicolas Silva
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
 
