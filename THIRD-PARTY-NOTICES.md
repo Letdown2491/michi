@@ -141,7 +141,7 @@ limitations under the License.
 | byteorder-lite | 0.1.0 | MIT | [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | bytes | 1.12.2 | MIT | [51f778ffff2c](#text-51f778ffff2c) |
 | calloop | 0.14.5 | MIT | [13c0147abe1c](#text-13c0147abe1c) |
-| calloop-wayland-source | 0.4.1 | MIT | [e7ed841a425b](#text-e7ed841a425b) |
+| calloop-wayland-source | 0.4.2 | MIT | [e7ed841a425b](#text-e7ed841a425b) |
 | cbc | 0.2.1 | MIT | [f3bd9e2e7745](#text-f3bd9e2e7745) |
 | cfg-if | 1.0.5 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
 | cipher | 0.5.2 | MIT | [28afb21f14a0](#text-28afb21f14a0) |
@@ -157,7 +157,7 @@ limitations under the License.
 | core_maths | 0.1.1 | MIT | [9ebf8c4cc0b7](#text-9ebf8c4cc0b7) |
 | cosmic-text | 0.19.0 | MIT | [1c8b217734ab](#text-1c8b217734ab) |
 | cpubits | 0.1.1 | MIT | [34a493355890](#text-34a493355890) |
-| cpufeatures | 0.3.1 | MIT | [ea753cf1e3ec](#text-ea753cf1e3ec) |
+| cpufeatures | 0.3.2 | MIT | [ea753cf1e3ec](#text-ea753cf1e3ec) |
 | crc32fast | 1.5.6 | MIT | [9599127e421e](#text-9599127e421e) |
 | crossbeam-deque | 0.8.8 | MIT | [5a7d13c6710c](#text-5a7d13c6710c) |
 | crossbeam-epoch | 0.9.21 | MIT | [5a7d13c6710c](#text-5a7d13c6710c) |
@@ -187,7 +187,7 @@ limitations under the License.
 | enumflags2_derive | 0.7.12 | MIT | [12a9724e2927](#text-12a9724e2927) |
 | enumn | 0.1.14 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | env_filter | 2.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
-| env_logger | 0.11.12 | MIT | [4498464c2864](#text-4498464c2864) |
+| env_logger | 0.11.13 | MIT | [4498464c2864](#text-4498464c2864) |
 | equator | 0.4.2 | MIT | [fcda9ee8d6c9](#text-fcda9ee8d6c9) |
 | equator-macro | 0.4.2 | MIT | [fcda9ee8d6c9](#text-fcda9ee8d6c9) |
 | equivalent | 1.0.3 | MIT | [4428cd87371a](#text-4428cd87371a) |
@@ -231,7 +231,7 @@ limitations under the License.
 | getrandom | 0.3.4 | MIT | [73af2019a565](#text-73af2019a565) |
 | getrandom | 0.4.4 | MIT | [94b1870d380c](#text-94b1870d380c) |
 | gif | 0.14.2 | MIT | [1b6f7ab81ae2](#text-1b6f7ab81ae2) |
-| gimli | 0.34.0 | MIT | [033a9383ff21](#text-033a9383ff21) |
+| gimli | 0.34.1 | MIT | [033a9383ff21](#text-033a9383ff21) |
 | gio-sys | 0.22.11 | MIT | [21a2121221d2](#text-21a2121221d2) |
 | glib | 0.22.11 | MIT | [410f62c80f1b](#text-410f62c80f1b), [21a2121221d2](#text-21a2121221d2) |
 | glib-macros | 0.22.11 | MIT | [410f62c80f1b](#text-410f62c80f1b), [21a2121221d2](#text-21a2121221d2) |
@@ -267,7 +267,7 @@ limitations under the License.
 | hash32 | 0.3.1 | MIT | [42926e590380](#text-42926e590380) |
 | hashbrown | 0.16.1 | MIT | [ae9791f02f2b](#text-ae9791f02f2b) |
 | hashbrown | 0.17.2 | MIT | [ae9791f02f2b](#text-ae9791f02f2b) |
-| hashlink | 0.12.2 | MIT | [e915669a595b](#text-e915669a595b) |
+| hashlink | 0.12.3 | MIT | [e915669a595b](#text-e915669a595b) |
 | heapless | 0.9.4 | MIT | [8adee6e9dc6d](#text-8adee6e9dc6d) |
 | heck | 0.5.0 | MIT | [033a9383ff21](#text-033a9383ff21) |
 | hex | 0.4.3 | MIT | [9dde4a6ad496](#text-9dde4a6ad496) |
@@ -277,7 +277,7 @@ limitations under the License.
 | http | 1.6.0 | MIT | [f47894ff9c86](#text-f47894ff9c86) |
 | http-body | 1.1.0 | MIT | [57f841bc9767](#text-57f841bc9767) |
 | httparse | 1.10.1 | MIT | [8502803cebb3](#text-8502803cebb3) |
-| hybrid-array | 0.4.15 | MIT | [a1aa15c3898d](#text-a1aa15c3898d) |
+| hybrid-array | 0.4.16 | MIT | [a1aa15c3898d](#text-a1aa15c3898d) |
 | icu_collections | 2.4.0 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | icu_locale_core | 2.4.0 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | icu_locale_fallback | 2.4.0 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
@@ -296,20 +296,20 @@ limitations under the License.
 | image-webp | 0.2.5 | MIT | [77949ead506e](#text-77949ead506e) |
 | imagesize | 0.15.0 | MIT | [46404bc95dfc](#text-46404bc95dfc) |
 | imgref | 1.12.3 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
-| indexmap | 2.14.2 | MIT | [4f2ac128e429](#text-4f2ac128e429) |
+| indexmap | 2.15.0 | MIT | [4f2ac128e429](#text-4f2ac128e429) |
 | inotify | 0.11.5 | ISC | [f68878c9ca61](#text-f68878c9ca61) |
 | inotify-sys | 0.1.8 | ISC | [f68878c9ca61](#text-f68878c9ca61) |
 | inout | 0.2.6 | MIT | [13ec53eb1d4d](#text-13ec53eb1d4d) |
-| inventory | 0.3.25 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| inventory | 0.3.26 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | is-docker | 0.2.0 | MIT | [d9da1a97dd07](#text-d9da1a97dd07) |
 | is-wsl | 0.4.0 | MIT | [d9da1a97dd07](#text-d9da1a97dd07) |
 | is_terminal_polyfill | 1.70.2 | MIT | [4498464c2864](#text-4498464c2864) |
 | itertools | 0.11.0 | MIT | [fdd1c2117bcf](#text-fdd1c2117bcf) |
 | itertools | 0.14.0 | MIT | [fdd1c2117bcf](#text-fdd1c2117bcf) |
 | itoa | 1.0.19 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| jiff | 1.1.0 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
-| jiff-core | 1.1.0 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
-| jiff-static | 1.1.0 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
+| jiff | 1.1.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
+| jiff-core | 1.1.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
+| jiff-static | 1.1.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | khronos-egl | 6.0.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | kurbo | 0.13.1 | MIT | [0e297345cbd9](#text-0e297345cbd9) |
 | lazy_static | 1.5.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -342,8 +342,8 @@ limitations under the License.
 | mime_guess | 2.0.5 | MIT | [e3c1a4eb6fce](#text-e3c1a4eb6fce) |
 | miniz_oxide | 0.8.9 | MIT | [7427abc63036](#text-7427abc63036), [ac9859ce4e9a](#text-ac9859ce4e9a) |
 | miniz_oxide | 0.9.1 | MIT | [7427abc63036](#text-7427abc63036), [ac9859ce4e9a](#text-ac9859ce4e9a) |
-| mio | 1.2.5 | MIT | [c804065b0956](#text-c804065b0956) |
-| moxcms | 0.8.1 | Apache-2.0 | [836a9c1227c6](#text-836a9c1227c6), [2aa92cada643](#text-2aa92cada643) |
+| mio | 1.2.6 | MIT | [c804065b0956](#text-c804065b0956) |
+| moxcms | 0.8.2 | Apache-2.0 | [836a9c1227c6](#text-836a9c1227c6), [2aa92cada643](#text-2aa92cada643) |
 | multiversion | 0.8.1 | MIT | [309a4d30eeef](#text-309a4d30eeef) |
 | multiversion-macros | 0.8.1 | MIT | [309a4d30eeef](#text-309a4d30eeef) |
 | multiversion_no_op | 1.0.0 | MIT | [e08d6d9195b9](#text-e08d6d9195b9), [7dc2f6402447](#text-7dc2f6402447) |
@@ -408,7 +408,7 @@ limitations under the License.
 | proc-macro2 | 1.0.107 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | profiling | 1.0.18 | MIT | [018f7eb8591e](#text-018f7eb8591e) |
 | profiling-procmacros | 1.0.18 | MIT | [028b0d7a2cc8](#text-028b0d7a2cc8) |
-| pxfm | 0.1.30 | Apache-2.0 | [836a9c1227c6](#text-836a9c1227c6), [2aa92cada643](#text-2aa92cada643) |
+| pxfm | 0.2.2 | Apache-2.0 | [836a9c1227c6](#text-836a9c1227c6), [2aa92cada643](#text-2aa92cada643) |
 | qoi | 0.4.1 | MIT | [f2b5bb927926](#text-f2b5bb927926) |
 | quick-error | 2.0.1 | MIT | [cf798811e9a0](#text-cf798811e9a0) |
 | quick-xml | 0.41.0 | MIT | [12bfa73c9eac](#text-12bfa73c9eac) |
@@ -425,6 +425,7 @@ limitations under the License.
 | rayon-core | 1.13.0 | MIT | [9e0027807b0c](#text-9e0027807b0c) |
 | read-fonts | 0.37.0 | MIT | [163aebd02543](#text-163aebd02543) |
 | read-fonts | 0.41.0 | MIT | [f03893164caa](#text-f03893164caa) |
+| read-fonts | 0.47.0 | MIT | [f03893164caa](#text-f03893164caa) |
 | ref-cast | 1.0.27 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | ref-cast-impl | 1.0.27 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | regex | 1.13.2 | MIT | [14435fbcd271](#text-14435fbcd271) |
@@ -435,7 +436,7 @@ limitations under the License.
 | rgb | 0.8.53 | MIT | [c7d50fa44b04](#text-c7d50fa44b04) |
 | ring | 0.17.14 | Apache-2.0 AND ISC | [edb9c6dbff46](#text-edb9c6dbff46), [473867fcf89f](#text-473867fcf89f), [07414b6c33f3](#text-07414b6c33f3) |
 | ropey | 2.0.0-beta.1 | MIT | [c82a6c158e79](#text-c82a6c158e79) |
-| roxmltree | 0.21.2 | MIT | [92f2a160c78f](#text-92f2a160c78f) |
+| roxmltree | 0.21.3 | MIT | [92f2a160c78f](#text-92f2a160c78f) |
 | rusqlite | 0.43.0 | MIT | [6061b8ea5b16](#text-6061b8ea5b16) |
 | rust-embed | 8.14.0 | MIT | [351ed35020f7](#text-351ed35020f7) |
 | rust-embed-impl | 8.14.0 | MIT | [351ed35020f7](#text-351ed35020f7) |
@@ -445,9 +446,9 @@ limitations under the License.
 | rust-i18n-support | 4.2.4 | MIT | [b97be3ab84b6](#text-b97be3ab84b6) |
 | rustc-demangle | 0.1.28 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
 | rustc-hash | 1.1.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| rustc-hash | 2.1.4 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| rustc-hash | 2.1.5 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | rustix | 1.1.6 | MIT | [fde2a68c47d2](#text-fde2a68c47d2), [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| rustls | 0.23.48 | MIT | [a3320aa8d192](#text-a3320aa8d192) |
+| rustls | 0.23.49 | MIT | [a3320aa8d192](#text-a3320aa8d192) |
 | rustls-pki-types | 1.16.0 | MIT | [c5e7f780f961](#text-c5e7f780f961) |
 | rustls-webpki | 0.103.17 | ISC | [3ac27594ed56](#text-3ac27594ed56) |
 | rustversion | 1.0.23 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -459,11 +460,11 @@ limitations under the License.
 | scopeguard | 1.2.0 | MIT | [1a6aa2616e74](#text-1a6aa2616e74) |
 | seahash | 4.1.0 | MIT | [ba152feef2fb](#text-ba152feef2fb) |
 | self_cell | 1.3.0 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
-| serde | 1.0.229 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| serde | 1.0.230 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde-saphyr | 1.3.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_bytes | 0.11.19 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| serde_core | 1.0.229 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| serde_derive | 1.0.229 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| serde_core | 1.0.230 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| serde_derive | 1.0.230 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_derive_internals | 0.30.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_json | 1.0.157 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | serde_repr | 0.1.21 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -478,15 +479,16 @@ limitations under the License.
 | simdutf8 | 0.1.5 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | similar | 2.7.0 | Apache-2.0 | [954f335b8baf](#text-954f335b8baf) |
 | simplecss | 0.2.2 | MIT | [c1ecaa7721a2](#text-c1ecaa7721a2) |
-| siphasher | 1.0.4 | MIT | [24e26e8fb783](#text-24e26e8fb783), [21a2121221d2](#text-21a2121221d2) |
+| siphasher | 1.0.5 | MIT | [24e26e8fb783](#text-24e26e8fb783), [21a2121221d2](#text-21a2121221d2) |
 | skrifa | 0.40.0 | MIT | [163aebd02543](#text-163aebd02543) |
 | skrifa | 0.44.0 | MIT | [f03893164caa](#text-f03893164caa) |
+| skrifa | 0.50.0 | MIT | [f03893164caa](#text-f03893164caa) |
 | slab | 0.4.12 | MIT | [12c7116c4425](#text-12c7116c4425) |
 | slotmap | 1.1.1 | Zlib | [0825a545d3d5](#text-0825a545d3d5) |
 | smallvec | 1.16.6 | MIT | [7f194ae45c25](#text-7f194ae45c25) |
 | smol | 2.0.2 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | smol_str | 0.3.7 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| socket2 | 0.6.5 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
+| socket2 | 0.6.7 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
 | soup3-sys | 0.9.0 | MIT | [4603441e4a5a](#text-4603441e4a5a) |
 | spin | 0.10.1 | MIT | [6ac8711fb340](#text-6ac8711fb340) |
 | spin | 0.9.9 | MIT | [6ac8711fb340](#text-6ac8711fb340) |
@@ -500,7 +502,7 @@ limitations under the License.
 | strum_macros | 0.28.0 | MIT | [26da0e99dd33](#text-26da0e99dd33) |
 | subtle | 2.6.1 | BSD-3-Clause | [24fa06d8eae3](#text-24fa06d8eae3) |
 | svgtypes | 0.16.2 | MIT | [0b3a181cccee](#text-0b3a181cccee) |
-| swash | 0.2.10 | MIT | [122dadfc2eb4](#text-122dadfc2eb4) |
+| swash | 0.2.11 | MIT | [122dadfc2eb4](#text-122dadfc2eb4) |
 | syn | 2.0.119 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | syn | 3.0.10 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | synstructure | 0.14.0 | MIT | [3a036676ec8c](#text-3a036676ec8c) |
@@ -518,7 +520,7 @@ limitations under the License.
 | tiny-skia-path | 0.12.0 | BSD-3-Clause | [b6300e2c10f1](#text-b6300e2c10f1) |
 | tinystr | 0.8.5 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | tinyvec | 1.13.3 | MIT | [bccaa8b6c09f](#text-bccaa8b6c09f) |
-| tokio | 1.54.1 | MIT | [3e1bef82aa0d](#text-3e1bef82aa0d) |
+| tokio | 1.54.2 | MIT | [3e1bef82aa0d](#text-3e1bef82aa0d) |
 | toml | 0.8.23 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_datetime | 0.6.11 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
@@ -526,9 +528,9 @@ limitations under the License.
 | toml_edit | 0.25.21+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_write | 0.1.2 | MIT | [4498464c2864](#text-4498464c2864) |
-| tracing | 0.1.44 | MIT | [c1e08ee9a728](#text-c1e08ee9a728) |
-| tracing-attributes | 0.1.31 | MIT | [c1e08ee9a728](#text-c1e08ee9a728) |
-| tracing-core | 0.1.36 | MIT | [c1e08ee9a728](#text-c1e08ee9a728) |
+| tracing | 0.1.45 | MIT | [c1e08ee9a728](#text-c1e08ee9a728) |
+| tracing-attributes | 0.1.32 | MIT | [c1e08ee9a728](#text-c1e08ee9a728) |
+| tracing-core | 0.1.37 | MIT | [c1e08ee9a728](#text-c1e08ee9a728) |
 | triomphe | 0.1.17 | MIT | [66a2ea9ed607](#text-66a2ea9ed607) |
 | ttf-parser | 0.25.1 | MIT | [0b3a181cccee](#text-0b3a181cccee) |
 | typed-path | 0.13.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
@@ -539,7 +541,7 @@ limitations under the License.
 | unicode-ident | 1.0.27 | MIT AND Unicode-3.0 | [30fefc3a7d6a](#text-30fefc3a7d6a), [361d79129578](#text-361d79129578) |
 | unicode-linebreak | 0.1.5 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
 | unicode-script | 0.5.9 | MIT | [66a2ea9ed607](#text-66a2ea9ed607) |
-| unicode-segmentation | 1.13.3 | MIT | [20cec30ad778](#text-20cec30ad778), [033a9383ff21](#text-033a9383ff21) |
+| unicode-segmentation | 1.14.0 | MIT | [20cec30ad778](#text-20cec30ad778), [033a9383ff21](#text-033a9383ff21) |
 | unicode-vo | 0.1.0 | MIT | [c1ecaa7721a2](#text-c1ecaa7721a2) |
 | unicode-width | 0.2.3 | MIT | [20cec30ad778](#text-20cec30ad778), [033a9383ff21](#text-033a9383ff21) |
 | untrusted | 0.9.0 | ISC | [a1fff3442978](#text-a1fff3442978) |
@@ -620,12 +622,13 @@ limitations under the License.
 | zgvariant | 2.0.0 | MIT | [61e232974905](#text-61e232974905) |
 | zgvariant_derive | 2.0.0 | MIT | [61e232974905](#text-61e232974905) |
 | zip | 9.9.0 | MIT | [6ac8711fb340](#text-6ac8711fb340) |
-| zlib-rs | 0.6.9 | Zlib | [1a7d409d5142](#text-1a7d409d5142) |
+| zlib-rs | 0.6.10 | Zlib | [1a7d409d5142](#text-1a7d409d5142) |
 | zmij | 1.0.23 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| zocket | 0.2.1 | MIT | [8e502282f5cc](#text-8e502282f5cc) |
 | zopfli | 0.8.4 | Apache-2.0 | [b969ab4be2f6](#text-b969ab4be2f6) |
-| zruntime | 0.2.4 | MIT | [23671245a853](#text-23671245a853) |
-| zune-core | 0.5.4 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
-| zune-inflate | 0.2.54 | MIT | [33ebb8c82dda](#text-33ebb8c82dda) |
+| zruntime | 0.2.5 | MIT | [23671245a853](#text-23671245a853) |
+| zune-core | 0.5.5 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
+| zune-inflate | 0.2.55 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
 | zune-jpeg | 0.5.15 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
 | zvariant | 5.15.1 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zvariant_derive | 5.15.1 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
@@ -10960,6 +10963,38 @@ freely, subject to the following restrictions:
 3. This notice may not be removed or altered from any source distribution.
 ```
 
+<a id="text-8e502282f5cc"></a>
+
+### 8e502282f5cc
+
+```text
+Copyright (c) 2026 Zeeshan Ali Khan & zocket contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 <a id="text-b969ab4be2f6"></a>
 
 ### b969ab4be2f6
@@ -11474,18 +11509,4 @@ DO WHAT THE FUCK YOU WANT TO PUBLIC LICENSE
 TERMS AND CONDITIONS FOR COPYING, DISTRIBUTION AND MODIFICATION
 
 0. You just DO WHAT THE FUCK YOU WANT TO.
-```
-
-<a id="text-33ebb8c82dda"></a>
-
-### 33ebb8c82dda
-
-```text
-Copyright (c) zune-inflate authors: the authors
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```

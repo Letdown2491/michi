@@ -46,6 +46,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-12-16">
+      <description>
+        <p>Michi now shows articles and feeds cleanly, searches the site you're on, and gets turned away by fewer sites.</p>
+      </description>
+    </release>
     <release version="0.2.0" date="2026-12-08">
       <description>
         <p>Pages' dialogs, fullscreen video, notifications, a calendar on date fields and PDFs now work, with fuller right-click menus and the usual shortcuts.</p>

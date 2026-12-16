@@ -2,6 +2,24 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
+## v0.3.0 (2026-12-16)
+
+Michi now shows articles and feeds cleanly, searches the site you're on, and gets turned away by fewer sites.
+
+- **A reading view.** Ctrl+Alt+R, or the button beside the page's other actions, shows an article alone in clean type and carries on to the next page when the site links one. Michi remembers it for each site, and Appearance in Settings lets you choose its type and column width.
+- **Feeds you can read.** A site's feed, opened from the feed button or a link, shows its stories with their pictures, dates and a few lines of each, rather than raw XML or JSON. RSS, Atom and JSON Feed all work, and Ctrl+Alt+R shows the feed's source.
+- **Search the site you're on** from the address bar, using the site's own search.
+- **Clean links.** Copying an address leaves out the parts that only track the click, such as `utm_` and `fbclid`.
+- **Fewer "unsupported browser" pages.** Michi now presents itself as Safari on a Mac, whose engine it shares, so sites that check for a browser they know recognise it. For any that still refuse, the site's panel (the padlock) or its page in Settings lets you tell that site Michi is Chrome or Firefox instead.
+- **Embedded sign-ins work.** When something embedded in a page needs its own cookies, Michi asks you, as Safari does. Allow waits a moment before it takes a click, so a page can't rush you into it.
+- **Better fullscreen.** A "Press Esc to exit full screen" notice appears, and a page's dialog brings you out of full screen at once, instead of staying hidden until you press Esc.
+- **Dialogs say when they may come from something embedded,** such as an ad, rather than taking the site's name.
+- **Find counts correctly** when text is selected, and starts over on the site's next page. On another site, it waits for Enter, so the new site can't read what you searched for.
+- **Malware protection stays on** for sites you let off the ad blocker.
+- **No more crash on local addresses.** Allowing notifications for a site reached by its IP address, such as a router's page, made Michi quit on every start.
+- **Smaller and up to date.** Michi's own program is almost a quarter smaller (30 MB, down from 39 MB) with no cost in speed, and it ships with WebKit 2.54.5.
+- **Smaller fixes.** Each Ctrl+scroll zoom on a touchpad starts afresh, notifications are forgotten when the desktop's notification service restarts, and the log no longer records where you browse and download.
+
 ## v0.2.0 (2026-12-08)
 
 Michi now handles the parts of the web that used to quietly fail: dialogs, fullscreen video, date fields, notifications and PDFs.
