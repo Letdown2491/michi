@@ -124,6 +124,7 @@ impl Browser {
         let (allowed, blocked) = sites::get(cx).notification_origins();
         self.engine.set_notification_permissions(&allowed, &blocked);
         self.profile.set_unblocked_sites(sites::get(cx).unblocked());
+        self.profile.set_site_browsers(sites::get(cx).browsers());
         cx.notify();
     }
 

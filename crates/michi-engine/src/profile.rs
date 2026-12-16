@@ -24,6 +24,8 @@ pub struct Profile {
     pub(crate) https: Rc<HttpsOnly>,
     /// Whether Global Privacy Control is on.
     pub(crate) gpc: std::cell::Cell<bool>,
+    /// Sites that get another browser's name.
+    pub(crate) agents: crate::agents::Agents,
 }
 
 impl Profile {
@@ -69,9 +71,16 @@ impl Profile {
             wk::webkit_website_data_manager_set_favicons_enabled(manager, GTRUE);
         }
         let downloads = Downloads::new(session, downloads_dir.to_path_buf());
-        let profile =
-            Self { session, content: Rc::default(), downloads, https: Rc::default(), gpc: Default::default() };
+        let profile = Self {
+            session,
+            content: Rc::default(),
+            downloads,
+            https: Rc::default(),
+            gpc: Default::default(),
+            agents: Rc::default(),
+        };
         profile.share_https();
+        profile.share_agents();
         profile
     }
 

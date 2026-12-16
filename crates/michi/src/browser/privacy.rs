@@ -9,7 +9,7 @@ use gpui::{
     AnyElement, Context, FocusHandle, KeyDownEvent, ParentElement, SharedString, Styled, Window, div, prelude::*, px,
     rgb, svg,
 };
-use michi_engine::{Certificate, CertificateProblem, Permission, Security, SiteData};
+use michi_engine::{BrowserName, Certificate, CertificateProblem, Permission, Security, SiteData};
 
 use super::Browser;
 use crate::settings::{self, Cookies};
@@ -424,6 +424,33 @@ impl Browser {
                     })),
             );
 
+        // The browser Michi says it is here. Most sites take Safari's name;
+        // a few turn it away, and may take another's. A reload shows it.
+        let told = sites::get(cx).browser(&host);
+        let mut choices = div().flex().gap(px(8.));
+        for browser in BrowserName::ALL {
+            let name = match browser {
+                BrowserName::Safari => "Safari",
+                BrowserName::Chrome => "Chrome",
+                BrowserName::Firefox => "Firefox",
+            };
+            let id = match browser {
+                BrowserName::Safari => "privacy-safari",
+                BrowserName::Chrome => "privacy-chrome",
+                BrowserName::Firefox => "privacy-firefox",
+            };
+            let browser_host = host.clone();
+            choices =
+                choices.child(choice(id, name, told == browser).on_click(
+                    cx.listener(move |b, _, window, cx| b.set_site_browser(&browser_host, browser, window, cx)),
+                ));
+        }
+        let browser_section = section("Browser")
+            .child(div().text_color(rgb(STATUS)).child(
+                "Michi tells sites it's Safari, which shares its engine. If this site says your browser isn't supported, try another.",
+            ))
+            .child(choices);
+
         // Ads and trackers: blocked here, or allowed when blocking breaks
         // the site. A reload shows the change.
         let blocking_on = settings::get(cx).ad_blocking;
@@ -495,6 +522,7 @@ impl Browser {
                         .child(blocked_section)
                         .child(stored)
                         .child(on_close)
+                        .child(browser_section)
                         .child(footer),
                 )
                 .into_any_element(),
@@ -514,6 +542,17 @@ impl Browser {
         if let Some(tab) = self.tabs.iter_mut().find(|t| t.id == active) {
             tab.blocked = Default::default();
         }
+        self.reload(&super::Reload, window, cx);
+    }
+
+    /// Sets the browser Michi says it is on `host`'s site, and reloads the
+    /// page so the site sees it.
+    fn set_site_browser(&mut self, host: &str, browser: BrowserName, window: &mut Window, cx: &mut Context<Self>) {
+        if sites::get(cx).browser(host) == browser {
+            return;
+        }
+        sites::update(cx, |store| store.set_browser(host, browser));
+        self.profile.set_site_browsers(sites::get(cx).browsers());
         self.reload(&super::Reload, window, cx);
     }
 

@@ -1,7 +1,8 @@
 //! What Michi remembers about each site: its zoom, kept as `zoom.json`, the
 //! permissions it was given or refused, kept as `permissions.json`, and
 //! whether its data goes when its tab closes, kept as `delete-on-close.json`,
-//! and whether its articles open in the reading view, kept as `reading.json`.
+//! whether its articles open in the reading view, kept as `reading.json`,
+//! and which browser Michi says it is there, kept as `browsers.json`.
 //!
 //! Both are keyed by host. A lookup for `mail.example.org` also finds an
 //! answer given for `example.org`, so a choice made for a whole site in the
@@ -11,7 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use gpui::{App, BorrowAppContext, Global};
-use michi_engine::{Permission, SiteData};
+use michi_engine::{BrowserName, Permission, SiteData};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -79,6 +80,21 @@ pub struct SiteStore {
     unblocked: BTreeSet<String>,
     /// Sites whose articles open in the reading view.
     reading: BTreeSet<String>,
+    /// Sites Michi gives another browser's name: `chrome` or `firefox`.
+    browsers: BTreeMap<String, String>,
+}
+
+/// How a browser is kept in `browsers.json`.
+fn browser_key(browser: BrowserName) -> &'static str {
+    match browser {
+        BrowserName::Safari => "safari",
+        BrowserName::Chrome => "chrome",
+        BrowserName::Firefox => "firefox",
+    }
+}
+
+fn browser_named(key: &str) -> Option<BrowserName> {
+    BrowserName::ALL.into_iter().find(|b| browser_key(*b) == key)
 }
 
 impl Global for SiteStore {}
@@ -105,6 +121,7 @@ impl SiteStore {
             delete_on_close: BTreeSet::new(),
             unblocked: BTreeSet::new(),
             reading: BTreeSet::new(),
+            browsers: BTreeMap::new(),
         }
     }
 
@@ -116,6 +133,7 @@ impl SiteStore {
             delete_on_close: crate::store::load(&profile_dir.join("delete-on-close.json")),
             unblocked: crate::store::load(&profile_dir.join("unblocked.json")),
             reading: crate::store::load(&profile_dir.join("reading.json")),
+            browsers: crate::store::load(&profile_dir.join("browsers.json")),
         }
     }
 
@@ -139,6 +157,9 @@ impl SiteStore {
         if before.4 != self.reading {
             let _ = crate::store::save(&self.dir.join("reading.json"), &self.reading, "sites read in the reading view");
         }
+        if before.5 != self.browsers {
+            let _ = crate::store::save(&self.dir.join("browsers.json"), &self.browsers, "which browser sites are told");
+        }
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -148,6 +169,7 @@ impl SiteStore {
             self.delete_on_close.clone(),
             self.unblocked.clone(),
             self.reading.clone(),
+            self.browsers.clone(),
         )
     }
 
@@ -215,7 +237,14 @@ impl SiteStore {
             .iter()
             .map(|d| (d.domain.clone(), Site { name: d.domain.clone(), hosts: Vec::new(), data: Some(d.clone()) }))
             .collect();
-        for host in self.zoom.keys().chain(self.permissions.keys()).chain(&self.unblocked).chain(&self.reading) {
+        for host in self
+            .zoom
+            .keys()
+            .chain(self.permissions.keys())
+            .chain(&self.unblocked)
+            .chain(&self.reading)
+            .chain(self.browsers.keys())
+        {
             let owner = and_parents(host).find(|h| sites.get(*h).is_some_and(|s| s.data.is_some()));
             let name = owner.map(str::to_string).unwrap_or_else(|| michi_engine::url::site(host).to_string());
             let site = sites.entry(name.clone()).or_insert_with(|| Site { name, hosts: Vec::new(), data: None });
@@ -264,6 +293,7 @@ impl SiteStore {
             self.permissions.remove(host);
             self.unblocked.remove(host);
             self.reading.remove(host);
+            self.browsers.remove(host);
         }
     }
 
@@ -333,6 +363,29 @@ impl SiteStore {
         }
     }
 
+    /// The browser Michi says it is on `host`'s site: Safari unless the
+    /// reader chose another.
+    pub fn browser(&self, host: &str) -> BrowserName {
+        and_parents(michi_engine::url::site(host))
+            .find_map(|h| self.browsers.get(h).and_then(|key| browser_named(key)))
+            .unwrap_or(BrowserName::Safari)
+    }
+
+    /// The sites given another browser's name, for WebKit.
+    pub fn browsers(&self) -> BTreeMap<String, BrowserName> {
+        self.browsers.iter().filter_map(|(site, key)| Some((site.clone(), browser_named(key)?))).collect()
+    }
+
+    /// Sets the browser Michi says it is on `host`'s whole site.
+    pub fn set_browser(&mut self, host: &str, browser: BrowserName) {
+        for h in and_parents(michi_engine::url::site(host)) {
+            self.browsers.remove(h);
+        }
+        if browser != BrowserName::Safari {
+            self.browsers.insert(michi_engine::url::site(host).to_string(), browser_key(browser).to_string());
+        }
+    }
+
     /// Whether ads and trackers are blocked on `host`'s site.
     pub fn blocks(&self, host: &str) -> bool {
         !and_parents(michi_engine::url::site(host)).any(|h| self.unblocked.contains(h))
@@ -384,7 +437,14 @@ pub fn get(cx: &App) -> &SiteStore {
 }
 
 /// What the store held before a change, to save only what changed.
-type Snapshot = (BTreeMap<String, f64>, Permissions, BTreeSet<String>, BTreeSet<String>, BTreeSet<String>);
+type Snapshot = (
+    BTreeMap<String, f64>,
+    Permissions,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeSet<String>,
+    BTreeMap<String, String>,
+);
 
 /// Changes what's remembered about sites, and saves it.
 pub fn update(cx: &mut App, change: impl FnOnce(&mut SiteStore)) {
@@ -441,6 +501,22 @@ mod tests {
         assert!(store.site_reads(&site));
         store.set_reading("example.com", false);
         assert!(!store.reads("news.example.com"));
+    }
+
+    #[test]
+    fn tells_each_site_its_browser() {
+        let mut store = store();
+        assert_eq!(store.browser("claude.ai"), BrowserName::Safari);
+        store.set_browser("www.claude.ai", BrowserName::Chrome);
+        assert_eq!(store.browser("claude.ai"), BrowserName::Chrome);
+        assert_eq!(store.browser("app.claude.ai"), BrowserName::Chrome);
+        assert_eq!(store.browsers().get("claude.ai"), Some(&BrowserName::Chrome));
+        let site = store.sites(&[]).into_iter().find(|s| s.name == "claude.ai").unwrap();
+        store.forget(&site);
+        assert_eq!(store.browser("claude.ai"), BrowserName::Safari);
+        store.set_browser("claude.ai", BrowserName::Firefox);
+        store.set_browser("claude.ai", BrowserName::Safari);
+        assert!(store.browsers().is_empty());
     }
 
     #[test]

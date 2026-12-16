@@ -126,6 +126,8 @@ impl Page {
             connect(web_view.cast(), c"decide-policy", decide_policy as *const (), gesture.cast(), None);
             // HTTPS-only goes next, so its upgrades happen before anything else.
             crate::https::watch(web_view);
+            // Then the sites' browsers, which settle what the others leave.
+            crate::agents::watch(web_view);
             crate::crash::watch(web_view);
             let trust: *mut Trust = Box::into_raw(Box::default());
             gobject_sys::g_object_set_data_full(web_view.cast(), TRUST_KEY.as_ptr(), trust.cast(), Some(free_trust));

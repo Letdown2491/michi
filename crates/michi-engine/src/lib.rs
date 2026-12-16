@@ -10,6 +10,7 @@
 //! Everything here runs on the thread that owns GLib's default main context,
 //! which must be iterated for WebKit to make progress.
 
+mod agents;
 mod appearance;
 mod clipboard;
 mod content;
@@ -37,6 +38,7 @@ pub mod rules;
 mod site_data;
 pub mod url;
 
+pub use agents::BrowserName;
 pub use appearance::webkit_version;
 pub use content::{PageScript, Reply, Served};
 pub use context_menu::{Edit, MenuTarget};
