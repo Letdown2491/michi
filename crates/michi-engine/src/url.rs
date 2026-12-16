@@ -192,24 +192,13 @@ const TRACKING_ON: &[(&str, &[&str])] = &[
     ("x.com", &["s", "t", "ref_src", "ref_url"]),
     ("twitter.com", &["s", "t", "ref_src", "ref_url"]),
     ("tiktok.com", &["_r", "_t", "is_from_webapp", "sender_device", "is_copy_url"]),
-    ("instagram.com", &["utm_source", "igsh", "img_index"]),
+    // `img_index` stays: it says which picture of a post to show.
+    ("instagram.com", &["utm_source", "igsh"]),
     ("reddit.com", &["share_id", "rdt"]),
     ("linkedin.com", &["trk", "trackingId", "lipi", "originalSubdomain"]),
     (
         "amazon.com",
-        &[
-            "tag",
-            "linkCode",
-            "linkId",
-            "pd_rd_r",
-            "pd_rd_w",
-            "pd_rd_wg",
-            "pf_rd_p",
-            "pf_rd_r",
-            "psc",
-            "ref_",
-            "content-id",
-        ],
+        &["tag", "linkCode", "linkId", "pd_rd_r", "pd_rd_w", "pd_rd_wg", "pf_rd_p", "pf_rd_r", "ref_", "content-id"],
     ),
 ];
 
@@ -235,7 +224,8 @@ pub fn clean_link(uri: &str) -> String {
         .split('&')
         .filter(|pair| {
             let name = pair.split('=').next().unwrap_or("");
-            !(pair.is_empty() || name.starts_with("utm_") || TRACKING.contains(&name) || on_site.contains(&name))
+            let utm = name.get(..4).is_some_and(|start| start.eq_ignore_ascii_case("utm_"));
+            !(pair.is_empty() || utm || TRACKING.contains(&name) || on_site.contains(&name))
         })
         .collect();
     let mut clean = base.to_string();
@@ -475,6 +465,11 @@ mod tests {
         use super::clean_link;
         assert_eq!(clean_link("https://a.example/x?utm_source=n&id=4&fbclid=Ab"), "https://a.example/x?id=4");
         assert_eq!(clean_link("https://a.example/x?utm_medium=e#part"), "https://a.example/x#part");
+        assert_eq!(clean_link("https://a.example/x?UTM_Source=n&id=4"), "https://a.example/x?id=4");
+        assert_eq!(
+            clean_link("https://www.amazon.com/dp/B0?th=1&psc=1&tag=x-20"),
+            "https://www.amazon.com/dp/B0?th=1&psc=1"
+        );
         assert_eq!(clean_link("https://www.youtube.com/watch?v=abc&si=XyZ"), "https://www.youtube.com/watch?v=abc");
         assert_eq!(clean_link("https://youtu.be/abc?si=XyZ&t=42"), "https://youtu.be/abc?t=42");
         // Only on the sites where it tracks.

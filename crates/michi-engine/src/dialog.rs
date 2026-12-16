@@ -19,51 +19,73 @@ pub const FRAMES_CHANNEL: &str = "michiFrames";
 
 /// Runs in the top frame, in a world the page can't reach, so the page
 /// can't tell Michi anything through it. It says `false` as each document
-/// starts, and `true` once, as soon as the document holds a frame whose
-/// document it can't read: one from another site, or a sandboxed one. It
-/// looks through frames of the page's own site, as those may hold others.
+/// starts, and `true` once, as soon as the document holds a frame from
+/// another site, or a sandboxed one. A frame counts by its address as soon
+/// as it's added, before it loads, as an embed's scripts may open a dialog
+/// while it loads. It looks through frames of the page's own site, as those
+/// may hold others. Frames inside shadow roots aren't seen.
 const FRAMES_SCRIPT: &str = r#"(() => {
-  const SELECTOR = "iframe, frame, object";
+  const SELECTOR = "iframe, frame, object, embed";
   const say = (embeds) => {
     webkit.messageHandlers.michiFrames.postMessage(JSON.stringify(embeds)).catch(() => {});
   };
   say(false);
-  const watched = new WeakSet();
-  let observers = [];
-  const foreign = (frame) => {
-    try { return frame.contentDocument === null; } catch (_) { return true; }
-  };
   const isFrame = (el) => el.localName === "iframe" || el.localName === "frame"
-    || (el.localName === "object" && !!el.data);
+    || (el.localName === "object" && !!el.data) || (el.localName === "embed" && !!el.src);
+  // Another origin by address, or one of its own: data: and sandboxed.
+  const elsewhere = (el) => {
+    const address = el.localName === "object" ? el.data : el.src;
+    if (!address) return false;
+    try {
+      const url = new URL(address, el.ownerDocument.baseURI);
+      if (url.protocol === "about:" || url.protocol === "javascript:") return false;
+      if (url.protocol === "data:") return true;
+      return url.origin !== el.ownerDocument.location.origin;
+    } catch (_) { return false; }
+  };
+  const foreign = (el) => {
+    if (elsewhere(el)) return true;
+    if (el.localName === "object" || el.localName === "embed") return false;
+    if (el.hasAttribute("sandbox") && !/\ballow-same-origin\b/.test(el.getAttribute("sandbox"))) return true;
+    try { return el.contentDocument === null; } catch (_) { return true; }
+  };
+  // Each document watched, with its observer, until its frame goes.
+  const watched = new WeakSet();
+  let watching = [];
   const scan = (doc, depth) => {
     watch(doc);
     for (const el of doc.querySelectorAll(SELECTOR)) {
       if (!isFrame(el)) continue;
       if (foreign(el)) return true;
-      if (depth < 8 && el.contentDocument && scan(el.contentDocument, depth + 1)) return true;
+      const inner = el.localName === "embed" ? null : el.contentDocument;
+      if (depth < 8 && inner && scan(inner, depth + 1)) return true;
     }
     return false;
   };
+  const stop = (entry) => {
+    entry.observer.disconnect();
+    entry.doc.removeEventListener("load", onLoad, true);
+  };
   const check = () => {
+    // A document whose frame has gone has no window.
+    watching = watching.filter((entry) => entry.doc.defaultView !== null || (stop(entry), false));
     if (!scan(document, 0)) return;
     say(true);
-    for (const observer of observers) observer.disconnect();
-    observers = [];
-    for (const doc of docs) doc.removeEventListener("load", onLoad, true);
+    watching.forEach(stop);
+    watching = [];
   };
-  // Frames that arrive, change address, or load something new.
+  // Frames that arrive, or change address or sandbox.
   const touches = (records) => records.some((r) => r.type === "attributes"
-    || [...r.addedNodes].some((n) => n.nodeType === 1 && (n.matches(SELECTOR) || (n.firstElementChild && n.querySelector(SELECTOR)))));
+    ? r.target.matches(SELECTOR)
+    : [...r.addedNodes].some((n) => n.nodeType === 1 && (n.matches(SELECTOR) || (n.firstElementChild && n.querySelector(SELECTOR)))));
   const onLoad = (e) => { if (e.target.nodeType === 1 && isFrame(e.target)) check(); };
-  const docs = [];
   const watch = (doc) => {
     if (watched.has(doc)) return;
     watched.add(doc);
-    docs.push(doc);
     const observer = new MutationObserver((records) => { if (touches(records)) check(); });
     observer.observe(doc, { childList: true, subtree: true, attributes: true, attributeFilter: ["src", "data", "sandbox"] });
-    observers.push(observer);
     doc.addEventListener("load", onLoad, true);
+    watching.push({ doc, observer });
   };
   check();
 })();"#;

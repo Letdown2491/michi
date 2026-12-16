@@ -1,10 +1,13 @@
-//! What Michi remembers about each site: its zoom, kept as `zoom.json`, the
-//! permissions it was given or refused, kept as `permissions.json`, and
-//! whether its data goes when its tab closes, kept as `delete-on-close.json`,
-//! whether its articles open in the reading view, kept as `reading.json`,
-//! and which browser Michi says it is there, kept as `browsers.json`.
+//! What Michi remembers about each site, a file for each kind of choice:
 //!
-//! Both are keyed by host. A lookup for `mail.example.org` also finds an
+//! - its zoom, in `zoom.json`
+//! - the permissions it was given or refused, in `permissions.json`
+//! - whether ads and trackers are let through, in `unblocked.json`
+//! - whether its data goes when its tab closes, in `delete-on-close.json`
+//! - whether its articles open in the reading view, in `reading.json`
+//! - which browser Michi says it is there, in `browsers.json`
+//!
+//! All are keyed by host. A lookup for `mail.example.org` also finds an
 //! answer given for `example.org`, so a choice made for a whole site in the
 //! settings covers its subdomains.
 
@@ -286,7 +289,9 @@ impl SiteStore {
         }
     }
 
-    /// Forgets the site's zoom, answers and blocking choice.
+    /// Forgets the site's zoom, answers, blocking, reading view and browser.
+    /// Whether its data goes when its tab closes stays, as forgetting a
+    /// site shouldn't make Michi keep more of it.
     pub fn forget(&mut self, site: &Site) {
         for host in Self::keys(site) {
             self.zoom.remove(host);
@@ -369,6 +374,24 @@ impl SiteStore {
         and_parents(michi_engine::url::site(host))
             .find_map(|h| self.browsers.get(h).and_then(|key| browser_named(key)))
             .unwrap_or(BrowserName::Safari)
+    }
+
+    /// The browser Michi says it is on a site in Settings' list.
+    pub fn site_browser(&self, site: &Site) -> BrowserName {
+        Self::keys(site)
+            .find_map(|h| self.browsers.get(h).and_then(|key| browser_named(key)))
+            .unwrap_or(BrowserName::Safari)
+    }
+
+    /// Sets the browser Michi says it is for the whole site, replacing any
+    /// for its hosts.
+    pub fn set_site_browser(&mut self, site: &Site, browser: BrowserName) {
+        for host in Self::keys(site) {
+            self.browsers.remove(host);
+        }
+        if browser != BrowserName::Safari {
+            self.browsers.insert(site.name.clone(), browser_key(browser).to_string());
+        }
     }
 
     /// The sites given another browser's name, for WebKit.

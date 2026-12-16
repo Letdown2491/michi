@@ -887,7 +887,10 @@ def tool_tabs(arguments):
 
 
 def tool_eval(arguments):
-    return [{"type": "text", "text": ask("eval " + arguments.get("script", ""))}]
+    # The socket reads one line. JavaScript ends lines at U+2028 too, so a
+    # `//` comment ends where the script's line did, and strings may hold it.
+    script = arguments.get("script", "").replace("\r\n", "\n").replace("\n", "\u2028")
+    return [{"type": "text", "text": ask("eval " + script)}]
 
 
 def tool_go(arguments):

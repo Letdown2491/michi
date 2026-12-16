@@ -137,7 +137,13 @@ impl Browser {
         notice.serial += 1;
         let serial = notice.serial;
         let scale = window.scale_factor();
-        let width = f32::from(window.viewport_size().width);
+        // Shown on the way into full screen, before Wayland resizes the
+        // window, which will then fill its display.
+        let width = window
+            .display(cx)
+            .map(|display| f32::from(display.bounds().size.width))
+            .filter(|width| *width > 0.)
+            .unwrap_or_else(|| f32::from(window.viewport_size().width));
         if let Ok(platform) = notice.surface.platform_surface() {
             let device = |logical: f32| DevicePixels((logical * scale).round() as i32);
             platform

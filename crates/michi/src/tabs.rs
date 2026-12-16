@@ -64,6 +64,9 @@ pub struct Tab {
     pub reading_load: bool,
     /// The next page the reading view offered: going there keeps reading.
     pub read_next: Option<String>,
+    /// Counts finished loads, so a page loaded again at the same address
+    /// can be told apart.
+    pub loads: u64,
     /// The page holds a frame from another site, which may be what opens
     /// a dialog, as WebKit doesn't say which frame did.
     pub embeds: bool,
@@ -187,7 +190,11 @@ impl PageLinks {
         if words.is_empty() {
             return None;
         }
-        let name = if search.title.is_empty() { site } else { search.title.clone() };
+        // The page names itself: without characters that could make the
+        // label pass for something else.
+        let title: String =
+            search.title.chars().filter(|c| !c.is_control() && !michi_engine::url::is_deceptive(*c)).collect();
+        let name = if title.trim().is_empty() { site } else { title.trim().to_string() };
         Some((name, search.url.replacen("%s", &percent_encode(words), 1)))
     }
 }
@@ -354,6 +361,7 @@ impl Tab {
             reading: None,
             reading_load: false,
             read_next: None,
+            loads: 0,
             embeds: false,
             entry: None,
             entry_page: None,
@@ -409,6 +417,11 @@ impl Tab {
         }
         if self.reading.as_ref().is_some_and(|reading| *reading != uri) {
             self.reading = None;
+            self.reading_load = false;
+        }
+        if !loading && self.loading {
+            self.loads += 1;
+            // The reading view's load, if this was it, is over.
             self.reading_load = false;
         }
         if !loading && (loading != self.loading || uri != self.uri) {

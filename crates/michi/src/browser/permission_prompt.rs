@@ -3,6 +3,8 @@
 //! The question hangs from the address bar. The answer is remembered for the
 //! site, or for an embed, by WebKit for that embed on that site.
 
+use std::time::{Duration, Instant};
+
 use gpui::{AnyElement, Context, ParentElement, Styled, anchored, deferred, div, prelude::*, px, rgb, svg};
 use michi_engine::{Page, Permission, PermissionRequest};
 
@@ -14,7 +16,13 @@ use crate::theme::*;
 pub(super) struct Prompt {
     tab: u64,
     request: PermissionRequest,
+    /// When it appeared: Allow takes no click in the first moment, so a
+    /// page can't have it clicked by asking for a double-click.
+    asked: Instant,
 }
+
+/// How long Allow waits before it takes a click.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// What a site wants, as the end of a sentence.
 fn wants(permissions: &[Permission]) -> String {
@@ -61,7 +69,7 @@ impl Browser {
         // WebKit has the answers for embeds, and asks only when it has none.
         if request.embedded.is_some() {
             self.prompts.retain(|p| p.tab != tab);
-            self.prompts.push(Prompt { tab, request });
+            self.prompts.push(Prompt { tab, request, asked: Instant::now() });
             cx.notify();
             return;
         }
@@ -75,12 +83,15 @@ impl Browser {
         // A newer question from the same tab replaces the old one, which is
         // then denied.
         self.prompts.retain(|p| p.tab != tab);
-        self.prompts.push(Prompt { tab, request });
+        self.prompts.push(Prompt { tab, request, asked: Instant::now() });
         cx.notify();
     }
 
     fn answer(&mut self, tab: u64, allow: bool, cx: &mut Context<Self>) {
         let Some(index) = self.prompts.iter().position(|p| p.tab == tab) else { return };
+        if allow && self.prompts[index].asked.elapsed() < SETTLE {
+            return;
+        }
         let prompt = self.prompts.remove(index);
         let decision = if allow { Decision::Allow } else { Decision::Block };
         let site = prompt.request.site.clone();
@@ -112,7 +123,14 @@ impl Browser {
         let tabs = &self.tabs;
         self.prompts.retain(|prompt| {
             tabs.iter().any(|tab| {
-                tab.id == prompt.tab && michi_engine::url::host(&tab.uri).as_ref() == Some(&prompt.request.site)
+                let host = michi_engine::url::host(&tab.uri).unwrap_or_default();
+                // An embed's question names the page's registrable domain.
+                let here = if prompt.request.embedded.is_some() {
+                    michi_engine::url::within(&host, &prompt.request.site)
+                } else {
+                    host == prompt.request.site
+                };
+                tab.id == prompt.tab && here
             })
         });
     }

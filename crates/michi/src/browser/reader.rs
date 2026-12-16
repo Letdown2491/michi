@@ -89,7 +89,8 @@ fn page(article: &Article, next: Option<Next>, look: &Look) -> String {
 <html{lang}{dir}>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; media-src *; style-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; media-src *; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width">
 <meta name="michi-reading-view" content="">
 <title>{title}</title>
@@ -141,8 +142,8 @@ td, th {{ border: 1px solid var(--edge); padding: 0.3em 0.6em; }}
 
 impl Browser {
     /// Turns the reading view on for the page shown, or off again.
-    /// The site is remembered either way: its articles open in the reading
-    /// view from now on, or no longer do.
+    /// The site is remembered either way, once the view shows: its articles
+    /// open in the reading view from now on, or no longer do.
     pub(super) fn toggle_reading(&mut self, _: &ToggleReading, _: &mut Window, cx: &mut Context<Self>) {
         let id = self.active;
         let Some(tab) = self.tab_mut(id) else { return };
@@ -162,15 +163,13 @@ impl Browser {
         if tab.links.feed {
             self.show_feed(id, cx);
         } else if tab.links.article {
-            if let Some(host) = host {
-                crate::sites::update(cx, |sites| sites.set_reading(&host, true));
-            }
-            self.read(id, cx);
+            self.read(id, true, cx);
         }
     }
 
-    /// Shows the tab's page in the reading view.
-    pub(super) fn read(&mut self, id: u64, cx: &mut Context<Self>) {
+    /// Shows the tab's page in the reading view. Asked for by hand, it also
+    /// remembers the site, and says so when there's no article to show.
+    pub(super) fn read(&mut self, id: u64, asked: bool, cx: &mut Context<Self>) {
         let Some(tab) = self.tab(id) else { return };
         let Some(page) = tab.page.clone() else { return };
         let uri = tab.uri.clone();
@@ -180,12 +179,25 @@ impl Browser {
             tx.try_send(result).ok();
         });
         cx.spawn(async move |browser, cx| {
-            let Ok(Ok(json)) = rx.recv().await else { return };
-            let Ok(Some(article)) = serde_json::from_str::<Option<Article>>(&json) else { return };
+            let article = match rx.recv().await {
+                Ok(Ok(json)) => serde_json::from_str::<Option<Article>>(&json).ok().flatten(),
+                _ => None,
+            };
             browser
                 .update(cx, |browser, cx| {
-                    let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri) else { return };
+                    // Not if the reader has gone on to another page.
+                    let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri && !tab.loading) else { return };
+                    let Some(article) = article else {
+                        if asked {
+                            crate::store::tell("Michi couldn't find an article on this page to show.".into());
+                            cx.notify();
+                        }
+                        return;
+                    };
                     let Some(page) = tab.page.clone() else { return };
+                    if asked && let Some(host) = michi_engine::url::host(&uri) {
+                        crate::sites::update(cx, |sites| sites.set_reading(&host, true));
+                    }
                     let settings = crate::settings::get(cx);
                     let look = Look { font: settings.reading_font.css(), width: settings.reading_width.ems() };
                     let html = page_html(&article, next.as_ref(), &look);
@@ -218,7 +230,7 @@ impl Browser {
         }
         let site_reads = michi_engine::url::host(&tab.uri).is_some_and(|host| crate::sites::get(cx).reads(&host));
         if next.as_deref() == Some(tab.uri.as_str()) || site_reads {
-            self.read(id, cx);
+            self.read(id, false, cx);
         }
     }
 }

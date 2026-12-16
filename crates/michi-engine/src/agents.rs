@@ -29,6 +29,15 @@ pub enum BrowserName {
 impl BrowserName {
     pub const ALL: [BrowserName; 3] = [BrowserName::Safari, BrowserName::Chrome, BrowserName::Firefox];
 
+    /// The browser's name, as people know it.
+    pub fn name(self) -> &'static str {
+        match self {
+            BrowserName::Safari => "Safari",
+            BrowserName::Chrome => "Chrome",
+            BrowserName::Firefox => "Firefox",
+        }
+    }
+
     /// What Michi sends as this browser. Safari's says Mac, as Safari runs
     /// nowhere else; the others say Linux, as Michi does. Update the versions
     /// with each release.
@@ -85,8 +94,9 @@ fn browser_for(agents: &BTreeMap<String, BrowserName>, host: &str) -> Option<Bro
     }
 }
 
-/// Sets up the sites' browsers for a new web view. Connect it after the
-/// other navigation handlers, as it settles the navigations they leave.
+/// Sets up the sites' browsers for a new web view. Connect it after HTTPS-only,
+/// whose upgrades come first. It leaves clicks that open a new tab alone, so
+/// the handler that opens them, connected later, still sees them.
 pub(crate) unsafe fn watch(web_view: *mut wk::WebKitWebView) {
     unsafe {
         let session = wk::webkit_web_view_get_network_session(web_view);

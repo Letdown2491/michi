@@ -15,7 +15,7 @@ use crate::theme::*;
 use std::rc::Rc;
 use std::time::Duration;
 
-use michi_engine::{ClearData, Permission, Profile, SiteData};
+use michi_engine::{BrowserName, ClearData, Permission, Profile, SiteData};
 
 use crate::history::History;
 use crate::settings::{self, Choice, Search, SettingsStore};
@@ -1031,6 +1031,25 @@ impl SettingsPage {
                 cx,
             ),
         );
+        let browser_site = site.clone();
+        let browser = row(
+            "Browser",
+            Some(
+                "Michi tells sites it's Safari, which shares its engine. If this site says your browser isn't supported, try another.",
+            ),
+            self.select(
+                "site-browser",
+                BrowserName::ALL.iter().map(|b| (b.name().to_lowercase().into(), b.name().into())).collect(),
+                sites::get(cx).site_browser(site).name().to_lowercase().into(),
+                move |_, key, cx| {
+                    let chosen = BrowserName::ALL.into_iter().find(|b| b.name().to_lowercase() == key);
+                    if let Some(chosen) = chosen {
+                        sites::update(cx, |store| store.set_site_browser(&browser_site, chosen));
+                    }
+                },
+                cx,
+            ),
+        );
         let stored = match &site.data {
             Some(data) => stored_summary(data),
             None => "Nothing stored".into(),
@@ -1044,7 +1063,7 @@ impl SettingsPage {
                 .gap(px(12.))
                 .child(title(&format!("Forget {}?", site.name)))
                 .child(description(
-                    "This deletes its cookies and stored data, which signs you out of it, its History, and resets its permissions and zoom. Bookmarks stay.",
+                    "This deletes its cookies and stored data, which signs you out of it, its History, and resets its permissions, zoom, reading view and browser. Bookmarks stay.",
                 ))
                 .child(
                     div()
@@ -1080,6 +1099,7 @@ impl SettingsPage {
                 group("Permissions", permissions),
                 group("Zoom", vec![zoom]),
                 group("Reading view", vec![reading]),
+                group("Browser", vec![browser]),
                 group("Stored data", vec![forget]),
             ]
         };
@@ -1435,6 +1455,10 @@ fn summary(store: &SiteStore, site: &Site) -> String {
     }
     if store.site_reads(site) {
         parts.push("Reading view".into());
+    }
+    let browser = store.site_browser(site);
+    if browser != BrowserName::Safari {
+        parts.push(format!("Told it's {}", browser.name()));
     }
     parts.join(" · ")
 }

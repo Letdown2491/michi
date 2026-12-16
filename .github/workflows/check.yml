@@ -52,6 +52,7 @@ jobs:
               rustup component add rustfmt clippy
               cargo fmt --check
               cargo clippy -q --locked --all-targets -- -D warnings
+              cargo clippy -q --locked --all-targets --features michi/control -- -D warnings
               cargo test -q --locked
               cargo metadata -q --format-version 1 --locked --filter-platform x86_64-unknown-linux-gnu > /tmp/meta.json
               cp /tmp/meta.json /src/target/meta.json

@@ -620,10 +620,13 @@ def check_budgets(apps, results, scenarios):
                 if key == "binary_mb":
                     value = app.binary_mb()
                 else:
-                    value = median([run[key] for run in results[app.name][scenario]])
-                if value is None and key == "ready_s":
-                    over.append(f"{app.name}, {scenario}: never settled")
-                elif value is not None and value > limit:
+                    runs = [run.get(key) for run in results[app.name][scenario]]
+                    value = None if None in runs else median(runs)
+                # A measure that couldn't be taken, such as a hang on quit
+                # or a window that never came, fails its budget.
+                if value is None:
+                    over.append(f"{app.name}, {scenario}: {key} couldn't be measured")
+                elif value > limit:
                     over.append(f"{app.name}, {scenario}: {key} {value:.2f} is over {limit}")
     return over
 

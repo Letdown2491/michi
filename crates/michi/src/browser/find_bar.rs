@@ -44,8 +44,10 @@ pub(super) struct FindState {
     pub matches: Option<u32>,
     /// Which match is shown, from 1, when Michi can tell.
     pub current: Option<u32>,
-    /// The address searched, to search again on the next page.
+    /// The address searched, and which load of it, to search again on the
+    /// next page.
     pub searched: String,
+    searched_load: u64,
     /// Counts searches and steps, so a late answer about the shown match
     /// is dropped.
     serial: u64,
@@ -56,7 +58,7 @@ impl Browser {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
         cx.subscribe_in(&input, window, |browser, _, event: &InputEvent, _, cx| match event {
             InputEvent::Change => browser.search(cx),
-            InputEvent::PressEnter { shift, .. } => browser.step_match(!shift),
+            InputEvent::PressEnter { shift, .. } => browser.step_match(!shift, cx),
             _ => {}
         })
         .detach();
@@ -68,14 +70,20 @@ impl Browser {
         self.find.matches = None;
         self.find.current = None;
         self.find.serial += 1;
-        self.find.searched = self.tab(self.active).map(|tab| tab.uri.clone()).unwrap_or_default();
+        let (uri, load) = self.tab(self.active).map_or((String::new(), 0), |tab| (tab.uri.clone(), tab.loads));
+        self.find.searched = uri;
+        self.find.searched_load = load;
         if let Some(page) = self.active_page() {
             page.find(&text);
         }
         cx.notify();
     }
 
-    fn step_match(&mut self, forward: bool) {
+    fn step_match(&mut self, forward: bool, cx: &mut Context<Self>) {
+        // On a page not yet searched, Enter searches it.
+        if self.tab(self.active).is_some_and(|tab| !self.searched(tab)) {
+            return self.search(cx);
+        }
         // WebKit answers each step with a new count, and the place is
         // found again then.
         self.find.serial += 1;
@@ -115,11 +123,26 @@ impl Browser {
         .detach();
     }
 
-    /// Searches again on a new page, whose highlights and count start over.
+    /// Whether the page shown is the one last searched.
+    fn searched(&self, tab: &crate::tabs::Tab) -> bool {
+        tab.uri == self.find.searched && tab.loads == self.find.searched_load
+    }
+
+    /// Searches again on a new page of the same site, whose highlights and
+    /// count start over. Another site isn't searched until asked: WebKit
+    /// selects what it finds, so the site could read the words.
     pub(super) fn search_new_page(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tab(self.active) else { return };
-        if self.find.open && !tab.loading && tab.uri != self.find.searched {
+        if !self.find.open || tab.loading || self.searched(tab) {
+            return;
+        }
+        let site = michi_engine::url::site_of;
+        if site(&tab.uri).is_some() && site(&tab.uri) == site(&self.find.searched) {
             self.search(cx);
+        } else if self.find.matches.is_some() {
+            self.find.matches = None;
+            self.find.current = None;
+            cx.notify();
         }
     }
 
@@ -138,11 +161,11 @@ impl Browser {
     }
 
     pub(super) fn find_next(&mut self, _: &FindNext, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.open { self.step_match(true) } else { self.open_find(&Find, window, cx) }
+        if self.find.open { self.step_match(true, cx) } else { self.open_find(&Find, window, cx) }
     }
 
     pub(super) fn find_previous(&mut self, _: &FindPrevious, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.open { self.step_match(false) } else { self.open_find(&Find, window, cx) }
+        if self.find.open { self.step_match(false, cx) } else { self.open_find(&Find, window, cx) }
     }
 
     pub(super) fn close_find(&mut self, _: &CloseFind, window: &mut Window, cx: &mut Context<Self>) {
@@ -213,9 +236,13 @@ impl Browser {
                     .child(status),
             )
             .child(
-                small("find-previous", "icons/chevron-up.svg").on_click(cx.listener(|b, _, _, _| b.step_match(false))),
+                small("find-previous", "icons/chevron-up.svg")
+                    .on_click(cx.listener(|b, _, _, cx| b.step_match(false, cx))),
             )
-            .child(small("find-next", "icons/chevron-down.svg").on_click(cx.listener(|b, _, _, _| b.step_match(true))))
+            .child(
+                small("find-next", "icons/chevron-down.svg")
+                    .on_click(cx.listener(|b, _, _, cx| b.step_match(true, cx))),
+            )
             .child(
                 small("find-close", "icons/close.svg")
                     .on_click(cx.listener(|b, _, w, cx| b.close_find(&CloseFind, w, cx))),

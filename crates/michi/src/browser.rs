@@ -482,9 +482,13 @@ impl Browser {
                             ScrollDelta::Lines(d) => d.y,
                             ScrollDelta::Pixels(d) => f32::from(d.y) / 50.,
                             // A page at a time: a notch each.
-                            ScrollDelta::Pages(d) => d.y.signum(),
+                            ScrollDelta::Pages(d) if d.y != 0. => d.y.signum(),
+                            ScrollDelta::Pages(_) => 0.,
                         };
-                        gestures.add_zoom(notches);
+                        // A sideways scroll doesn't zoom.
+                        if notches != 0. {
+                            gestures.add_zoom(notches);
+                        }
                         return handled;
                     }
                     // A right-click opens the page's menu, which a click closes.

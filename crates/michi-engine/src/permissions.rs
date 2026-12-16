@@ -152,13 +152,17 @@ unsafe extern "C" fn permission_requested(
         let Some(permissions) = classify(request) else { return GFALSE };
         let uri = wk::webkit_web_view_get_uri(web_view);
         let uri = if uri.is_null() { String::new() } else { CStr::from_ptr(uri).to_string_lossy().into_owned() };
-        let Some(site) = crate::url::host(&uri) else { return GFALSE };
+        let Some(mut site) = crate::url::host(&uri) else { return GFALSE };
         let embedded = if permissions == [Permission::Cookies] {
             let data = request as *mut wk::WebKitWebsiteDataAccessPermissionRequest;
             let domain = wk::webkit_website_data_access_permission_request_get_requesting_domain(data);
-            if domain.is_null() {
+            // The site the grant is for, which the view's address may have
+            // moved on from.
+            let current = wk::webkit_website_data_access_permission_request_get_current_domain(data);
+            if domain.is_null() || current.is_null() {
                 return GFALSE;
             }
+            site = CStr::from_ptr(current).to_string_lossy().into_owned();
             Some(CStr::from_ptr(domain).to_string_lossy().into_owned())
         } else {
             None

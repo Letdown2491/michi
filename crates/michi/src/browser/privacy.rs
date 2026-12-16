@@ -186,10 +186,10 @@ impl Browser {
                     && !open.iter().any(|h| michi_engine::url::within(h, &d.domain))
             };
             for site in data.iter().filter(unused) {
-                let domain = site.domain.clone();
+                // The log doesn't say which site: it would record where you browse.
                 profile.forget_site(&site.domain, move |ok| {
                     if !ok {
-                        log::warn!("couldn't delete what {domain} stored");
+                        log::warn!("couldn't delete what a closed tab's site stored");
                     }
                 });
             }
@@ -429,11 +429,7 @@ impl Browser {
         let told = sites::get(cx).browser(&host);
         let mut choices = div().flex().gap(px(8.));
         for browser in BrowserName::ALL {
-            let name = match browser {
-                BrowserName::Safari => "Safari",
-                BrowserName::Chrome => "Chrome",
-                BrowserName::Firefox => "Firefox",
-            };
+            let name = browser.name();
             let id = match browser {
                 BrowserName::Safari => "privacy-safari",
                 BrowserName::Chrome => "privacy-chrome",

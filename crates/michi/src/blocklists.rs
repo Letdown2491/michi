@@ -54,6 +54,10 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
     // Set once an update has applied a filter, so the stored one, loading
     // more slowly, doesn't replace it.
     let updated = Rc::new([std::cell::Cell::new(false), std::cell::Cell::new(false)]);
+    // Says whether each stored list loaded, so one that didn't is fetched
+    // again now rather than tomorrow.
+    let (loaded_tx, loaded_rx) = async_channel::unbounded();
+    let mut loading = 0;
     for (index, id) in [FILTER_ID, MALWARE_ID].into_iter().enumerate() {
         if index == 1 && !malware {
             profile.set_guard_filter(None);
@@ -63,21 +67,33 @@ pub async fn run(profile: Rc<Profile>, dir: PathBuf, lists: Vec<&'static str>, w
         let updated = updated.clone();
         let stamp = stamp.clone();
         let wanted = wanted.clone();
-        store.load(id, move |result| match result {
-            Ok(filter) if !updated[index].get() && wanted() => {
-                if index == 0 {
-                    profile.set_content_filter(&filter);
-                    log::info!("blocking ads with uBlock Origin Lite {}", stamp.as_deref().unwrap_or("lists").trim());
-                } else {
-                    profile.set_guard_filter(Some(&filter));
+        let loaded_tx = loaded_tx.clone();
+        loading += 1;
+        store.load(id, move |result| {
+            loaded_tx.try_send(result.is_ok()).ok();
+            match result {
+                Ok(filter) if !updated[index].get() && wanted() => {
+                    if index == 0 {
+                        profile.set_content_filter(&filter);
+                        log::info!(
+                            "blocking ads with uBlock Origin Lite {}",
+                            stamp.as_deref().unwrap_or("lists").trim()
+                        );
+                    } else {
+                        profile.set_guard_filter(Some(&filter));
+                    }
                 }
+                Ok(_) => {}
+                Err(error) => log::info!("couldn't load the stored {id} lists: {error:#}"),
             }
-            Ok(_) => {}
-            Err(_) => log::info!("no {id} lists stored yet"),
         });
     }
+    let mut all_loaded = true;
+    for _ in 0..loading {
+        all_loaded &= loaded_rx.recv().await.unwrap_or(false);
+    }
 
-    let current = stamp.as_deref().map(str::trim).filter(|s| s.ends_with(&version_suffix(&lists)));
+    let current = stamp.as_deref().map(str::trim).filter(|s| all_loaded && s.ends_with(&version_suffix(&lists)));
     if current.is_some() && !due(&stamp_path) {
         return;
     }

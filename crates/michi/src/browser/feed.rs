@@ -187,7 +187,8 @@ fn feed_page(feed: &Feed, font: &str) -> String {
 <html>
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; style-src 'unsafe-inline'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src * data:; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
 <meta name="viewport" content="width=device-width">
 <meta name="michi-feed-view" content="">
 <title>{title}</title>
@@ -243,7 +244,8 @@ impl Browser {
             let Ok(feed) = serde_json::from_str::<Feed>(&json) else { return };
             browser
                 .update(cx, |browser, cx| {
-                    let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri) else { return };
+                    // Not if the reader has gone on to another page.
+                    let Some(tab) = browser.tab_mut(id).filter(|tab| tab.uri == uri && !tab.loading) else { return };
                     let Some(page) = tab.page.clone() else { return };
                     let font = crate::settings::get(cx).reading_font.css();
                     tab.reading = Some(uri.clone());

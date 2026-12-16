@@ -14,6 +14,7 @@ echo "pre-push: checking formatting"
 "$dev" cargo fmt --check
 echo "pre-push: running clippy"
 "$dev" cargo clippy -q --locked --all-targets -- -D warnings
+"$dev" cargo clippy -q --locked --all-targets --features michi/control -- -D warnings
 echo "pre-push: running the tests"
 "$dev" cargo test -q --locked
 echo "pre-push: checking the third-party notices are current"

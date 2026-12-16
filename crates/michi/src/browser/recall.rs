@@ -100,6 +100,12 @@ impl Browser {
             });
         }
         let description = tab.links.search.clone().filter(|search| search.kind == "opensearch")?;
+        // Only from the page's own site: reading it says someone is typing.
+        let site = michi_engine::url::site_of(&tab.uri)?;
+        let from = michi_engine::url::host(&description.url)?;
+        if !michi_engine::url::within(&from, &site) && !michi_engine::url::within(&site, &from) {
+            return None;
+        }
         self.read_opensearch(description.url, cx);
         None
     }
