@@ -599,11 +599,11 @@ limitations under the License.
 | yoke | 0.8.4 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | yoke-derive | 0.8.4 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | zbus | 5.19.0 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
-| zbus | 6.6.0 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
+| zbus | 6.9.0 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zbus-lockstep | 0.5.2 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | zbus-lockstep-macros | 0.5.2 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | zbus_macros | 5.19.0 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
-| zbus_macros | 6.6.0 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
+| zbus_macros | 6.9.0 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zbus_names | 4.3.5 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zbus_utils | 6.2.0 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zbus_xml | 5.2.1 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
@@ -626,6 +626,7 @@ limitations under the License.
 | zmij | 1.0.23 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | zocket | 0.2.1 | MIT | [8e502282f5cc](#text-8e502282f5cc) |
 | zopfli | 0.8.4 | Apache-2.0 | [b969ab4be2f6](#text-b969ab4be2f6) |
+| zoter | 0.3.0 | MIT | [22855ebebc17](#text-22855ebebc17) |
 | zruntime | 0.2.5 | MIT | [23671245a853](#text-23671245a853) |
 | zune-core | 0.5.5 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
 | zune-inflate | 0.2.55 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
@@ -11201,6 +11202,38 @@ Apache License
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+```
+
+<a id="text-22855ebebc17"></a>
+
+### 22855ebebc17
+
+```text
+Copyright (c) 2026 Zeeshan Ali Khan & zoter contributors
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 <a id="text-23671245a853"></a>
