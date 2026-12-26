@@ -69,6 +69,15 @@ pub fn origin(uri: &str) -> Option<String> {
     parts(uri).map(|p| p.origin())
 }
 
+/// Whether `host` is this machine, where development servers rarely have
+/// HTTPS.
+pub fn is_loopback(host: &str) -> bool {
+    let host = host.trim_matches(['[', ']']);
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
 /// Whether the address is a web page: `http` or `https`.
 pub fn is_web(uri: &str) -> bool {
     parts(uri).is_some_and(|p| p.scheme == "http" || p.scheme == "https")

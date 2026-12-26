@@ -1,5 +1,6 @@
 //! Michi: a web browser with a GPUI interface and the WPE WebKit engine.
 
+mod activation;
 mod assets;
 mod base64;
 mod blocklists;
@@ -11,6 +12,7 @@ mod control;
 mod extensions;
 mod fetch;
 mod history;
+mod instance;
 mod keys;
 mod niri;
 mod notice;
@@ -36,7 +38,8 @@ fn main() -> Result<()> {
     // First, before any web process starts, as they take Michi's standard
     // error when they do.
     let console = console::watch();
-    let mut logger = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
+    let mut logger =
+        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,zbus=warn,tracing=warn"));
     if let Some(log) = console.as_ref().and_then(|c| c.log.try_clone().ok()) {
         logger.target(env_logger::Target::Pipe(Box::new(log)));
     }
@@ -49,12 +52,33 @@ fn main() -> Result<()> {
     // The name media keys and the desktop's media controls show for pages
     // playing sound.
     glib::set_application_name("Michi");
-    let uris: Vec<String> = std::env::args().skip(1).collect();
+    let uris: Vec<String> = std::env::args().skip(1).filter_map(|arg| instance::address(&arg)).collect();
+    // Read before GPUI takes it from the environment.
+    let token = std::env::var("XDG_ACTIVATION_TOKEN").ok().filter(|token| !token.is_empty());
+    // Logged rather than returned: standard error is the pipe by now.
+    let instance = match instance::claim(&uris, token, &browser::profile_dirs().0) {
+        Ok(Some(instance)) => instance,
+        Ok(None) => {
+            log::info!("handed over to the Michi already running");
+            return Ok(());
+        }
+        Err(error) => {
+            log::error!("couldn't start: {error:#}");
+            std::process::exit(1);
+        }
+    };
+    let instance = std::rc::Rc::new(instance);
 
     gpui_platform::application().with_assets(assets::Assets).run(move |cx: &mut App| {
         gpui_kit::component::init(cx);
         style_components(cx);
         cx.bind_keys(browser::key_bindings());
+        let closing = instance.clone();
+        cx.on_app_quit(move |_| {
+            closing.release_name();
+            async {}
+        })
+        .detach();
 
         let bounds = Bounds::centered(None, size(px(1280.), px(844.)), cx);
         let options = WindowOptions {
@@ -66,15 +90,16 @@ fn main() -> Result<()> {
             window_decorations: Some(WindowDecorations::Client),
             ..Default::default()
         };
-        let (uris, blocked) = (uris.clone(), blocked.clone());
+        let (uris, blocked, requests) = (uris.clone(), blocked.clone(), instance.requests.clone());
         let opened = cx.open_window(options, move |window, cx| {
-            let browser = cx.new(|cx| match Browser::new(uris.clone(), blocked.clone(), window, cx) {
-                Ok(browser) => browser,
-                Err(error) => {
-                    log::error!("couldn't start: {error:#}");
-                    std::process::exit(1);
-                }
-            });
+            let browser =
+                cx.new(|cx| match Browser::new(uris.clone(), blocked.clone(), requests.clone(), window, cx) {
+                    Ok(browser) => browser,
+                    Err(error) => {
+                        log::error!("couldn't start: {error:#}");
+                        std::process::exit(1);
+                    }
+                });
             cx.new(|cx| Root::new(browser, window, cx))
         });
         // The window opens once the app is running.

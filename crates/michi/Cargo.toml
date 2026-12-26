@@ -32,11 +32,13 @@ anyhow.workspace = true
 raw-window-handle = "0.6"
 async-channel = "2"
 futures = "0.3"
+# One Michi at a time, over the session bus.
+zbus = "6.9"
 libc = "0.2"
 glib-sys.workspace = true
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 getrandom = "0.4.3"
 sha2 = "0.11.3"

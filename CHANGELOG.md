@@ -2,6 +2,12 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
+## Unreleased
+
+- **Michi can be your default browser.** Only one Michi runs at a time: a link from another app opens as a tab in the window you already have, and brings it forward. Settings, under General, says how to set it as the default.
+- **No more blank window.** With no tab open, Michi shows the keys that open one.
+- **Local development sites open.** Typing `localhost:5173` or another address on your own computer now uses `http://` rather than `https://`.
+
 ## v0.3.0 (2026-12-16)
 
 Michi now shows articles and feeds cleanly, searches the site you're on, and gets turned away by fewer sites.

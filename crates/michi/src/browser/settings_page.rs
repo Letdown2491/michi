@@ -21,6 +21,9 @@ use crate::history::History;
 use crate::settings::{self, Choice, Search, SettingsStore};
 use crate::sites::{self, Decision, Site, SiteStore, permission_title};
 
+/// What makes Michi the default browser, where the desktop has no setting.
+const SET_DEFAULT: &str = "xdg-settings set default-web-browser io.github.Letdown2491.michi.desktop";
+
 /// The settings screen's address.
 pub(super) const SETTINGS_URI: &str = "michi:settings";
 
@@ -528,6 +531,23 @@ impl SettingsPage {
         let downloads_dir = s.downloads_dir.clone();
         let shown = downloads_dir.clone().unwrap_or_else(default_downloads_dir);
         vec![
+            group(
+                "Default browser",
+                vec![
+                    row(
+                        "Open links with Michi",
+                        Some(&format!(
+                            "Michi can't make itself the default. In GNOME, choose it under Default Apps. Elsewhere, run: {SET_DEFAULT}"
+                        )),
+                        button("copy-default", "Copy command")
+                            .on_click(|_: &ClickEvent, _, cx| {
+                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(SET_DEFAULT.into()))
+                            })
+                            .into_any_element(),
+                    )
+                    .keywords("default browser links xdg-settings"),
+                ],
+            ),
             group(
                 "Startup",
                 vec![

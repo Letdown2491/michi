@@ -569,7 +569,8 @@ pub fn address_for(input: &str, search: &str) -> Option<String> {
     Some(typed_address(input).unwrap_or_else(|| search.replacen("%s", &percent_encode(input), 1)))
 }
 
-/// The address typed, or `None` when it's words to search for.
+/// The address typed, or `None` when it's words to search for. One on this
+/// machine opens over HTTP, any other bare one over HTTPS.
 pub fn typed_address(input: &str) -> Option<String> {
     let input = input.trim();
     let looks_like_scheme = input
@@ -579,11 +580,18 @@ pub fn typed_address(input: &str) -> Option<String> {
         return Some(input.to_string());
     }
     let first = input.split('/').next().unwrap_or_default();
-    let is_host = !input.contains(char::is_whitespace)
-        && (first.contains('.') || first.starts_with("localhost"))
-        && !first.starts_with('.')
-        && !first.ends_with('.');
-    if is_host {
+    if input.contains(char::is_whitespace) {
+        return None;
+    }
+    // The host alone, without a port.
+    let host = match first.strip_prefix('[') {
+        Some(rest) => rest.split_once(']').map_or(first, |(host, _)| host),
+        None => first.split_once(':').map_or(first, |(host, _)| host),
+    };
+    if michi_engine::url::is_loopback(host) {
+        return Some(format!("http://{input}"));
+    }
+    if first.contains('.') && !first.starts_with('.') && !first.ends_with('.') {
         return Some(format!("https://{input}"));
     }
     None
@@ -636,6 +644,13 @@ mod tests {
 
     #[test]
     fn tells_addresses_from_searches() {
+        for local in
+            ["localhost", "localhost:5173", "app.localhost:3000/x", "127.0.0.1:3001", "[::1]:5173", "0.0.0.0:8000"]
+        {
+            assert_eq!(typed_address(local), Some(format!("http://{local}")));
+        }
+        assert_eq!(typed_address("localhost.example.com").as_deref(), Some("https://localhost.example.com"));
+        assert_eq!(typed_address("192.168.1.1").as_deref(), Some("https://192.168.1.1"));
         assert_eq!(typed_address("example.com").as_deref(), Some("https://example.com"));
         assert_eq!(typed_address("michi:history").as_deref(), Some("michi:history"));
         assert_eq!(typed_address("rust borrow checker"), None);
@@ -650,7 +665,7 @@ mod tests {
     fn reads_addresses_and_searches() {
         assert_eq!(address_for("https://a.org/x", DDG).unwrap(), "https://a.org/x");
         assert_eq!(address_for("wikipedia.org", DDG).unwrap(), "https://wikipedia.org");
-        assert_eq!(address_for("localhost:8080/x", DDG).unwrap(), "https://localhost:8080/x");
+        assert_eq!(address_for("localhost:8080/x", DDG).unwrap(), "http://localhost:8080/x");
         assert_eq!(address_for("about:blank", DDG).unwrap(), "about:blank");
         assert_eq!(
             address_for("rust borrow checker", DDG).unwrap(),

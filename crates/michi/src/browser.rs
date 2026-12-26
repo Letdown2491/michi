@@ -399,6 +399,7 @@ impl Browser {
     pub fn new(
         uris: Vec<String>,
         blocked: Option<async_channel::Receiver<crate::console::Blocked>>,
+        requests: async_channel::Receiver<crate::instance::Open>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<Self> {
@@ -703,25 +704,26 @@ impl Browser {
             Active::Open(index) => open_ids.get(index).copied(),
             Active::None => None,
         };
-        if uris.is_empty() {
-            match restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
+        let restored = restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied());
+        if !browser.open_uris(&uris, window, cx)? {
+            match restored {
                 Some(id) => browser.activate(id, window, cx),
                 None => browser.show_no_tab(window, cx),
             }
-        } else {
-            // Each new tab goes on top, so the last address opens first.
-            let mut first = None;
-            for uri in uris.iter().rev().filter(|uri| !is_screen_uri(uri)) {
-                first = Some(browser.open_tab(Some(uri), cx)?);
-            }
-            match first.or(restored).or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied()) {
-                Some(id) => browser.activate(id, window, cx),
-                None => browser.show_no_tab(window, cx),
-            }
+            // A screen shows over the tab that would have been shown.
             if let Some(uri) = uris.iter().find(|uri| is_screen_uri(uri)) {
                 browser.show_michi_address(uri, window, cx);
             }
         }
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(request) = requests.recv().await {
+                let opened = this.update_in(cx, |browser, window, cx| browser.open_from_outside(request, window, cx));
+                if opened.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         browser.apply_settings(window, cx);
         cx.observe_global_in::<SettingsStore>(window, |browser, window, cx| browser.apply_settings(window, cx))
@@ -923,6 +925,45 @@ impl Browser {
             _ => {}
         })
         .detach();
+    }
+
+    /// Opens web addresses and files as new tabs and shows the first, then
+    /// any screen among them over it. Says whether a tab was shown.
+    fn open_uris(&mut self, uris: &[String], window: &mut Window, cx: &mut Context<Self>) -> Result<bool> {
+        // Each new tab goes on top, so the last address opens first.
+        let mut first = None;
+        for uri in uris.iter().rev().filter(|uri| !is_screen_uri(uri)) {
+            first = Some(self.open_tab(Some(uri), cx)?);
+        }
+        let Some(first) = first else { return Ok(false) };
+        self.activate(first, window, cx);
+        if let Some(uri) = uris.iter().find(|uri| is_screen_uri(uri)) {
+            self.show_michi_address(uri, window, cx);
+        }
+        Ok(true)
+    }
+
+    /// Another app, or a second start, asked for Michi: opens what it gave
+    /// and brings the window forward.
+    fn open_from_outside(&mut self, request: crate::instance::Open, window: &mut Window, cx: &mut Context<Self>) {
+        match self.open_uris(&request.uris, window, cx) {
+            Ok(true) => {}
+            Ok(false) => {
+                if let Some(uri) = request.uris.iter().find(|uri| is_screen_uri(uri)) {
+                    self.show_michi_address(uri, window, cx);
+                }
+            }
+            Err(error) => log::error!("couldn't open a tab: {error:#}"),
+        }
+        match request.token {
+            Some(token) => {
+                if let Err(error) = raise(window, token) {
+                    log::warn!("couldn't bring the window forward: {error:#}");
+                }
+            }
+            None => window.activate_window(),
+        }
+        cx.notify();
     }
 
     /// Opens a tab at the top of the open tabs. Doesn't switch to it.
@@ -1689,7 +1730,7 @@ fn sync_after_dispatch(this: &gpui::WeakEntity<Browser>, window: AnyWindowHandle
 /// `~/.local/share/michi/default`, `~/.cache/michi/default`, and the user's
 /// downloads folder.
 /// Where the profile keeps its data, and its cache.
-fn profile_dirs() -> (PathBuf, PathBuf) {
+pub(crate) fn profile_dirs() -> (PathBuf, PathBuf) {
     (glib::user_data_dir().join("michi").join("default"), glib::user_cache_dir().join("michi").join("default"))
 }
 
@@ -1699,6 +1740,47 @@ fn open_profile() -> Result<(Profile, PathBuf)> {
         glib::user_special_dir(glib::UserDirectory::Downloads).unwrap_or_else(|| glib::home_dir().join("Downloads"));
     log::info!("profile at {}, downloads to {}", data.display(), downloads.display());
     Ok((Profile::persistent(&data, &cache, &downloads)?, data))
+}
+
+/// What shows with no tab open: the keys that open one, quietly.
+fn empty_screen(can_reopen: bool) -> impl IntoElement {
+    let rows = [
+        Some(("New tab", "Ctrl+T")),
+        can_reopen.then_some(("Reopen closed tab", "Ctrl+Shift+T")),
+        Some(("Search or enter address", "Ctrl+L")),
+    ];
+    let (names, keys): (Vec<_>, Vec<_>) = rows.into_iter().flatten().unzip();
+    let column = || div().flex().flex_col().gap(px(14.));
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .gap(px(28.))
+        .text_size(px(14.))
+        .text_color(rgb(MUTED))
+        .child(column().items_end().children(names.into_iter().map(|name| div().child(name))))
+        .child(
+            column()
+                .font_family(MONO)
+                .text_color(rgb(TEXT_SOFT))
+                .children(keys.into_iter().map(|key| div().child(key))),
+        )
+}
+
+fn raise(window: &Window, token: String) -> Result<()> {
+    let no_handle = |error| anyhow::anyhow!("no window handle: {error:?}");
+    let RawDisplayHandle::Wayland(display) = window.display_handle().map_err(no_handle)?.as_raw() else {
+        bail!("not a Wayland display")
+    };
+    let RawWindowHandle::Wayland(surface) =
+        raw_window_handle::HasWindowHandle::window_handle(window).map_err(no_handle)?.as_raw()
+    else {
+        bail!("not a Wayland window")
+    };
+    // SAFETY: both are GPUI's own, live as long as the window.
+    unsafe { crate::activation::activate(display.display.as_ptr(), surface.surface.as_ptr(), token) }
 }
 
 fn modifiers(m: &gpui::Modifiers) -> Modifiers {
@@ -2071,7 +2153,8 @@ impl Render for Browser {
                     page.key(false, 0, keyval, modifiers(&event.keystroke.modifiers));
                 }
             })
-            .child(host);
+            .child(host)
+            .when(self.tab(self.active).is_none(), |area| area.relative().child(empty_screen(!self.closed.is_empty())));
 
         let mut root =
             div()
