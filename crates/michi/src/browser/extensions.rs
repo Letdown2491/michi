@@ -2,7 +2,7 @@
 //! reach tabs and windows, the toolbar buttons, and the popup.
 //!
 //! The popup is a page on a second native surface, shown in a popover
-//! under the extension's button.
+//! under the extension's button. Side panels are in `extension_panel`.
 //!
 //! Frames an extension puts in a page, such as a password manager's list of
 //! logins, show the same way: on surfaces over the page, at the place of an
@@ -21,6 +21,7 @@ use gpui::{
 use michi_engine::{Frame, FrameSink, NewPage, Page, Reply};
 use serde_json::{Value, json};
 
+use super::extension_panel::Panel;
 use super::{Browser, PageEvent, modifiers, share_clipboard};
 use crate::extensions::host::{self, Host, Running, err, ok};
 use crate::extensions::{self, Extension, ExtensionStore, SCHEME, page_scripts};
@@ -105,6 +106,7 @@ pub(super) struct Extensions {
     popup_page: Rc<RefCell<Option<Rc<Page>>>>,
     popup_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub popup_clicked: Rc<Cell<bool>>,
+    pub panel: Panel,
     focus: FocusHandle,
     buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     seen: HashMap<u64, Seen>,
@@ -117,6 +119,17 @@ pub(super) struct Extensions {
     slots: Vec<OverlaySlot>,
     /// Extension frames in pages, by the ID their content script gave.
     overlays: HashMap<String, Overlay>,
+    /// The small windows extensions opened, which show as tabs, by the
+    /// window ID they were given.
+    popup_windows: HashMap<i64, PopupWindow>,
+    last_window: i64,
+}
+
+struct PopupWindow {
+    host: String,
+    tab: u64,
+    /// The tab that was active when it opened, to go back to.
+    from: u64,
 }
 
 #[derive(Clone)]
@@ -146,6 +159,8 @@ impl FrameSink for Discard {
 }
 
 impl Extensions {
+    // Each is a part the window makes for extensions.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         surface: Rc<WindowCompositionSurface>,
         presenter: Rc<RefCell<Presenter>>,
@@ -154,8 +169,10 @@ impl Extensions {
         popup_clicked: Rc<Cell<bool>>,
         slots: Vec<OverlaySlot>,
         focus: FocusHandle,
+        panel: Panel,
     ) -> Self {
         Self {
+            panel,
             host: Host::default(),
             files: Rc::default(),
             // Extensions' page channel, then the date fields' (see
@@ -181,6 +198,8 @@ impl Extensions {
             popup_sizes: HashMap::new(),
             slots,
             overlays: HashMap::new(),
+            popup_windows: HashMap::new(),
+            last_window: WINDOW_ID,
         }
     }
 
@@ -362,6 +381,7 @@ impl Browser {
             let Some(page) = running.background.as_ref().map(|p| p.content_id()) else { continue };
             let own = format!("{}/", running.extension.origin());
             let open = self.ext.popup.as_ref().is_some_and(|p| p.host == host)
+                || self.ext.panel.is_open_for(&host)
                 || self.ext.overlays.values().any(|o| o.host == host)
                 || self.tabs.iter().any(|t| t.uri.starts_with(&own));
             let idle = running.background_loaded
@@ -392,7 +412,7 @@ impl Browser {
 
     /// Wakes an extension's background if it's asleep, so its pages can
     /// open in its process and its events reach it.
-    fn wake_background(&mut self, host: &str) {
+    pub(super) fn wake_background(&mut self, host: &str) {
         let Some(running) = self.ext.host.running.get(host) else { return };
         if !running.asleep {
             return;
@@ -437,6 +457,7 @@ impl Browser {
         if self.ext.popup.as_ref().is_some_and(|p| p.host == host) {
             self.close_popup(cx);
         }
+        self.forget_panel(host, cx);
         self.ext.host.stop(host);
         self.ext.files.borrow_mut().remove(host);
     }
@@ -462,6 +483,7 @@ impl Browser {
             .and_then(|r| r.background.clone())
             .into_iter()
             .chain(self.ext.popup.iter().filter(|p| p.host == host).map(|p| p.page.clone()))
+            .chain(self.ext.panel.page().filter(|_| self.ext.panel.is_open_for(host)))
             .chain(self.ext.overlays.values().filter(|o| o.host == host).map(|o| o.page.clone()))
             .chain(self.tabs.iter().filter(|t| t.uri.starts_with(&own)).filter_map(|t| t.page.clone()));
         for page in pages {
@@ -473,7 +495,7 @@ impl Browser {
 
     /// Gives a page of an extension's own what it needs: trust, and opening
     /// windows as tabs. For pages that aren't tabs, which have their own.
-    fn connect_extension_page(&self, page: &Page, extension: &Extension) {
+    pub(super) fn connect_extension_page(&self, page: &Page, extension: &Extension) {
         Self::trust_extension_page(page, extension);
         let engine = self.engine.clone();
         let presenter = self.presenter.clone();
@@ -537,6 +559,7 @@ impl Browser {
     fn page_is_live(&self, page: u64) -> bool {
         self.tab_for_page(page).is_some()
             || self.ext.popup.as_ref().is_some_and(|p| p.page.content_id() == page)
+            || self.ext.panel.shows(page)
             || self.ext.overlays.values().any(|o| o.page.content_id() == page)
             || self.ext.host.running.values().any(|r| r.background.as_ref().is_some_and(|b| b.content_id() == page))
     }
@@ -572,7 +595,7 @@ impl Browser {
         let mut value = json!({
             "id": Self::ext_tab_id(tab.id),
             "index": index,
-            "windowId": WINDOW_ID,
+            "windowId": self.window_of(tab.id),
             "active": active,
             "highlighted": active,
             "selected": active,
@@ -596,6 +619,22 @@ impl Browser {
             object.remove("title");
         }
         value
+    }
+
+    /// The window extensions are told a tab is in.
+    fn window_of(&self, tab: u64) -> i64 {
+        self.ext.popup_windows.iter().find(|(_, w)| w.tab == tab).map_or(WINDOW_ID, |(id, _)| *id)
+    }
+
+    /// A small window an extension opened, as long as its tab is.
+    fn popup_window_json(&self, id: i64, viewer: &Extension) -> Option<Value> {
+        let tab = self.tab(self.ext.popup_windows.get(&id)?.tab)?;
+        let (width, height) = self.page_size.get();
+        Some(json!({
+            "id": id, "focused": tab.id == self.active, "top": 0, "left": 0, "width": width, "height": height,
+            "incognito": false, "type": "popup", "state": "normal", "alwaysOnTop": false,
+            "tabs": [self.tab_json(tab, Some(viewer))],
+        }))
     }
 
     fn window_json(&self, populate: bool, viewer: &Extension) -> Value {
@@ -777,6 +816,8 @@ impl Browser {
                 ok(reply, Value::Null);
                 if self.ext.popup.as_ref().is_some_and(|p| p.page.content_id() == page) {
                     self.close_popup(cx);
+                } else if self.ext.panel.shows(page) {
+                    self.close_panel(cx);
                 } else if let Some(id) = self.tab_for_page(page).map(|t| t.id) {
                     self.close(id, window, cx);
                 }
@@ -1219,7 +1260,10 @@ impl Browser {
             "windows.get" => {
                 let populate = args.get(1).and_then(|o| o["populate"].as_bool()).unwrap_or(false);
                 match args.first().and_then(Value::as_i64) {
-                    Some(id) if id != WINDOW_ID && id != -2 => err(reply, "No window with that id"),
+                    Some(id) if id != WINDOW_ID && id != -2 => match self.popup_window_json(id, &extension) {
+                        Some(window) => ok(reply, window),
+                        None => err(reply, "No window with that id"),
+                    },
                     _ => ok(reply, self.window_json(populate, &extension)),
                 }
             }
@@ -1238,12 +1282,51 @@ impl Browser {
                     Ok(urls) => urls,
                     Err(error) => return err(reply, error),
                 };
+                let from = self.active;
+                let popup = details["type"].as_str() == Some("popup");
+                let mut opened = None;
                 for url in urls {
-                    self.extension_open_tab(&url, true, &extension, window, cx);
+                    opened = self.extension_open_tab(&url, true, &extension, window, cx);
                 }
-                ok(reply, self.window_json(true, &extension));
+                // A small window of its own shows as a tab, but keeps an ID,
+                // so the extension can close it when it's done.
+                match opened.filter(|_| popup) {
+                    Some(tab) => {
+                        self.ext.last_window += 1;
+                        let id = self.ext.last_window;
+                        self.ext.popup_windows.insert(id, PopupWindow { host, tab, from });
+                        let window = self.popup_window_json(id, &extension);
+                        ok(reply, window.unwrap_or(Value::Null));
+                    }
+                    None => ok(reply, self.window_json(true, &extension)),
+                }
             }
-            "windows.update" => ok(reply, self.window_json(false, &extension)),
+            "windows.update" => {
+                let id = args.first().and_then(Value::as_i64).unwrap_or(WINDOW_ID);
+                let focus = args.get(1).is_some_and(|o| o["focused"].as_bool() == Some(true));
+                match self.ext.popup_windows.get(&id).map(|w| w.tab) {
+                    Some(tab) => {
+                        if focus {
+                            self.activate(tab, window, cx);
+                        }
+                        let window = self.popup_window_json(id, &extension);
+                        ok(reply, window.unwrap_or(Value::Null));
+                    }
+                    None => ok(reply, self.window_json(false, &extension)),
+                }
+            }
+            // Only a small window the extension opened; never Michi's own.
+            "windows.remove" => {
+                let id = args.first().and_then(Value::as_i64).unwrap_or(WINDOW_ID);
+                let found = self.ext.popup_windows.get(&id).filter(|w| w.host == host).map(|w| (w.tab, w.from));
+                ok(reply, Value::Null);
+                if let Some((tab, from)) = found {
+                    if tab == self.active && self.tab(from).is_some() {
+                        self.activate(from, window, cx);
+                    }
+                    self.close(tab, window, cx);
+                }
+            }
             "permissions.contains" => {
                 let details = arg(args, 0);
                 ok(reply, json!(self.has_permissions(&extension, &details)));
@@ -1425,6 +1508,10 @@ impl Browser {
                 ok(reply, Value::Null);
                 self.open_popup(&host, window, cx);
             }
+            _ if call.starts_with("sidebarAction.") => {
+                let value = self.panel_call(&host, call, &arg(args, 0), cx);
+                ok(reply, value);
+            }
             "commands.getAll" => {
                 let commands = extension.manifest["commands"].as_object().cloned().unwrap_or_default();
                 let list: Vec<Value> = commands
@@ -1475,7 +1562,7 @@ impl Browser {
             return false;
         }
         if let Some(window) = query["windowId"].as_i64()
-            && window != WINDOW_ID
+            && window != self.window_of(tab.id)
             && window != -2
         {
             return false;
@@ -1688,6 +1775,14 @@ impl Browser {
             tabs.iter().any(|t| t.id == *id && michi_engine::url::origin(&t.uri).as_deref() == Some(origin.as_str()))
         });
         self.ext.seen = seen;
+        // A small window closed with its tab, whoever closed it.
+        let closed: Vec<i64> =
+            self.ext.popup_windows.iter().filter(|(_, w)| self.tab(w.tab).is_none()).map(|(id, _)| *id).collect();
+        for id in closed {
+            if let Some(window) = self.ext.popup_windows.remove(&id) {
+                self.ext.host.fire(&window.host, "windows.onRemoved", json!([id]));
+            }
+        }
         if self.ext.host.running.is_empty() {
             self.ext.active = Some(self.active);
             return;
@@ -1789,6 +1884,11 @@ impl Browser {
             .or_else(|| extension.popup().map(|p| extension.url(&p)))
             .filter(|p| !p.is_empty());
         let Some(url) = popup else {
+            // A button nothing listens to opens the extension's panel.
+            if !self.ext.host.listened(host, "action.onClicked") && self.panel_url(host).is_some() {
+                self.toggle_panel(host, cx);
+                return;
+            }
             let tab = self.tab(self.active).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
             self.ext.host.fire(host, "action.onClicked", json!([tab]));
             return;
@@ -1880,6 +1980,8 @@ impl Browser {
         let Some((host, name)) = matched else { return false };
         if name == "_execute_action" || name == "_execute_browser_action" {
             self.toggle_popup(&host, window, cx);
+        } else if name == "_execute_sidebar_action" {
+            self.toggle_panel(&host, cx);
         } else {
             self.grant_active_tab(&host);
             let extension = self.ext.host.running.get(&host).map(|r| r.extension.clone());
@@ -1915,7 +2017,7 @@ impl Browser {
                 let icon = running.action.icon(tab).or_else(|| extension.icon.clone());
                 let badge = running.action.value("badge", tab).and_then(Value::as_str).unwrap_or("").to_string();
                 let color = running.action.value("badgeColor", tab).and_then(color_of).unwrap_or(0xc8431f);
-                let open = self.ext.popup.as_ref().is_some_and(|p| &p.host == host);
+                let open = self.ext.popup.as_ref().is_some_and(|p| &p.host == host) || self.ext.panel.is_open_for(host);
                 let waiting =
                     site.as_ref().is_some_and(|s| wants_sites(extension) && !extension.installed.allowed_on(s));
                 let buttons = self.ext.buttons.clone();
@@ -1978,23 +2080,14 @@ impl Browser {
             .collect()
     }
 
-    /// The open popup, under its button.
-    pub(super) fn render_popup(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        // Hidden until the popup has something to show.
-        let visible = self.ext.popup.as_ref().is_some_and(|p| p.ready);
-        self.ext.presenter.borrow_mut().set_hidden(!visible);
-        if let Ok(platform) = self.ext.surface.platform_surface() {
-            platform.set_visible(visible).ok();
-        }
-        let popup = self.ext.popup.as_ref().filter(|p| p.ready)?;
-        let anchor = self.ext.buttons.borrow().get(&popup.host).copied()?;
-        let running = self.ext.host.running.get(&popup.host)?;
-        let extension = running.extension.clone();
-        let (width, height) = popup.size;
+    /// Asks for access to the site, where an extension that works on pages
+    /// doesn't have it: in its popup or panel.
+    pub(super) fn access_bar(&self, host: &str, width: f32, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let extension = self.ext.host.running.get(host)?.extension.clone();
         let site = self.active_site().filter(|s| wants_sites(&extension) && !extension.installed.allowed_on(s));
-        let bar = site.map(|site| {
-            let allow_host = popup.host.clone();
-            let all_host = popup.host.clone();
+        site.map(|site| {
+            let allow_host = host.to_string();
+            let all_host = host.to_string();
             let allow_site = site.clone();
             div()
                 .w(px(width))
@@ -2034,7 +2127,22 @@ impl Browser {
                             },
                         ))),
                 )
-        });
+        })
+    }
+
+    /// The open popup, under its button.
+    pub(super) fn render_popup(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        // Hidden until the popup has something to show.
+        let visible = self.ext.popup.as_ref().is_some_and(|p| p.ready);
+        self.ext.presenter.borrow_mut().set_hidden(!visible);
+        if let Ok(platform) = self.ext.surface.platform_surface() {
+            platform.set_visible(visible).ok();
+        }
+        let popup = self.ext.popup.as_ref().filter(|p| p.ready)?;
+        let anchor = self.ext.buttons.borrow().get(&popup.host).copied()?;
+        self.ext.host.running.get(&popup.host)?;
+        let (width, height) = popup.size;
+        let bar = self.access_bar(&popup.host, width, cx);
         let surface = self.ext.surface.clone();
         let bounds_cell = self.ext.popup_bounds.clone();
         let scale = window.scale_factor();
@@ -2171,7 +2279,7 @@ fn openable(url: &str, extension: &Extension) -> Result<String, String> {
 }
 
 /// An address an extension gave, made whole: paths are inside the extension.
-fn resolve(url: &str, extension: &Extension) -> String {
+pub(super) fn resolve(url: &str, extension: &Extension) -> String {
     if url.contains("://") || url.starts_with("about:") || url.starts_with("data:") || url.starts_with("michi:") {
         url.to_string()
     } else {

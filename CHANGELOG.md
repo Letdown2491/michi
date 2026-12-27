@@ -2,6 +2,11 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
+## Unreleased
+
+- **Extensions can open a side panel.** An extension built around Firefox's sidebar, such as the Sidecar signer for Nostr, now opens beside the page from its toolbar button, and stays as you change tabs.
+- **Extensions' approval windows close themselves.** A small window an extension opens, which Michi shows as a tab, now closes when the extension is done with it, and takes you back where you were.
+
 ## v0.4.0 (2026-12-26)
 
 Michi can now be your default browser.

@@ -28,6 +28,7 @@ mod bookmark;
 mod control;
 mod date_picker;
 mod downloads;
+mod extension_panel;
 mod extensions;
 mod feed;
 mod find_bar;
@@ -523,6 +524,28 @@ impl Browser {
             overlay_slots.push(slot);
         }
 
+        // An extension's side panel has a surface beside the page.
+        let (panel_surface, panel_presenter) =
+            presented_surface(&composition, display, Some(below), "extension panels")?;
+        below = panel_surface.id();
+        let panel_page: Rc<RefCell<Option<Rc<Page>>>> = Rc::default();
+        let panel_bounds = Rc::new(Cell::new(Bounds::default()));
+        let panel_clicked = Rc::new(Cell::new(false));
+        {
+            let panel_page = panel_page.clone();
+            let panel_bounds = panel_bounds.clone();
+            let panel_clicked = panel_clicked.clone();
+            composition.on_input(panel_surface.id(), move |input| {
+                if let PlatformInput::MouseDown(_) = input {
+                    panel_clicked.set(true);
+                }
+                if let Some(page) = panel_page.borrow().as_ref() {
+                    forward_pointer(page, panel_bounds.get(), input);
+                }
+                DispatchEventResult { propagate: false, default_prevented: true }
+            })?;
+        }
+
         // Extension popups show on a surface above the page and its frames.
         let (popup_surface, popup_presenter) =
             presented_surface(&composition, display, Some(below), "extension popups")?;
@@ -572,6 +595,14 @@ impl Browser {
             popup_clicked,
             overlay_slots,
             cx.focus_handle(),
+            extension_panel::Panel::new(
+                panel_surface,
+                panel_presenter,
+                panel_page,
+                panel_bounds,
+                panel_clicked,
+                cx.focus_handle(),
+            ),
         );
 
         let address = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter address"));
@@ -784,6 +815,7 @@ impl Browser {
         browser.start_extensions(cx);
         let mut presenters = vec![presenter, browser.ext.presenter()];
         presenters.extend(browser.ext.overlay_presenters());
+        presenters.push(browser.ext.panel.presenter.clone());
         let window_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
             pump::run(presenters, cx, |cx| sync_after_dispatch(&this, window_handle, cx)).await;
@@ -1421,6 +1453,9 @@ impl Browser {
                     if self.ext_popup_is(page) {
                         self.close_popup(cx);
                         self.page_focus.focus(window, cx);
+                    } else if self.ext.panel.shows(page) {
+                        self.close_panel(cx);
+                        self.page_focus.focus(window, cx);
                     }
                 }
                 PageEvent::FindResult { tab, count } => {
@@ -1454,6 +1489,10 @@ impl Browser {
         if self.ext.popup_clicked.take() {
             self.ext.focus_popup(window, cx);
         }
+        if self.ext.panel.clicked.take() {
+            self.close_popup(cx);
+            self.focus_panel(window, cx);
+        }
         if let Some(forward) = self.page_gestures.navigate.take() {
             if forward {
                 self.forward(&Forward, window, cx);
@@ -1474,6 +1513,7 @@ impl Browser {
         }
         if self.page_clicked.take() {
             self.close_popup(cx);
+            self.blur_panel();
             self.date_picker = None;
             self.page_focus.focus(window, cx);
             self.menu = None;
@@ -2125,6 +2165,7 @@ impl Render for Browser {
         let key_up_page = self.current.clone();
         let key_engine = self.engine.clone();
         let privacy = self.render_privacy(cx);
+        let panel = self.render_panel(chrome_hidden, window, cx);
         let page_area = div()
             .id("page")
             .key_context(PAGE_CONTEXT)
@@ -2272,7 +2313,7 @@ impl Render for Browser {
                         .flex_col()
                         .when(!chrome_hidden, |column| column.child(strip).child(progress_bar))
                         .children(render_save_problem(cx))
-                        .child(div().flex_1().min_h_0().flex().child(page_area).children(privacy)),
+                        .child(div().flex_1().min_h_0().flex().child(page_area).children(privacy).children(panel)),
                 );
 
         root = root.children(self.render_overlays(window)).children(date_picker);

@@ -508,10 +508,10 @@ const browser = {
     getAll: api("windows.getAll"),
     create: api("windows.create", a => [a[0] || {}]),
     update: api("windows.update"),
-    remove: constant(undefined),
+    remove: api("windows.remove"),
     onFocusChanged: event("windows.onFocusChanged"),
     onCreated: stub(),
-    onRemoved: stub(),
+    onRemoved: event("windows.onRemoved"),
     onBoundsChanged: stub(),
     WINDOW_ID_NONE: -1,
     WINDOW_ID_CURRENT: -2,
@@ -601,6 +601,20 @@ const action = {
   getUserSettings: constant({ isOnToolbar: true }),
   onClicked: event("action.onClicked"),
 };
+// Firefox's side panel, for extensions that have one.
+if (C.manifest.sidebar_action) {
+  browser.sidebarAction = {
+    open: api("sidebarAction.open"),
+    close: api("sidebarAction.close"),
+    toggle: api("sidebarAction.toggle"),
+    isOpen: api("sidebarAction.isOpen"),
+    setPanel: api("sidebarAction.setPanel", a => [a[0] || {}]),
+    getPanel: api("sidebarAction.getPanel", a => [a[0] || {}]),
+    setTitle: api("sidebarAction.setTitle", a => [a[0] || {}]),
+    getTitle: api("sidebarAction.getTitle", a => [a[0] || {}]),
+    setIcon: constant(undefined),
+  };
+}
 if (C.manifest.manifest_version === 2) browser.browserAction = action;
 else browser.action = action;
 
