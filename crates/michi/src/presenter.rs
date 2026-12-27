@@ -5,14 +5,19 @@
 //! GPUI's Wayland connection, imports each DMA-BUF frame as a `wl_buffer`
 //! through `zwp_linux_dmabuf_v1`, and attaches it. The compositor then shows
 //! the page directly, with no copy through GPUI's renderer.
+//!
+//! A compositor that can't import a buffer made with `create_immed` may cut
+//! the connection, taking Michi with it. So each kind of buffer, a format
+//! and modifier, is checked once first: against the list the compositor
+//! sends, then with `create`, which can answer no.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
-use michi_engine::Frame;
+use michi_engine::{DmaBuf, Frame};
 use wayland_backend::client::{Backend, ObjectId};
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_callback, wl_registry, wl_surface};
@@ -24,7 +29,13 @@ pub struct Presenter {
     state: State,
 }
 
+/// The modifier of a buffer whose layout the driver doesn't say.
+const IMPLICIT: u64 = 0x00ff_ffff_ffff_ffff;
+
 thread_local! {
+    /// Whether the compositor takes each kind of buffer tried, so each is
+    /// checked, and a refusal said, only once.
+    static CHECKED: RefCell<HashMap<(u32, u64), bool>> = RefCell::default();
     /// Each presenter's list of buffers WebKit has destroyed, which any
     /// presenter may have imported.
     static INBOXES: RefCell<Vec<Weak<RefCell<Vec<u64>>>>> = const { RefCell::new(Vec::new()) };
@@ -52,6 +63,8 @@ struct State {
     conn: Connection,
     qh: QueueHandle<State>,
     dmabuf: zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
+    /// The formats and modifiers the compositor says it imports.
+    formats: HashSet<(u32, u64)>,
     surface: Option<wl_surface::WlSurface>,
     /// Imported buffers, keyed by WebKit's buffer identity.
     buffers: HashMap<u64, (wl_buffer::WlBuffer, u32, u32)>,
@@ -81,31 +94,31 @@ impl Presenter {
     pub unsafe fn new(display: *mut std::ffi::c_void) -> Result<Self> {
         let backend = unsafe { Backend::from_foreign_display(display.cast()) };
         let conn = Connection::from_backend(backend);
-        let (globals, queue) = registry_queue_init::<State>(&conn).context("couldn't read Wayland globals")?;
+        let (globals, mut queue) = registry_queue_init::<State>(&conn).context("couldn't read Wayland globals")?;
         let qh = queue.handle();
         let dmabuf = globals
-            .bind::<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(&qh, 3..=4, ())
+            .bind::<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, _, _>(&qh, 3..=3, ())
             .context("the compositor doesn't support linux-dmabuf")?;
         let destroyed = Rc::new(RefCell::new(Vec::new()));
         INBOXES.with(|inboxes| inboxes.borrow_mut().push(Rc::downgrade(&destroyed)));
-        Ok(Self {
-            queue,
-            state: State {
-                conn,
-                qh,
-                dmabuf,
-                surface: None,
-                buffers: HashMap::new(),
-                in_flight: HashMap::new(),
-                waiting: None,
-                awaiting: Vec::new(),
-                next_callback: 0,
-                destroyed,
-                hidden: false,
-                presented: 0,
-                since: Instant::now(),
-            },
-        })
+        let mut state = State {
+            conn,
+            qh,
+            dmabuf,
+            formats: HashSet::new(),
+            surface: None,
+            buffers: HashMap::new(),
+            in_flight: HashMap::new(),
+            waiting: None,
+            awaiting: Vec::new(),
+            next_callback: 0,
+            destroyed,
+            hidden: false,
+            presented: 0,
+            since: Instant::now(),
+        };
+        queue.roundtrip(&mut state).context("couldn't read the compositor's formats")?;
+        Ok(Self { queue, state })
     }
 
     /// Starts presenting on the `wl_surface` GPUI created for the page.
@@ -298,17 +311,11 @@ impl State {
             dmabuf.planes.len(),
             self.buffers.len(),
         );
-        let params = self.dmabuf.create_params(&self.qh, ());
-        for (index, plane) in dmabuf.planes.iter().enumerate() {
-            params.add(
-                plane.fd,
-                index as u32,
-                plane.offset,
-                plane.stride,
-                (dmabuf.modifier >> 32) as u32,
-                dmabuf.modifier as u32,
-            );
+        if !self.accepts(&dmabuf) {
+            return None;
         }
+        let params = self.dmabuf.create_params(&self.qh, ());
+        add_planes(&params, &dmabuf);
         let buffer = params.create_immed(
             width as i32,
             height as i32,
@@ -325,7 +332,107 @@ impl State {
     }
 }
 
-/// Hands a page's frames to a shared presenter.
+impl State {
+    /// Whether the compositor takes buffers of this kind, saying so in the
+    /// window the first time it doesn't.
+    fn accepts(&self, dmabuf: &DmaBuf<'_>) -> bool {
+        let kind = (dmabuf.format, dmabuf.modifier);
+        if let Some(accepted) = CHECKED.with(|checked| checked.borrow().get(&kind).copied()) {
+            return accepted;
+        }
+        // Not every compositor lists the implicit modifier it takes, so for
+        // that one the format will do.
+        let listed = self.formats.contains(&kind)
+            || dmabuf.modifier == IMPLICIT && self.formats.iter().any(|(format, _)| *format == dmabuf.format);
+        let accepted = listed && self.try_import(dmabuf);
+        CHECKED.with(|checked| checked.borrow_mut().insert(kind, accepted));
+        let format: String = dmabuf.format.to_le_bytes().iter().map(|&b| b as char).collect();
+        let kind = format!("{format}, modifier {:#x}", dmabuf.modifier);
+        if accepted {
+            log::info!("page frames are {kind}");
+        } else {
+            log::error!("the compositor doesn't take page frames: {kind}, listed: {listed}");
+            crate::store::tell(format!(
+                "Michi can't show pages: your desktop doesn't accept the frames WebKit draws ({kind}). Please report this at github.com/Letdown2491/michi/issues."
+            ));
+        }
+        accepted
+    }
+
+    /// Asks the compositor to import a buffer in a way it can refuse, on a
+    /// queue of its own so the answer can be waited for.
+    fn try_import(&self, dmabuf: &DmaBuf<'_>) -> bool {
+        let mut queue = self.conn.new_event_queue::<Probe>();
+        let params = self.dmabuf.create_params(&queue.handle(), ());
+        add_planes(&params, dmabuf);
+        params.create(
+            dmabuf.width as i32,
+            dmabuf.height as i32,
+            dmabuf.format,
+            zwp_linux_buffer_params_v1::Flags::empty(),
+        );
+        let mut probe = Probe(None);
+        if let Err(error) = queue.roundtrip(&mut probe) {
+            log::warn!("couldn't check a page buffer: {error}");
+        }
+        params.destroy();
+        let _ = self.conn.flush();
+        probe.0 == Some(true)
+    }
+}
+
+fn add_planes(params: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, dmabuf: &DmaBuf<'_>) {
+    for (index, plane) in dmabuf.planes.iter().enumerate() {
+        params.add(
+            plane.fd,
+            index as u32,
+            plane.offset,
+            plane.stride,
+            (dmabuf.modifier >> 32) as u32,
+            dmabuf.modifier as u32,
+        );
+    }
+}
+
+/// The compositor's answer to one trial import.
+struct Probe(Option<bool>);
+
+impl Dispatch<zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, ()> for Probe {
+    fn event(
+        probe: &mut Self,
+        _: &zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1,
+        event: zwp_linux_buffer_params_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            zwp_linux_buffer_params_v1::Event::Created { buffer } => {
+                buffer.destroy();
+                probe.0 = Some(true);
+            }
+            zwp_linux_buffer_params_v1::Event::Failed => probe.0 = Some(false),
+            _ => {}
+        }
+    }
+
+    wayland_client::event_created_child!(Probe, zwp_linux_buffer_params_v1::ZwpLinuxBufferParamsV1, [
+        zwp_linux_buffer_params_v1::EVT_CREATED_OPCODE => (wl_buffer::WlBuffer, ()),
+    ]);
+}
+
+impl Dispatch<wl_buffer::WlBuffer, ()> for Probe {
+    fn event(
+        _: &mut Self,
+        _: &wl_buffer::WlBuffer,
+        _: wl_buffer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
     fn event(
         _: &mut Self,
@@ -340,13 +447,16 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for State {
 
 impl Dispatch<zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1, ()> for State {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &zwp_linux_dmabuf_v1::ZwpLinuxDmabufV1,
-        _: zwp_linux_dmabuf_v1::Event,
+        event: zwp_linux_dmabuf_v1::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let zwp_linux_dmabuf_v1::Event::Modifier { format, modifier_hi, modifier_lo } = event {
+            state.formats.insert((format, u64::from(modifier_hi) << 32 | u64::from(modifier_lo)));
+        }
     }
 }
 

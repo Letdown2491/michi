@@ -196,7 +196,7 @@ fn render_save_problem(cx: &mut Context<Browser>) -> Option<impl IntoElement> {
             .bg(rgb(RAISED))
             .border_b_1()
             .border_color(rgb(LINE))
-            .child(div().flex_1().child(problem))
+            .child(div().flex_1().min_w_0().child(problem))
             .child(
                 div()
                     .id("dismiss-save-problem")
