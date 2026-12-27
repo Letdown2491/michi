@@ -100,20 +100,19 @@ limitations under the License.
 | arrayvec | 0.7.9 | MIT | [92c666480f81](#text-92c666480f81) |
 | as-slice | 0.2.1 | MIT | [42926e590380](#text-42926e590380) |
 | ash | 0.38.0+1.3.281 | MIT | [14bcf8625560](#text-14bcf8625560) |
-| ashpd | 0.13.13 | MIT | [28f22dc50ebc](#text-28f22dc50ebc) |
 | ashpd | 0.14.3 | MIT | [28f22dc50ebc](#text-28f22dc50ebc) |
 | async-broadcast | 0.7.2 | MIT | [48d36a6709db](#text-48d36a6709db) |
 | async-channel | 2.5.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-executor | 1.14.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-fs | 2.3.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| async-io | 2.6.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| async-io | 2.7.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-lock | 3.5.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-net | 2.0.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-process | 2.6.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-recursion | 1.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-signal | 0.2.15 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | async-task | 4.8.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| async-trait | 0.1.92 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| async-trait | 0.1.94 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | atomic-waker | 1.1.2 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a), [20746cc8a2fd](#text-20746cc8a2fd) |
 | atspi | 0.29.0 | MIT | [840a6c93ec7b](#text-840a6c93ec7b) |
 | atspi-common | 0.13.0 | MIT | [840a6c93ec7b](#text-840a6c93ec7b) |
@@ -122,7 +121,7 @@ limitations under the License.
 | av1-grain | 0.2.5 | BSD-2-Clause | [c65bfe3f2047](#text-c65bfe3f2047) |
 | avif-serialize | 0.8.9 | BSD-3-Clause | [a0d6ea9932a4](#text-a0d6ea9932a4) |
 | backtrace | 0.3.77 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
-| base62 | 2.2.6 | MIT | [0916878bd093](#text-0916878bd093) |
+| base62 | 2.3.0 | MIT | [0916878bd093](#text-0916878bd093) |
 | base64 | 0.23.1 | MIT | [2ff8d9734312](#text-2ff8d9734312) |
 | bit-set | 0.11.1 | MIT | [4c4e6eed8b86](#text-4c4e6eed8b86) |
 | bit-vec | 0.10.2 | MIT | [4c4e6eed8b86](#text-4c4e6eed8b86) |
@@ -130,7 +129,7 @@ limitations under the License.
 | bitflags | 1.3.2 | MIT | [14435fbcd271](#text-14435fbcd271) |
 | bitflags | 2.13.2 | MIT | [14435fbcd271](#text-14435fbcd271) |
 | bitstream-io | 4.10.0 | MIT | [39cf2da102e4](#text-39cf2da102e4) |
-| block-buffer | 0.12.2 | MIT | [775a3e20a9af](#text-775a3e20a9af) |
+| block-buffer | 0.12.3 | MIT | [775a3e20a9af](#text-775a3e20a9af) |
 | block-padding | 0.4.2 | MIT | [775a3e20a9af](#text-775a3e20a9af) |
 | blocking | 1.7.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | bstr | 1.14.0 | MIT | [8649bf6c5eca](#text-8649bf6c5eca), [ffea24dba8d2](#text-ffea24dba8d2) |
@@ -144,7 +143,7 @@ limitations under the License.
 | calloop-wayland-source | 0.4.2 | MIT | [e7ed841a425b](#text-e7ed841a425b) |
 | cbc | 0.2.1 | MIT | [f3bd9e2e7745](#text-f3bd9e2e7745) |
 | cfg-if | 1.0.5 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
-| cipher | 0.5.2 | MIT | [28afb21f14a0](#text-28afb21f14a0) |
+| cipher | 0.5.3 | MIT | [28afb21f14a0](#text-28afb21f14a0) |
 | cmov | 0.5.4 | MIT | [a1aa15c3898d](#text-a1aa15c3898d) |
 | codespan-reporting | 0.13.1 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
 | color_quant | 1.1.0 | MIT | [a24abca538cd](#text-a24abca538cd) |
@@ -242,17 +241,17 @@ limitations under the License.
 | glow | 0.18.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | gobject-sys | 0.22.9 | MIT | [21a2121221d2](#text-21a2121221d2) |
 | gpu-allocator | 0.28.0 | MIT | [ad41be6cc653](#text-ad41be6cc653) |
-| gpui-base | 1.0.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-component | 1.0.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-component-macros | 1.0.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
-| gpui-fast | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-linux | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-macros | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-platform | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-scheduler | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-fast-wgpu | 0.1.23 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
-| gpui-kit | 1.0.0 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
-| gpui-kit-assets | 1.0.0 | Apache-2.0 | [ee35498e6684](#text-ee35498e6684), [283ea6cc2997](#text-283ea6cc2997) |
+| gpui-base | 1.1.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-component | 1.1.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-component-macros | 1.1.0 | Apache-2.0 | [f69e150a3f7d](#text-f69e150a3f7d) |
+| gpui-fast | 0.1.24 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-linux | 0.1.24 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-macros | 0.1.24 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-platform | 0.1.24 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-scheduler | 0.1.24 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-fast-wgpu | 0.1.24 | Apache-2.0 | [f3fdb0a8eb7f](#text-f3fdb0a8eb7f) |
+| gpui-kit | 1.1.0 | Apache-2.0 | [283ea6cc2997](#text-283ea6cc2997) |
+| gpui-kit-assets | 1.1.0 | Apache-2.0 | [ee35498e6684](#text-ee35498e6684), [283ea6cc2997](#text-283ea6cc2997) |
 | gpui-pre-macros | 0.3.16 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
 | gpui_derive_refineable | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
 | gpui_http_client | 0.3.0 | Apache-2.0 | [c019785f9cd9](#text-c019785f9cd9) |
@@ -300,7 +299,7 @@ limitations under the License.
 | inotify | 0.11.5 | ISC | [f68878c9ca61](#text-f68878c9ca61) |
 | inotify-sys | 0.1.8 | ISC | [f68878c9ca61](#text-f68878c9ca61) |
 | inout | 0.2.6 | MIT | [13ec53eb1d4d](#text-13ec53eb1d4d) |
-| inventory | 0.3.26 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| inventory | 0.3.29 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | is-docker | 0.2.0 | MIT | [d9da1a97dd07](#text-d9da1a97dd07) |
 | is-wsl | 0.4.0 | MIT | [d9da1a97dd07](#text-d9da1a97dd07) |
 | is_terminal_polyfill | 1.70.2 | MIT | [4498464c2864](#text-4498464c2864) |
@@ -311,13 +310,13 @@ limitations under the License.
 | jiff-core | 1.1.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | jiff-static | 1.1.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | khronos-egl | 6.0.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| kurbo | 0.13.1 | MIT | [0e297345cbd9](#text-0e297345cbd9) |
+| kurbo | 0.13.2 | MIT | [0e297345cbd9](#text-0e297345cbd9) |
 | lazy_static | 1.5.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | lebe | 0.5.3 | BSD-3-Clause | [2ac8da4536fb](#text-2ac8da4536fb) |
-| libc | 0.2.191 | MIT | [c96302294382](#text-c96302294382) |
+| libc | 0.2.192 | MIT | [c96302294382](#text-c96302294382) |
 | libloading | 0.8.9 | ISC | [bbf1ea3140c4](#text-bbf1ea3140c4) |
 | libm | 0.2.16 | MIT | [5f5535fee8ec](#text-5f5535fee8ec) |
-| libsqlite3-sys | 0.40.0 | MIT | [6061b8ea5b16](#text-6061b8ea5b16) |
+| libsqlite3-sys | 0.41.0 | MIT | [6061b8ea5b16](#text-6061b8ea5b16) |
 | linebender_resource_handle | 0.1.1 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | linux-raw-sys | 0.12.1 | MIT | [7813bacdaa2b](#text-7813bacdaa2b), [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | litemap | 0.8.3 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
@@ -355,8 +354,8 @@ limitations under the License.
 | nom | 8.0.0 | MIT | [e9f8a16f9ed6](#text-e9f8a16f9ed6) |
 | noop_proc_macro | 0.3.0 | MIT | [c458d35c33fe](#text-c458d35c33fe) |
 | normpath | 1.5.2 | MIT | [36c45b254e26](#text-36c45b254e26), [40096e6aac8e](#text-40096e6aac8e), [9bf5245cd90d](#text-9bf5245cd90d) |
-| notify | 9.0.0 | CC0-1.0 | [3b9a96c5f747](#text-3b9a96c5f747) |
-| notify-rust | 4.19.0 | MIT | [cf9929833318](#text-cf9929833318) |
+| notify | 9.0.1 | CC0-1.0 | [3b9a96c5f747](#text-3b9a96c5f747) |
+| notify-rust | 4.19.1 | MIT | [cf9929833318](#text-cf9929833318) |
 | notify-types | 2.3.1 | MIT | [4b2af3889ac2](#text-4b2af3889ac2) |
 | num | 0.4.3 | MIT | [14435fbcd271](#text-14435fbcd271) |
 | num-bigint | 0.4.8 | MIT | [14435fbcd271](#text-14435fbcd271) |
@@ -374,13 +373,13 @@ limitations under the License.
 | open | 5.4.5 | MIT | [c3ca23514163](#text-c3ca23514163) |
 | option-ext | 0.2.0 | MPL-2.0 | [fb72181dd024](#text-fb72181dd024) |
 | ordered-float | 5.5.1 | MIT | [42d8a095dbff](#text-42d8a095dbff) |
-| ordered-stream | 0.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| ordered-stream | 0.2.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | parking | 2.2.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a), [c43e20176655](#text-c43e20176655) |
 | parking_lot | 0.12.5 | MIT | [8d1f81ea4e87](#text-8d1f81ea4e87) |
 | parking_lot_core | 0.9.12 | MIT | [8d1f81ea4e87](#text-8d1f81ea4e87) |
 | paste | 1.0.15 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | pastey | 0.1.1 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| pastey | 0.2.3 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| pastey | 0.2.4 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | pathfinder_geometry | 0.5.1 | MIT | [ecb88a7cfacb](#text-ecb88a7cfacb) |
 | pathfinder_simd | 0.5.7 | MIT | [9411baac910c](#text-9411baac910c) |
 | pbkdf2 | 0.13.0 | MIT | [d1fd0ccf6437](#text-d1fd0ccf6437) |
@@ -405,10 +404,10 @@ limitations under the License.
 | precomputed-hash | 0.1.1 | MIT | [695de7436b47](#text-695de7436b47) |
 | presser | 0.3.1 | MIT | [6d182023b788](#text-6d182023b788) |
 | proc-macro-crate | 3.5.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| proc-macro2 | 1.0.107 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| proc-macro2 | 1.0.111 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | profiling | 1.0.18 | MIT | [018f7eb8591e](#text-018f7eb8591e) |
 | profiling-procmacros | 1.0.18 | MIT | [028b0d7a2cc8](#text-028b0d7a2cc8) |
-| pxfm | 0.2.2 | Apache-2.0 | [836a9c1227c6](#text-836a9c1227c6), [2aa92cada643](#text-2aa92cada643) |
+| pxfm | 0.2.4 | Apache-2.0 | [836a9c1227c6](#text-836a9c1227c6), [2aa92cada643](#text-2aa92cada643) |
 | qoi | 0.4.1 | MIT | [f2b5bb927926](#text-f2b5bb927926) |
 | quick-error | 2.0.1 | MIT | [cf798811e9a0](#text-cf798811e9a0) |
 | quick-xml | 0.41.0 | MIT | [12bfa73c9eac](#text-12bfa73c9eac) |
@@ -417,7 +416,7 @@ limitations under the License.
 | rand_chacha | 0.9.0 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
 | rand_core | 0.10.1 | MIT | [c9027c55c930](#text-c9027c55c930), [704f0e5f1c84](#text-704f0e5f1c84) |
 | rand_core | 0.9.5 | MIT | [2411d70acb18](#text-2411d70acb18), [cc367a7134c2](#text-cc367a7134c2) |
-| rangemap | 1.9.0 | MIT | [d67de7009d65](#text-d67de7009d65) |
+| rangemap | 1.10.0 | MIT | [d67de7009d65](#text-d67de7009d65) |
 | rav1e | 0.8.1 | BSD-2-Clause | [c0333bf27066](#text-c0333bf27066) |
 | ravif | 0.13.0 | BSD-3-Clause | [15422e729573](#text-15422e729573) |
 | raw-window-handle | 0.6.2 | MIT | [aa69fda6dd94](#text-aa69fda6dd94) |
@@ -437,7 +436,7 @@ limitations under the License.
 | ring | 0.17.14 | Apache-2.0 AND ISC | [edb9c6dbff46](#text-edb9c6dbff46), [473867fcf89f](#text-473867fcf89f), [07414b6c33f3](#text-07414b6c33f3) |
 | ropey | 2.0.0-beta.1 | MIT | [c82a6c158e79](#text-c82a6c158e79) |
 | roxmltree | 0.21.3 | MIT | [92f2a160c78f](#text-92f2a160c78f) |
-| rusqlite | 0.43.0 | MIT | [6061b8ea5b16](#text-6061b8ea5b16) |
+| rusqlite | 0.44.0 | MIT | [6061b8ea5b16](#text-6061b8ea5b16) |
 | rust-embed | 8.14.0 | MIT | [351ed35020f7](#text-351ed35020f7) |
 | rust-embed-impl | 8.14.0 | MIT | [351ed35020f7](#text-351ed35020f7) |
 | rust-embed-utils | 8.14.0 | MIT | [351ed35020f7](#text-351ed35020f7) |
@@ -447,7 +446,7 @@ limitations under the License.
 | rustc-demangle | 0.1.28 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
 | rustc-hash | 1.1.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | rustc-hash | 2.1.5 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| rustix | 1.1.6 | MIT | [fde2a68c47d2](#text-fde2a68c47d2), [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| rustix | 1.1.7 | MIT | [fde2a68c47d2](#text-fde2a68c47d2), [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | rustls | 0.23.49 | MIT | [a3320aa8d192](#text-a3320aa8d192) |
 | rustls-pki-types | 1.16.0 | MIT | [c5e7f780f961](#text-c5e7f780f961) |
 | rustls-webpki | 0.103.17 | ISC | [3ac27594ed56](#text-3ac27594ed56) |
@@ -479,13 +478,13 @@ limitations under the License.
 | simdutf8 | 0.1.5 | MIT | [1847e0e06981](#text-1847e0e06981) |
 | similar | 2.7.0 | Apache-2.0 | [954f335b8baf](#text-954f335b8baf) |
 | simplecss | 0.2.2 | MIT | [c1ecaa7721a2](#text-c1ecaa7721a2) |
-| siphasher | 1.0.5 | MIT | [24e26e8fb783](#text-24e26e8fb783), [21a2121221d2](#text-21a2121221d2) |
+| siphasher | 1.0.6 | MIT | [24e26e8fb783](#text-24e26e8fb783), [21a2121221d2](#text-21a2121221d2) |
 | skrifa | 0.40.0 | MIT | [163aebd02543](#text-163aebd02543) |
 | skrifa | 0.44.0 | MIT | [f03893164caa](#text-f03893164caa) |
 | skrifa | 0.50.0 | MIT | [f03893164caa](#text-f03893164caa) |
 | slab | 0.4.12 | MIT | [12c7116c4425](#text-12c7116c4425) |
 | slotmap | 1.1.1 | Zlib | [0825a545d3d5](#text-0825a545d3d5) |
-| smallvec | 1.16.6 | MIT | [7f194ae45c25](#text-7f194ae45c25) |
+| smallvec | 1.16.7 | MIT | [7f194ae45c25](#text-7f194ae45c25) |
 | smol | 2.0.2 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | smol_str | 0.3.7 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | socket2 | 0.6.7 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
@@ -512,20 +511,20 @@ limitations under the License.
 | tendril | 0.4.3 | MIT | [dfa7fbad0178](#text-dfa7fbad0178) |
 | termcolor | 1.4.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
 | thiserror | 1.0.69 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| thiserror | 2.0.21 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| thiserror | 2.0.24 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | thiserror-impl | 1.0.69 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| thiserror-impl | 2.0.21 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
+| thiserror-impl | 2.0.24 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | tiff | 0.11.3 | MIT | [8aaaf39c2b50](#text-8aaaf39c2b50) |
 | tiny-skia | 0.12.0 | BSD-3-Clause | [b6300e2c10f1](#text-b6300e2c10f1) |
 | tiny-skia-path | 0.12.0 | BSD-3-Clause | [b6300e2c10f1](#text-b6300e2c10f1) |
 | tinystr | 0.8.5 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | tinyvec | 1.13.3 | MIT | [bccaa8b6c09f](#text-bccaa8b6c09f) |
-| tokio | 1.54.2 | MIT | [3e1bef82aa0d](#text-3e1bef82aa0d) |
+| tokio | 1.55.0 | MIT | [3e1bef82aa0d](#text-3e1bef82aa0d) |
 | toml | 0.8.23 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_datetime | 0.6.11 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_edit | 0.22.27 | MIT | [4498464c2864](#text-4498464c2864) |
-| toml_edit | 0.25.21+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
+| toml_edit | 0.25.22+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_parser | 1.1.7+spec-1.1.0 | MIT | [4498464c2864](#text-4498464c2864) |
 | toml_write | 0.1.2 | MIT | [4498464c2864](#text-4498464c2864) |
 | tracing | 0.1.45 | MIT | [c1e08ee9a728](#text-c1e08ee9a728) |
@@ -554,14 +553,14 @@ limitations under the License.
 | utf8_iter | 1.1.0 | MIT | [76c0e37c107d](#text-76c0e37c107d), [7dc2f6402447](#text-7dc2f6402447) |
 | utf8parse | 0.2.2 | MIT | [db2c904eb568](#text-db2c904eb568) |
 | utf_types | 1.0.0 | MIT | [48fb3f740d15](#text-48fb3f740d15), [7dc2f6402447](#text-7dc2f6402447) |
-| uuid | 1.29.3 | MIT | [11cd7e6caed4](#text-11cd7e6caed4) |
+| uuid | 1.30.0 | MIT | [11cd7e6caed4](#text-11cd7e6caed4) |
 | v_frame | 0.3.9 | BSD-2-Clause | [615e13b59408](#text-615e13b59408) |
 | waker-fn | 1.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
 | walkdir | 2.5.1 | MIT | [65314a6c9668](#text-65314a6c9668), [154c1af2b38e](#text-154c1af2b38e), [ca2abdf69588](#text-ca2abdf69588) |
-| wasm-bindgen | 0.2.130 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
-| wasm-bindgen-macro | 0.2.130 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
-| wasm-bindgen-macro-support | 0.2.130 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
-| wasm-bindgen-shared | 0.2.130 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
+| wasm-bindgen | 0.2.131 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
+| wasm-bindgen-macro | 0.2.131 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
+| wasm-bindgen-macro-support | 0.2.131 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
+| wasm-bindgen-shared | 0.2.131 | MIT | [84e1bbfebd74](#text-84e1bbfebd74) |
 | wayland-backend | 0.3.17 | MIT | [b5c6626f6831](#text-b5c6626f6831) |
 | wayland-client | 0.31.15 | MIT | [b5c6626f6831](#text-b5c6626f6831) |
 | wayland-cursor | 0.31.14 | MIT | [b5c6626f6831](#text-b5c6626f6831) |
@@ -621,16 +620,16 @@ limitations under the License.
 | zerovec-derive | 0.11.7 | Unicode-3.0 | [cde87abe221f](#text-cde87abe221f) |
 | zgvariant | 2.0.0 | MIT | [61e232974905](#text-61e232974905) |
 | zgvariant_derive | 2.0.0 | MIT | [61e232974905](#text-61e232974905) |
-| zip | 9.9.0 | MIT | [6ac8711fb340](#text-6ac8711fb340) |
+| zip | 9.10.1 | MIT | [6ac8711fb340](#text-6ac8711fb340) |
 | zlib-rs | 0.6.10 | Zlib | [1a7d409d5142](#text-1a7d409d5142) |
 | zmij | 1.0.23 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |
-| zocket | 0.2.1 | MIT | [8e502282f5cc](#text-8e502282f5cc) |
+| zocket | 0.2.2 | MIT | [8e502282f5cc](#text-8e502282f5cc) |
 | zopfli | 0.8.4 | Apache-2.0 | [b969ab4be2f6](#text-b969ab4be2f6) |
 | zoter | 0.3.0 | MIT | [22855ebebc17](#text-22855ebebc17) |
 | zruntime | 0.2.5 | MIT | [23671245a853](#text-23671245a853) |
-| zune-core | 0.5.5 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
-| zune-inflate | 0.2.55 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
-| zune-jpeg | 0.5.15 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
+| zune-core | 0.5.6 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
+| zune-inflate | 0.2.56 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
+| zune-jpeg | 0.5.19 | MIT | [4ae441972cdd](#text-4ae441972cdd) |
 | zvariant | 5.15.1 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zvariant_derive | 5.15.1 | MIT | [a0e7d0739e03](#text-a0e7d0739e03) |
 | zvariant_utils | 4.2.0 | MIT | [30fefc3a7d6a](#text-30fefc3a7d6a) |

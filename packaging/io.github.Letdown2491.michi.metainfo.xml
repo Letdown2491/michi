@@ -46,6 +46,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2026-12-26">
+      <description>
+        <p>Michi can now be your default browser: links from other apps open as tabs in the window you already have.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-16">
       <description>
         <p>Michi now shows articles and feeds cleanly, searches the site you're on, and gets turned away by fewer sites.</p>

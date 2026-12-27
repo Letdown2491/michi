@@ -122,8 +122,8 @@ modules:
       - -DDBUS_PROXY_EXECUTABLE=/usr/bin/xdg-dbus-proxy
     sources:
       - type: archive
-        url: https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz
-        sha256: f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c
+        url: https://wpewebkit.org/releases/wpewebkit-2.54.6.tar.xz
+        sha256: 4f13364740c9fb2d406fb838f5d0369cfc7e9e8037fee5f42b3c7283ac36ffcb
 
   - name: michi
     buildsystem: simple
@@ -170,8 +170,8 @@ modules:
         sha256: cf0d1dc00dbccc0bc63ec0bdb3da8bafe3e969cb3fbfa36dc5e6205467a50fea
         dest: rust-dist
       - type: archive
-        url: https://wpewebkit.org/releases/wpewebkit-2.54.5.tar.xz
-        sha256: f9b8bad19d2873a5a433b2d69877319ad1d910cb10fce7d35e2ae8ac42f6f77c
+        url: https://wpewebkit.org/releases/wpewebkit-2.54.6.tar.xz
+        sha256: 4f13364740c9fb2d406fb838f5d0369cfc7e9e8037fee5f42b3c7283ac36ffcb
         dest: webkit-source
       - type: archive
         url: https://github.com/google/woff2/archive/refs/tags/v1.0.3.tar.gz

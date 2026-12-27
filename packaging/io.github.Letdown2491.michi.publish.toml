@@ -35,14 +35,14 @@ repository = "https://github.com/Letdown2491/michi"
 
 [release]
 # A placeholder: the workflow sets the version from the tag.
-version = "0.3.0"
+version = "0.4.0"
 channel = "stable"
 arch = "linux-x86_64"
 # x86_64 only for now: the manifest pins an x86_64 Rust, and WebKit would
 # take far longer to build on an ARM runner.
 platforms = ["linux-x86_64"]
 # The line Orchard shows for this release. Update it with each one.
-notes = "Michi now shows articles and feeds cleanly, searches the site you're on, and gets turned away by fewer sites."
+notes = "Michi can now be your default browser: links from other apps open as tabs in the window you already have."
 
 [artifact]
 # Gathered by the workflow from flatpak-builder's output (gitignored).

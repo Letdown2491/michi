@@ -2,11 +2,15 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
-## Unreleased
+## v0.4.0 (2026-12-26)
 
-- **Michi can be your default browser.** Only one Michi runs at a time: a link from another app opens as a tab in the window you already have, and brings it forward. Settings, under General, says how to set it as the default.
-- **No more blank window.** With no tab open, Michi shows the keys that open one.
+Michi can now be your default browser.
+
+- **Set it as your default.** Only one Michi runs at a time: a link from another app opens as a tab in the window you already have, and brings it forward. Settings, under General, says how to set it as the default.
 - **Local development sites open.** Typing `localhost:5173` or another address on your own computer now uses `http://` rather than `https://`.
+- **No more blank window.** With no tab open, Michi shows the keys that open one.
+- **A graphics mismatch says so.** If your desktop can't take the frames pages are drawn in, Michi now explains and keeps running, rather than being disconnected. This may help with crashes on opening a page.
+- **Up to date.** Michi ships with WebKit 2.54.6, which fixes several crashes and drawing problems.
 
 ## v0.3.0 (2026-12-16)
 
