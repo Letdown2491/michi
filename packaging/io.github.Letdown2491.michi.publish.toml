@@ -42,7 +42,7 @@ arch = "linux-x86_64"
 # take far longer to build on an ARM runner.
 platforms = ["linux-x86_64"]
 # The line Orchard shows for this release. Update it with each one.
-notes = "Michi can now be your default browser: links from other apps open as tabs in the window you already have."
+notes = "Michi can now be your default browser, and extensions such as the Sidecar Nostr signer can open a side panel."
 
 [artifact]
 # Gathered by the workflow from flatpak-builder's output (gitignored).

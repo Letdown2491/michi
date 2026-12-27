@@ -48,7 +48,7 @@
   <releases>
     <release version="0.4.0" date="2026-12-26">
       <description>
-        <p>Michi can now be your default browser: links from other apps open as tabs in the window you already have.</p>
+        <p>Michi can now be your default browser, and extensions such as the Sidecar Nostr signer can open a side panel.</p>
       </description>
     </release>
     <release version="0.3.0" date="2026-12-16">

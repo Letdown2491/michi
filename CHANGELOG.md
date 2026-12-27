@@ -2,16 +2,13 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
-## Unreleased
-
-- **Extensions can open a side panel.** An extension built around Firefox's sidebar, such as the Sidecar signer for Nostr, now opens beside the page from its toolbar button, and stays as you change tabs.
-- **Extensions' approval windows close themselves.** A small window an extension opens, which Michi shows as a tab, now closes when the extension is done with it, and takes you back where you were.
-
 ## v0.4.0 (2026-12-26)
 
-Michi can now be your default browser.
+Michi can now be your default browser, and extensions can open a side panel.
 
 - **Set it as your default.** Only one Michi runs at a time: a link from another app opens as a tab in the window you already have, and brings it forward. Settings, under General, says how to set it as the default.
+- **Extensions can open a side panel.** An extension built around Firefox's sidebar, such as the Sidecar signer for Nostr, now opens beside the page from its toolbar button, and stays as you change tabs.
+- **Extensions' approval windows close themselves.** A small window an extension opens, which Michi shows as a tab, now closes when the extension is done with it, and takes you back where you were.
 - **Local development sites open.** Typing `localhost:5173` or another address on your own computer now uses `http://` rather than `https://`.
 - **No more blank window.** With no tab open, Michi shows the keys that open one.
 - **A graphics mismatch says so.** If your desktop can't take the frames pages are drawn in, Michi now explains and keeps running, rather than being disconnected. This may help with crashes on opening a page.
