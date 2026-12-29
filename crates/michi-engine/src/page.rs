@@ -40,6 +40,8 @@ pub struct Page {
     /// When WebKit last replaced the page's icons, as [`icons_notified`]
     /// numbers it.
     pub(crate) icons_changed: std::rc::Rc<Cell<usize>>,
+    /// When the page shown arrived, as [`note_arrival`] keeps it.
+    arrived: std::rc::Rc<Cell<Option<std::time::Instant>>>,
 }
 
 impl Page {
@@ -162,7 +164,22 @@ impl Page {
                 std::rc::Rc::into_raw(icons_changed.clone()) as gpointer,
                 Some(drop_icons_counter),
             );
-            let page = Self { web_view, content, manager, view, toplevel, held: Cell::new(0), icons_changed };
+            let arrived = std::rc::Rc::new(Cell::new(None));
+            connect(
+                web_view.cast(),
+                c"load-changed",
+                note_arrival as *const (),
+                std::rc::Rc::into_raw(arrived.clone()) as gpointer,
+                Some(drop_arrival),
+            );
+            connect(
+                web_view.cast(),
+                c"notify::is-loading",
+                note_stay as *const (),
+                std::rc::Rc::into_raw(arrived.clone()) as gpointer,
+                Some(drop_arrival),
+            );
+            let page = Self { web_view, content, manager, view, toplevel, held: Cell::new(0), icons_changed, arrived };
             page.enable_permissions();
             Ok(page)
         }
@@ -257,6 +274,8 @@ impl Page {
         self.reader_asked();
         let uri = crate::https::address_for(self.web_view, uri);
         let uri = crate::c_string(uri);
+        // WebKit gives the new address from here on, before it starts loading.
+        self.arrived.set(None);
         unsafe { wk::webkit_web_view_load_uri(self.web_view, uri.as_ptr()) }
         crate::wake();
     }
@@ -329,6 +348,30 @@ unsafe extern "C" fn icons_notified(_: *mut GObject, _: gpointer, data: gpointer
     static CHANGES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
     let changed = unsafe { &*(data as *const Cell<usize>) };
     changed.set(CHANGES.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+}
+
+/// Notes when a page arrives, and forgets it as the next load starts: from
+/// then on the web view gives the address it's going to.
+unsafe extern "C" fn note_arrival(_: *mut wk::WebKitWebView, event: wk::WebKitLoadEvent, data: gpointer) {
+    let arrived = unsafe { &*(data as *const Cell<Option<std::time::Instant>>) };
+    match event {
+        wk::WEBKIT_LOAD_STARTED | wk::WEBKIT_LOAD_REDIRECTED => arrived.set(None),
+        wk::WEBKIT_LOAD_COMMITTED => arrived.set(Some(std::time::Instant::now())),
+        _ => {}
+    }
+}
+
+/// Notes that a load ended without another page arriving, as one that turns
+/// into a download does: the page it started from is still there.
+unsafe extern "C" fn note_stay(web_view: *mut wk::WebKitWebView, _: gpointer, data: gpointer) {
+    let arrived = unsafe { &*(data as *const Cell<Option<std::time::Instant>>) };
+    if unsafe { wk::webkit_web_view_is_loading(web_view) } == 0 && arrived.get().is_none() {
+        arrived.set(Some(std::time::Instant::now()));
+    }
+}
+
+unsafe extern "C" fn drop_arrival(data: gpointer, _: *mut gobject_sys::GClosure) {
+    drop(unsafe { std::rc::Rc::from_raw(data as *const Cell<Option<std::time::Instant>>) });
 }
 
 unsafe extern "C" fn drop_icons_counter(data: gpointer, _: *mut gobject_sys::GClosure) {
@@ -603,6 +646,22 @@ impl Page {
             glib_sys::g_bytes_unref(bytes);
             Some(copy)
         }
+    }
+
+    /// Which step of its back and forward history the page is on, to tell a
+    /// page that only changed its own address from one gone to: the first
+    /// stays on its step. Only good for comparing with this page's others.
+    pub fn step(&self) -> usize {
+        unsafe {
+            let list = wk::webkit_web_view_get_back_forward_list(self.web_view);
+            wk::webkit_back_forward_list_get_current_item(list) as usize
+        }
+    }
+
+    /// How long ago the page at [`Page::uri`] arrived, which is before it
+    /// finishes loading. `None` while another page is on its way.
+    pub fn arrived(&self) -> Option<std::time::Duration> {
+        self.arrived.get().map(|at| at.elapsed())
     }
 
     /// Restores a history from [`Page::history`], and loads the page it was

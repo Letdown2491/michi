@@ -75,6 +75,8 @@ pub struct Tab {
     pub entry_page: Option<i64>,
     /// The address and title last noted in History.
     pub noted: (String, SharedString),
+    /// The step of the page's back and forward history last noted.
+    pub noted_step: usize,
     /// When the title last noted was written to History.
     pub titled: Option<std::time::Instant>,
     /// The History page whose text was last read for search.
@@ -366,6 +368,7 @@ impl Tab {
             entry: None,
             entry_page: None,
             noted: Default::default(),
+            noted_step: 0,
             titled: None,
             text_for: None,
             bookmark: None,

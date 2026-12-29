@@ -19,22 +19,39 @@ const TITLE_EVERY: Duration = Duration::from_secs(60);
 /// How soon after a page loads its title may still be settling.
 const TITLE_SETTLES: Duration = Duration::from_secs(10);
 
+/// How long a page still loading is shown before it counts as read. One
+/// that moves on sooner is mostly a redirect, as sign-ins and links that
+/// count clicks use.
+const SHOWN_FOR: Duration = Duration::from_secs(1);
+
 impl Browser {
-    /// Notes each tab's page in History once it has loaded, and its title
-    /// when that changes.
+    /// Notes each tab's page in History once it has loaded, or has been
+    /// shown a moment while loading, and its title when that changes.
     pub(super) fn note_visits(&mut self, cx: &mut Context<Self>) {
         let now = history::now();
         let history = self.history.clone();
         let mut failed = None;
+        let mut wait: Option<Duration> = None;
         for tab in &mut self.tabs {
-            if tab.page.is_none() || tab.loading || !michi_engine::url::is_web(&tab.uri) {
+            let Some(page) = &tab.page else { continue };
+            if !michi_engine::url::is_web(&tab.uri) || (tab.noted.0 == tab.uri && tab.noted.1 == tab.title) {
                 continue;
             }
-            if tab.noted.0 == tab.uri && tab.noted.1 == tab.title {
+            // Until it arrives, there's only the address it's going to.
+            let Some(shown) = page.arrived() else { continue };
+            if tab.loading && shown < SHOWN_FOR {
+                wait = Some(wait.unwrap_or_default().max(SHOWN_FOR - shown));
                 continue;
             }
+            let step = page.step();
             if tab.noted.0 != tab.uri {
-                match history.visit(tab.entry, &tab.uri, &tab.title, now) {
+                // On the same step, the page changed its own address.
+                let noted = if tab.noted_step == step {
+                    history.moved(tab.entry, &tab.uri, &tab.title, now)
+                } else {
+                    history.visit(tab.entry, &tab.uri, &tab.title, now)
+                };
+                match noted {
                     Ok((entry, page)) => {
                         tab.entry = Some(entry);
                         tab.entry_page = Some(page);
@@ -65,11 +82,40 @@ impl Browser {
                 }
             }
             tab.noted = (tab.uri.clone(), tab.title.clone());
+            tab.noted_step = step;
+        }
+        if let Some(wait) = wait {
+            self.note_visits_in(wait, cx);
         }
         if let Some(problem) = failed {
             self.tell_history_problem(problem, cx);
         }
         self.read_page_text(cx);
+    }
+
+    /// Notes visits again once `wait` is over: a page that stalls while
+    /// loading may give no other reason to look.
+    fn note_visits_in(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.visit_waiting, true) {
+            return;
+        }
+        cx.spawn(async move |browser, cx| {
+            cx.background_executor().timer(wait).await;
+            browser
+                .update(cx, |browser, cx| {
+                    browser.visit_waiting = false;
+                    let mut changed = false;
+                    for tab in &mut browser.tabs {
+                        changed |= tab.refresh();
+                    }
+                    browser.note_visits(cx);
+                    if changed {
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
+        .detach();
     }
 
     /// Writes a tab's last title, if a changing title wasn't written yet.

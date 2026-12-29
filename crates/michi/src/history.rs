@@ -19,8 +19,10 @@ pub const HISTORY_LASTS: Duration = Duration::from_secs(90 * DAY);
 
 const DAY: u64 = 24 * 60 * 60;
 
-/// The most pages an entry remembers; older ones go first.
-const MOST_PAGES: i64 = 50;
+/// The most pages an entry remembers; older ones go first. Far more than
+/// anyone reads in a tab, to stop a page that keeps changing its address
+/// from filling the disk.
+const MOST_PAGES: i64 = 5000;
 
 /// The most page text indexed for one page, in characters.
 pub const MOST_TEXT: usize = 20_000;
@@ -129,10 +131,8 @@ pub struct Page {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Visit {
     pub page: Page,
-    /// The tab's entry, and when it was last visited, which is when it
-    /// goes from.
+    /// The tab's entry.
     pub entry: i64,
-    pub entry_visited: i64,
 }
 
 /// What to list.
@@ -318,10 +318,24 @@ impl History {
     /// one. Gives the entry and the page: a new entry when the tab has
     /// none, or its entry has gone.
     pub fn visit(&self, entry: Option<i64>, url: &str, title: &str, at: i64) -> rusqlite::Result<(i64, i64)> {
-        self.transaction(|| self.note_visit(entry, url, title, at))
+        self.transaction(|| self.note_visit(entry, url, title, at, false))
     }
 
-    fn note_visit(&self, entry: Option<i64>, url: &str, title: &str, at: i64) -> rusqlite::Result<(i64, i64)> {
+    /// Notes that the page last visited changed its own address to `url`,
+    /// without going anywhere, as a map does while it's panned. A moment
+    /// after the last, in the same place, it's still the same page.
+    pub fn moved(&self, entry: Option<i64>, url: &str, title: &str, at: i64) -> rusqlite::Result<(i64, i64)> {
+        self.transaction(|| self.note_visit(entry, url, title, at, true))
+    }
+
+    fn note_visit(
+        &self,
+        entry: Option<i64>,
+        url: &str,
+        title: &str,
+        at: i64,
+        moved: bool,
+    ) -> rusqlite::Result<(i64, i64)> {
         let site = michi_engine::url::site_of(url).unwrap_or_default();
         let entry = match entry.filter(|&id| self.is_open_entry(id)) {
             Some(id) => id,
@@ -340,10 +354,8 @@ impl History {
             })
             .optional()?;
         let page = match last {
-            // The same page, or a moment later the same place with other
-            // details, as a map changes its address while it's panned.
             Some((id, last_url, last_at))
-                if same_page(&last_url, url) || (same_place(&last_url, url) && at - last_at < MOMENT) =>
+                if same_page(&last_url, url) || (moved && same_place(&last_url, url) && at - last_at < MOMENT) =>
             {
                 self.db.execute(
                     "UPDATE pages SET at = ?2, title = ?3, url = ?4 WHERE id = ?1",
@@ -490,8 +502,8 @@ impl History {
         logged(read(), "bookmarks")
     }
 
-    /// Pages read, for History: the newest tabs first, and each tab's pages
-    /// newest first. With words, only the pages whose title, address or
+    /// Pages read, for History: the newest day first, each day's pages kept
+    /// together by tab, and the tabs and their pages newest first. With words, only the pages whose title, address or
     /// text has them all.
     pub fn visits(&self, query: &str, limit: usize) -> Vec<Visit> {
         let mut clauses = vec!["e.kept = 0".to_string()];
@@ -506,8 +518,10 @@ impl History {
             ));
         }
         let sql = format!(
-            "SELECT p.id, p.at, p.url, p.title, e.id, e.visited FROM pages p JOIN entries e ON e.id = p.entry
-             WHERE {} ORDER BY e.visited DESC, e.id DESC, p.id DESC LIMIT {limit}",
+            "SELECT id, at, url, title, entry FROM (
+                SELECT p.id, p.at, p.url, p.title, p.entry, date(p.at, 'unixepoch', 'localtime') AS day
+                FROM pages p JOIN entries e ON e.id = p.entry WHERE {})
+             ORDER BY day DESC, max(at) OVER (PARTITION BY day, entry) DESC, entry DESC, id DESC LIMIT {limit}",
             clauses.join(" AND ")
         );
         let read = || -> rusqlite::Result<_> {
@@ -517,7 +531,6 @@ impl History {
                     Ok(Visit {
                         page: Page { id: r.get(0)?, at: r.get(1)?, url: r.get(2)?, title: r.get(3)? },
                         entry: r.get(4)?,
-                        entry_visited: r.get(5)?,
                     })
                 })?
                 .collect()
@@ -1077,10 +1090,39 @@ mod tests {
         assert_eq!(h.visit(Some(tab), "https://a.org/doc#part", "Doc", 200).unwrap().1, page);
         // A map changing its address as it's panned.
         let (_, map) = h.visit(Some(tab), "https://maps.org/?at=1", "Map", 300).unwrap();
-        assert_eq!(h.visit(Some(tab), "https://maps.org/?at=2", "Map", 302).unwrap().1, map);
+        assert_eq!(h.moved(Some(tab), "https://maps.org/?at=2", "Map", 302).unwrap().1, map);
         // A search a while later is a page of its own.
-        assert_ne!(h.visit(Some(tab), "https://maps.org/?at=3", "Map", 400).unwrap().1, map);
+        assert_ne!(h.moved(Some(tab), "https://maps.org/?at=3", "Map", 400).unwrap().1, map);
         assert_eq!(h.pages(tab).len(), 3);
+    }
+
+    #[test]
+    fn keeps_pages_opened_in_quick_succession() {
+        let h = History::in_memory();
+        let (tab, first) = h.visit(None, "https://videos.org/watch?v=1", "One", 100).unwrap();
+        assert_ne!(h.visit(Some(tab), "https://videos.org/watch?v=2", "Two", 101).unwrap().1, first);
+        assert_eq!(h.visits("", 10).len(), 2);
+    }
+
+    #[test]
+    fn keeps_every_page_of_a_long_lived_tab() {
+        let h = History::in_memory();
+        let (tab, _) = h.visit(None, "https://a.org/0", "0", 0).unwrap();
+        for n in 1..200 {
+            h.visit(Some(tab), &format!("https://a.org/{n}"), "Page", n).unwrap();
+        }
+        assert_eq!(h.pages(tab).len(), 200);
+    }
+
+    #[test]
+    fn lists_a_tabs_pages_under_the_day_each_was_read() {
+        let h = History::in_memory();
+        let day = DAY as i64;
+        let (a, _) = h.visit(None, "https://a.org/", "A, day one", 10 * day).unwrap();
+        h.visit(None, "https://b.org/", "B, day one", 10 * day + 1).unwrap();
+        h.visit(Some(a), "https://a.org/two", "A, day two", 11 * day + 2).unwrap();
+        let titles: Vec<String> = h.visits("", 10).into_iter().map(|v| v.page.title).collect();
+        assert_eq!(titles, ["A, day two", "B, day one", "A, day one"]);
     }
 
     #[test]

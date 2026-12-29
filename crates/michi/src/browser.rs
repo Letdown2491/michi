@@ -376,6 +376,8 @@ pub struct Browser {
     earlier: u32,
     /// Whether the window has been told History isn't being kept.
     history_problem: bool,
+    /// Whether a page still loading is waiting to be noted in History.
+    visit_waiting: bool,
     /// The screen shown over the page, if one is.
     screen: Option<screens::Screen>,
 }
@@ -685,6 +687,7 @@ impl Browser {
             recall: Default::default(),
             earlier: 0,
             history_problem: history_problem.is_some(),
+            visit_waiting: false,
             screen: None,
         };
         browser.count_earlier();

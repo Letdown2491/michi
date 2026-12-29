@@ -1,9 +1,8 @@
 //! History and bookmarks, on one screen with a tab for each, at
 //! `michi:history` and `michi:bookmarks`.
 //!
-//! History lists every page read, keeping the pages read in one tab
-//! together under the day the tab was last read, so the tab can come back
-//! as it was. Pages grow dimmer with age, and go after [`HISTORY_LASTS`].
+//! History lists every page read under the day it was read, keeping a
+//! day's pages from one tab together, so the tab can come back as it was. Pages grow dimmer with age, and go after [`HISTORY_LASTS`].
 //! A bookmark keeps one page for good.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -22,7 +21,8 @@ use michi_engine::Profile;
 use crate::history::{Entry, Filter, HISTORY_LASTS, History, Visit, now};
 use crate::theme::*;
 
-/// The most pages or bookmarks listed at once. Search reaches the rest.
+/// How many pages or bookmarks are listed at first, and how many more each
+/// Show more adds.
 const MOST_SHOWN: usize = 600;
 
 /// How long typing pauses before History is searched.
@@ -92,6 +92,8 @@ pub(super) struct HistoryPage {
     status: Option<String>,
     /// Counts what's typed in the search, to search once typing pauses.
     typed: u64,
+    /// The most pages or bookmarks listed now.
+    most: usize,
     /// Whether there's more than the list shows.
     more: bool,
     /// A row's right-click menu: its address, the page read when it's one,
@@ -119,6 +121,7 @@ impl HistoryPage {
                     cx.background_executor().timer(SEARCH_PAUSE).await;
                     page.update(cx, |page, cx| {
                         if page.typed == typed {
+                            page.most = MOST_SHOWN;
                             page.refresh(cx);
                         }
                     })
@@ -146,6 +149,7 @@ impl HistoryPage {
             no_icon: HashMap::new(),
             status: None,
             typed: 0,
+            most: MOST_SHOWN,
             more: false,
             row_menu: None,
         }
@@ -162,6 +166,7 @@ impl HistoryPage {
     /// Shows the screen's `view`, with what's in History now.
     pub(super) fn show(&mut self, view: View, open: Vec<i64>, window: &mut Window, cx: &mut Context<Self>) {
         self.row_menu = None;
+        self.most = MOST_SHOWN;
         if self.view != view {
             self.view = view;
             self.status = None;
@@ -184,6 +189,7 @@ impl HistoryPage {
             return;
         }
         self.view = view;
+        self.most = MOST_SHOWN;
         self.status = None;
         self.set_placeholder(window, cx);
         self.refresh(cx);
@@ -202,14 +208,14 @@ impl HistoryPage {
         if bookmarks {
             self.visits.clear();
             self.entries =
-                self.history.entries(&Filter { query, kept_only: true, tag: self.tag.clone(), limit: MOST_SHOWN + 1 });
-            self.more = self.entries.len() > MOST_SHOWN;
-            self.entries.truncate(MOST_SHOWN);
+                self.history.entries(&Filter { query, kept_only: true, tag: self.tag.clone(), limit: self.most + 1 });
+            self.more = self.entries.len() > self.most;
+            self.entries.truncate(self.most);
         } else {
             self.entries.clear();
-            self.visits = self.history.visits(&query, MOST_SHOWN + 1);
-            self.more = self.visits.len() > MOST_SHOWN;
-            self.visits.truncate(MOST_SHOWN);
+            self.visits = self.history.visits(&query, self.most + 1);
+            self.more = self.visits.len() > self.most;
+            self.visits.truncate(self.most);
         }
         self.find_icons(cx);
         cx.notify();
@@ -608,14 +614,25 @@ impl HistoryPage {
     }
 
     /// Pages read, with those from one tab kept together by a line.
-    fn render_visits(&self, visits: &[&Visit], now: i64, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// `seen` holds the tabs listed already, whose newest page is above.
+    fn render_visits(
+        &self,
+        visits: &[&Visit],
+        seen: &mut HashSet<i64>,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let mut out = Vec::new();
         let mut start = 0;
         while start < visits.len() {
             let entry = visits[start].entry;
             let end = visits[start..].iter().position(|v| v.entry != entry).map_or(visits.len(), |n| start + n);
-            let rows: Vec<AnyElement> =
-                visits[start..end].iter().enumerate().map(|(i, v)| self.render_visit(v, i == 0, now, cx)).collect();
+            let newest = seen.insert(entry);
+            let rows: Vec<AnyElement> = visits[start..end]
+                .iter()
+                .enumerate()
+                .map(|(i, v)| self.render_visit(v, newest && i == 0, now, cx))
+                .collect();
             out.push(
                 div()
                     .flex()
@@ -657,14 +674,15 @@ impl HistoryPage {
             return self.entries.iter().map(|entry| self.render_bookmark(entry, now, cx)).collect();
         }
         let visits: Vec<&Visit> = self.visits.iter().collect();
+        let mut seen = HashSet::new();
         if searching {
-            return self.render_visits(&visits, now, cx);
+            return self.render_visits(&visits, &mut seen, now, cx);
         }
         let mut groups: Vec<(String, Vec<&Visit>)> = Vec::new();
         match self.grouping {
             Grouping::Day => {
                 for visit in visits {
-                    let label = day_label(visit.entry_visited, now);
+                    let label = day_label(visit.page.at, now);
                     match groups.last_mut() {
                         Some((last, visits)) if *last == label => visits.push(visit),
                         _ => groups.push((label, vec![visit])),
@@ -684,7 +702,7 @@ impl HistoryPage {
         let mut out = Vec::new();
         for (label, visits) in groups {
             out.push(group_heading(&label, visits.len(), self.grouping == Grouping::Site));
-            out.extend(self.render_visits(&visits, now, cx));
+            out.extend(self.render_visits(&visits, &mut seen, now, cx));
         }
         out
     }
@@ -693,7 +711,7 @@ impl HistoryPage {
 impl Render for HistoryPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let about = match self.view {
-            View::History => "Every page you read, with the pages read in one tab kept together.",
+            View::History => "Every page you read, by day, with each day's pages from one tab kept together.",
             View::Bookmarks => {
                 "Pages you chose to keep. Ctrl+D, or the bookmark in the address bar, keeps the page you're on."
             }
@@ -718,9 +736,12 @@ impl Render for HistoryPage {
             entries.push(
                 div()
                     .py(px(16.))
-                    .px(px(10.))
-                    .text_color(rgb(MUTED))
-                    .child(format!("Showing the newest {MOST_SHOWN}. Search to find older ones."))
+                    .flex()
+                    .justify_center()
+                    .child(small_button("show-more", "Show more").on_click(cx.listener(|page, _, _, cx| {
+                        page.most += MOST_SHOWN;
+                        page.refresh(cx);
+                    })))
                     .into_any_element(),
             );
         }
