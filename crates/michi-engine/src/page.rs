@@ -119,7 +119,7 @@ impl Page {
             wk::webkit_settings_set_user_agent(settings, crate::c_string(agent).as_ptr());
             save_power(web_view);
             if wk::webkit_network_session_is_ephemeral(wk::webkit_web_view_get_network_session(web_view)) != GFALSE {
-                stop_click_reports(settings);
+                stop_ad_reports(settings);
             }
             // Clicks are noted first, as HTTPS-only may take a click over.
             let gesture: *mut crate::profile::LastGesture = Box::into_raw(Box::default());
@@ -1085,13 +1085,13 @@ unsafe extern "C" fn free_close_handler(data: gpointer, _: *mut gobject_sys::GCl
 /// Safari version on when Safari's moves.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
 
-/// Stops the reports links and ads send about clicks from a private page.
-/// WebKit already hides the graphics card and rounds timers. Its own
-/// setting to hide installed fonts does nothing in WPE, so the
-/// `michi-private-fonts` library does that.
-unsafe fn stop_click_reports(settings: *mut wk::WebKitSettings) {
+/// Stops WebKit reporting clicks on ads from a private page. The reports
+/// links send, their `ping`, have no setting: `NO_PINGS` stops those. WebKit
+/// already hides the graphics card and rounds timers. Its own setting to
+/// hide installed fonts does nothing in WPE, so the `michi-private-fonts`
+/// library does that.
+unsafe fn stop_ad_reports(settings: *mut wk::WebKitSettings) {
     unsafe {
-        wk::webkit_settings_set_enable_hyperlink_auditing(settings, GFALSE);
         let list = wk::webkit_settings_get_all_features();
         let feature = wk::webkit_feature_list_find(list, c"PrivateClickMeasurement".as_ptr());
         if feature.is_null() {

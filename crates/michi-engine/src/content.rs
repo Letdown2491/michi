@@ -115,6 +115,19 @@ pub(crate) struct Content {
 
 pub(crate) type SharedContent = Rc<RefCell<Content>>;
 
+/// Private pages only: a link's `ping`, which reports the click to addresses
+/// of the site's choosing, goes as the link is clicked and before WebKit
+/// reads it. WebKit has no setting for this any more.
+const NO_PINGS: &str = r#"
+for (const kind of ["click", "auxclick"]) {
+  addEventListener(kind, event => {
+    for (const node of event.composedPath()) {
+      if (node instanceof Element && node.hasAttribute("ping")) node.removeAttribute("ping");
+    }
+  }, true);
+}
+"#;
+
 /// The worlds of Michi's own scripts that answer through a channel.
 const OWN_WORLDS: [&str; 2] = [crate::forms::FORMS_WORLD, crate::dialog::FRAMES_WORLD];
 
@@ -177,6 +190,16 @@ impl Content {
                 content.own_scripts.push((name, wk::webkit_user_script_ref(*script)));
             }
         }
+        // Beside the dialog script, so it needs no world of its own.
+        let pings = user_script(&PageScript {
+            source: NO_PINGS.to_string(),
+            world: Some(crate::dialog::FRAMES_WORLD.to_string()),
+            all_frames: true,
+            at_start: true,
+            allow: Vec::new(),
+            block: Vec::new(),
+        });
+        content.own_scripts.push(("no-pings", pings));
         content
     }
 
