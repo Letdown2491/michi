@@ -20,6 +20,7 @@ mod presenter;
 mod pump;
 mod settings;
 mod sites;
+mod start_guard;
 mod store;
 mod tabs;
 mod theme;

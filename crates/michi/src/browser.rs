@@ -384,6 +384,8 @@ pub struct Browser {
     history_problem: bool,
     /// Whether a page still loading is waiting to be noted in History.
     visit_waiting: bool,
+    /// Whether last time ended in a crash, and that this one hasn't.
+    start_guard: Rc<crate::start_guard::StartGuard>,
     /// The screen shown over the page, if one is.
     screen: Option<screens::Screen>,
 }
@@ -451,6 +453,14 @@ impl Browser {
             // The icon database lists the pages visited, as History did.
             profile.clear_page_icons();
         }
+        let start_guard = Rc::new(crate::start_guard::StartGuard::new(&profile_dir));
+        start_guard.watch_signals();
+        let closing_guard = start_guard.clone();
+        cx.on_app_quit(move |_, _| {
+            closing_guard.closing();
+            async {}
+        })
+        .detach();
         cx.set_global(SiteStore::load(&profile_dir));
         cx.set_global(crate::extensions::ExtensionStore::load(&profile_dir));
         let profile = Rc::new(profile);
@@ -696,6 +706,7 @@ impl Browser {
             history_problem: history_problem.is_some(),
             visit_waiting: false,
             screen: None,
+            start_guard,
         };
         browser.count_earlier();
 
@@ -748,6 +759,13 @@ impl Browser {
         let restored = restored.or_else(|| open_ids.first().copied()).or_else(|| pinned_ids.first().copied());
         if !browser.open_uris(&uris, window, cx)? {
             match restored {
+                Some(_) if browser.start_guard.crashed() => {
+                    log::warn!("Michi crashed soon after opening a page last time, so none opens now");
+                    browser.show_nothing(window, cx);
+                    crate::store::tell(
+                        "Michi crashed soon after opening a page last time, so it hasn't opened any of your tabs. Click a tab to open it, or close the one that caused the crash.".into(),
+                    );
+                }
                 Some(id) => browser.activate(id, window, cx),
                 None => browser.show_no_tab(window, cx),
             }
@@ -907,6 +925,7 @@ impl Browser {
 
     /// A page for a tab, with its frames going through `shown`.
     fn create_page(&self, shown: &Rc<Cell<bool>>, private: Option<&Rc<Profile>>, cx: &gpui::App) -> Result<Rc<Page>> {
+        self.start_guard.page_opens(cx);
         let (width, height) = self.page_size.get();
         let sink = TabSink { presenter: self.presenter.clone(), shown: shown.clone() };
         let page = Page::new(&self.engine, private.unwrap_or(&self.profile), width, height, Box::new(sink))?;
@@ -1749,13 +1768,18 @@ impl Browser {
     /// comes when there's somewhere to go, so the list never holds an empty
     /// one.
     fn show_no_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_nothing(window, cx);
+        self.new_tab(&NewTab, window, cx);
+    }
+
+    /// Shows no tab, leaving the address panel closed.
+    fn show_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // No tab has the id 0: activating it hides the page shown, if any.
         self.activate(0, window, cx);
         self.active = 0;
         self.presenter.borrow_mut().clear();
         *self.current.borrow_mut() = None;
         self.show_address(window, cx);
-        self.new_tab(&NewTab, window, cx);
     }
 
     fn focus_address(&mut self, _: &FocusAddress, window: &mut Window, cx: &mut Context<Self>) {
