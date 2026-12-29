@@ -552,6 +552,12 @@ impl Browser {
         self.tab(self.active).filter(|tab| !tab.is_private()).map(|tab| tab.id)
     }
 
+    /// Whether a private tab is shown. Extensions' buttons and shortcuts are
+    /// off meanwhile, as using one would tell the extension about the tab.
+    fn shows_private(&self) -> bool {
+        self.tab(self.active).is_some_and(|tab| tab.is_private())
+    }
+
     fn tab_for_page(&self, page: u64) -> Option<&Tab> {
         self.tabs.iter().find(|t| t.page.as_ref().is_some_and(|p| p.content_id() == page))
     }
@@ -601,7 +607,7 @@ impl Browser {
     /// A tab as an extension sees it: without its address and title when
     /// it may not see them. `None` shows everything.
     fn tab_json(&self, tab: &Tab, viewer: Option<&Extension>) -> Value {
-        let index = self.tabs.iter().position(|t| t.id == tab.id).unwrap_or(0);
+        let index = self.ext_tabs().position(|t| t.id == tab.id).unwrap_or(0);
         let active = tab.id == self.active;
         let (width, height) = self.page_size.get();
         let mut value = json!({
@@ -1587,7 +1593,7 @@ impl Browser {
             return false;
         }
         if let Some(index) = query["index"].as_u64()
-            && self.tabs.iter().position(|t| t.id == tab.id) != Some(index as usize)
+            && self.ext_tabs().position(|t| t.id == tab.id) != Some(index as usize)
         {
             return false;
         }
@@ -1886,6 +1892,9 @@ impl Browser {
     /// Opens an extension's popup, or tells it its button was clicked.
     pub(super) fn open_popup(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
+        if self.shows_private() {
+            return;
+        }
         self.grant_active_tab(host);
         // The popup opens in the background's process, so wake it first.
         self.wake_background(host);
@@ -1979,6 +1988,9 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.shows_private() {
+            return false;
+        }
         let keystroke = &event.keystroke;
         // Michi's own shortcuts and text editing keys come first.
         if RESERVED_KEYS.iter().any(|keys| shortcut_matches(keys, keystroke)) {
@@ -2011,9 +2023,10 @@ impl Browser {
         true
     }
 
-    /// The site of the active tab, when it's a web page.
+    /// The site of the active tab, when it's a web page. Never a private
+    /// tab's, as allowing an extension on a site is remembered.
     fn active_site(&self) -> Option<String> {
-        let uri = &self.tab(self.active)?.uri;
+        let uri = &self.tab(self.active).filter(|tab| !tab.is_private())?.uri;
         if !michi_engine::url::is_web(uri) {
             return None;
         }
@@ -2022,6 +2035,9 @@ impl Browser {
 
     /// The extensions' buttons, for the toolbar.
     pub(super) fn render_extension_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // Dimmed rather than gone in a private tab, so the bookmark button
+        // doesn't move to where they were and get clicked by mistake.
+        let private = self.shows_private();
         let tab = Some(Self::ext_tab_id(self.active));
         let site = self.active_site();
         self.ext
@@ -2041,7 +2057,14 @@ impl Browser {
                 let click_host = host.clone();
                 div()
                     .id(gpui::SharedString::from(format!("extension-{host}")))
-                    .when(!open, |b| b.tooltip(super::tooltip::plain(extension.name.clone())))
+                    .when(!open, |b| {
+                        b.tooltip(super::tooltip::plain(if private {
+                            format!("{} is off in private tabs", extension.name)
+                        } else {
+                            extension.name.clone()
+                        }))
+                    })
+                    .when(private, |b| b.opacity(0.35))
                     .relative()
                     .size(px(32.))
                     .flex()
@@ -2050,7 +2073,7 @@ impl Browser {
                     .justify_center()
                     .rounded(px(6.))
                     .when(open, |b| b.bg(rgb(SELECTED)))
-                    .hover(|s| s.bg(rgb(RAISED)))
+                    .when(!private, |b| b.hover(|s| s.bg(rgb(RAISED))))
                     .child(
                         canvas(
                             move |bounds, _, _| {

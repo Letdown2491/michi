@@ -1829,7 +1829,7 @@ fn open_profile() -> Result<(Profile, PathBuf)> {
 
 /// What a private tab does, and what it can't, in the address panel and the
 /// privacy panel.
-const PRIVATE_NOTE: &str = "Nothing from this tab is kept: no History, cookies or sign-ins, and extensions can't see it. Closing it deletes everything but files you download and pages you bookmark. Sites and your network can still see your IP address.";
+const PRIVATE_NOTE: &str = "Nothing from this tab is kept: no History, cookies or sign-ins, and extensions can't see it. Closing it deletes everything but files you download and pages you bookmark. Sites and your network can still see your IP address, and a site may recognise your computer by details such as its fonts and screen size. Your system may also move some of what's in memory to disk.";
 
 /// The mark of a private tab.
 fn private_mark(size: f32) -> impl IntoElement {
