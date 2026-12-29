@@ -531,7 +531,8 @@ impl Browser {
                         .child(header)
                         .when(private, |panel| {
                             panel.child(
-                                section("Private tab").child(div().text_color(rgb(STATUS)).child(super::PRIVATE_NOTE)),
+                                section("Private tab")
+                                    .child(div().text_color(rgb(STATUS)).child(super::private_note(cx))),
                             )
                         })
                         .child(connection)

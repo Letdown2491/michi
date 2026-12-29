@@ -183,6 +183,27 @@ impl SettingsPage {
                     items.push(row(site, Some("Allowed"), forget).keywords("site access"));
                 }
             }
+            let private_host = host.clone();
+            let private_about = if installed.private_tabs {
+                format!(
+                    "{} can see your private tabs, works there on the sites it's allowed on, and may keep what it sees.",
+                    installed.name
+                )
+            } else {
+                format!("{} can't see your private tabs.", installed.name)
+            };
+            items.push(
+                row(
+                    "Allow in private tabs",
+                    Some(&private_about),
+                    toggle(SharedString::from(format!("private-tabs-{host}")), installed.private_tabs, move |cx| {
+                        extensions::update(cx, |store| {
+                            store.change(&private_host, |e| e.private_tabs = !e.private_tabs);
+                        });
+                    }),
+                )
+                .keywords("private incognito permissions extension"),
+            );
             blocks.push(group("", items));
         }
         blocks

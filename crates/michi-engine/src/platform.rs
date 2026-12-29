@@ -30,10 +30,13 @@ pub struct Engine {
     pub(crate) display: *mut ffi::WPEDisplay,
     pub(crate) context: *mut wpe_webkit_sys::WebKitWebContext,
     /// The context of private pages, made with the first. It's apart so
-    /// that nothing given to the other reaches them: extensions' files,
-    /// which would tell a site what's installed, and the sites allowed to
-    /// notify.
-    private_context: std::cell::OnceCell<*mut wpe_webkit_sys::WebKitWebContext>,
+    /// that nothing given to the other reaches them, such as the sites
+    /// allowed to notify, and so that extensions' files are served by whether
+    /// the extension is allowed there: they would tell a site what's
+    /// installed.
+    pub(crate) private_context: std::cell::OnceCell<*mut wpe_webkit_sys::WebKitWebContext>,
+    /// The schemes served, for the private context to serve as well.
+    pub(crate) schemes: std::cell::RefCell<Vec<(std::ffi::CString, crate::content::SchemeHandler)>>,
 }
 
 /// Memory, in MB, a web process is meant to stay within. WebKit lets go of
@@ -54,7 +57,7 @@ impl Engine {
                 bail!("couldn't connect the WPE display: {}", take_error(error));
             }
             ffi::wpe_display_set_primary(display);
-            Ok(Self { display, context, private_context: std::cell::OnceCell::new() })
+            Ok(Self { display, context, private_context: std::cell::OnceCell::new(), schemes: Default::default() })
         }
     }
 
@@ -67,6 +70,9 @@ impl Engine {
             return Ok(context);
         }
         let context = unsafe { new_context()? };
+        for (name, handler) in self.schemes.borrow().iter() {
+            unsafe { crate::content::serve_scheme(context, name, handler.clone(), true) };
+        }
         match font_hider() {
             Some(dir) => unsafe {
                 wpe_webkit_sys::webkit_web_context_set_web_process_extensions_directory(context, dir.as_ptr());

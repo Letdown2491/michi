@@ -304,7 +304,7 @@ impl Browser {
                     .text_size(px(13.))
                     .text_color(rgb(STATUS))
                     .child(super::private_mark(16.))
-                    .child(div().flex_1().min_w_0().child(super::PRIVATE_NOTE)),
+                    .child(div().flex_1().min_w_0().child(super::private_note(cx))),
             )
         });
 

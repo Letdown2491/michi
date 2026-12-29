@@ -293,6 +293,7 @@ mod tests {
             sites: sites.iter().map(|s| s.to_string()).collect(),
             welcomed: false,
             granted: Vec::new(),
+            private_tabs: false,
         }
     }
 

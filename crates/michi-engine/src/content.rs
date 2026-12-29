@@ -103,8 +103,16 @@ pub(crate) struct Content {
     scripts: Vec<*mut wk::WebKitUserScript>,
     /// Message channels: a handler name and the world it's in.
     channels: Vec<(CString, Option<CString>)>,
-    /// Whether only the channels of Michi's own scripts are opened.
+    /// Whether this is for private pages, which get only the channels of
+    /// Michi's own scripts and of the extensions allowed there.
     private: bool,
+    /// What the extensions allowed in private pages put there: their
+    /// scripts, and the worlds whose channels open. The ordinary profile
+    /// keeps them for the private ones made later.
+    private_scripts: Vec<*mut wk::WebKitUserScript>,
+    private_worlds: Vec<CString>,
+    /// The channels open in each private page.
+    opened: Vec<(*mut wk::WebKitUserContentManager, usize)>,
     handler: Option<MessageHandler>,
     /// Sites the blocker leaves alone, and the pages showing one now.
     unblocked_sites: Vec<String>,
@@ -175,15 +183,17 @@ unsafe extern "C" fn message_received(
 
 impl Content {
     /// What a private profile's pages get: the blocker, and Michi's own
-    /// scripts with the channels those answer through, but nothing of the
-    /// extensions'.
+    /// scripts with the channels those answer through, but of extensions'
+    /// only what those allowed in private pages have.
     pub(crate) fn for_private(&self) -> Self {
         let mut content = Self::default();
         content.private = true;
         content.channels = self.channels.clone();
         content.handler = self.handler.clone();
         content.unblocked_sites = self.unblocked_sites.clone();
+        content.private_worlds = self.private_worlds.clone();
         unsafe {
+            content.scripts = self.private_scripts.iter().map(|s| wk::webkit_user_script_ref(*s)).collect();
             content.filter = self.filter.map(|f| wk::webkit_user_content_filter_ref(f));
             content.guard = self.guard.map(|g| wk::webkit_user_content_filter_ref(g));
             for (name, script) in &self.own_scripts {
@@ -203,13 +213,30 @@ impl Content {
         content
     }
 
-    fn add_channel(content: &SharedContent, manager: *mut wk::WebKitUserContentManager, index: usize) {
-        let (name, world) = content.borrow().channels[index].clone();
-        if content.borrow().private
-            && !OWN_WORLDS.iter().any(|own| world.as_ref().is_some_and(|w| w.to_bytes() == own.as_bytes()))
-        {
-            return;
+    /// Whether a channel in `world` opens in these pages.
+    fn opens(&self, world: Option<&CString>) -> bool {
+        match world {
+            _ if !self.private => true,
+            Some(world) => {
+                OWN_WORLDS.iter().any(|own| world.to_bytes() == own.as_bytes()) || self.private_worlds.contains(world)
+            }
+            // The one extensions' own pages use.
+            None => !self.private_worlds.is_empty(),
         }
+    }
+
+    fn add_channel(content: &SharedContent, manager: *mut wk::WebKitUserContentManager, index: usize) {
+        let (name, world) = {
+            let mut state = content.borrow_mut();
+            let (name, world) = state.channels[index].clone();
+            if !state.opens(world.as_ref()) || state.opened.contains(&(manager, index)) {
+                return;
+            }
+            if state.private {
+                state.opened.push((manager, index));
+            }
+            (name, world)
+        };
         unsafe {
             wk::webkit_user_content_manager_register_script_message_handler_with_reply(
                 manager,
@@ -265,6 +292,7 @@ impl Content {
             state.managers.retain(|m| *m != manager);
             state.unblocked.retain(|m| *m != manager);
             state.hosts.retain(|(m, _)| *m != manager);
+            state.opened.retain(|(m, _)| *m != manager);
         }
         unsafe { g_object_unref(manager.cast()) };
     }
@@ -323,6 +351,15 @@ impl Content {
         self.install_filters(manager, !exempt);
     }
 
+    fn replace_scripts(&mut self, scripts: Vec<*mut wk::WebKitUserScript>) {
+        for old in std::mem::replace(&mut self.scripts, scripts) {
+            unsafe { wk::webkit_user_script_unref(old) };
+        }
+        for manager in &self.managers {
+            self.add_scripts(*manager);
+        }
+    }
+
     /// Adds, replaces or removes one of Michi's own scripts.
     pub(crate) fn set_own_script(&mut self, name: &'static str, script: Option<*mut wk::WebKitUserScript>) {
         if let Some(index) = self.own_scripts.iter().position(|(n, _)| *n == name) {
@@ -349,7 +386,13 @@ impl Drop for Content {
             for filter in [self.filter.take(), self.guard.take()].into_iter().flatten() {
                 wk::webkit_user_content_filter_unref(filter);
             }
-            for script in self.own_scripts.drain(..).map(|(_, s)| s).chain(self.scripts.drain(..)) {
+            for script in self
+                .own_scripts
+                .drain(..)
+                .map(|(_, s)| s)
+                .chain(self.scripts.drain(..))
+                .chain(self.private_scripts.drain(..))
+            {
                 wk::webkit_user_script_unref(script);
             }
         }
@@ -404,14 +447,30 @@ impl Profile {
     /// Replaces the extensions' scripts in every page. Pages pick them up on
     /// their next load.
     pub fn set_scripts(&self, scripts: &[PageScript]) {
+        self.content.borrow_mut().replace_scripts(scripts.iter().map(user_script).collect());
+        crate::wake();
+    }
+
+    /// Replaces what extensions have in private pages: the scripts of those
+    /// allowed there, and the worlds their content scripts run in, whose
+    /// channels open. Pages pick the scripts up on their next load.
+    pub fn set_private_scripts(&self, scripts: &[PageScript], worlds: &[String]) {
+        let worlds: Vec<CString> = worlds.iter().map(|w| crate::c_string(w.as_str())).collect();
+        let made: Vec<_> = scripts.iter().map(user_script).collect();
+        self.each_private(|private| {
+            {
+                let mut content = private.content.borrow_mut();
+                content.private_worlds = worlds.clone();
+                content.replace_scripts(made.iter().map(|s| unsafe { wk::webkit_user_script_ref(*s) }).collect());
+            }
+            private.open_channels(0);
+        });
         let mut content = self.content.borrow_mut();
-        for old in std::mem::take(&mut content.scripts) {
+        content.private_worlds = worlds;
+        for old in std::mem::replace(&mut content.private_scripts, made) {
             unsafe { wk::webkit_user_script_unref(old) };
         }
-        content.scripts = scripts.iter().map(user_script).collect();
-        for manager in content.managers.clone() {
-            content.add_scripts(manager);
-        }
+        drop(content);
         crate::wake();
     }
 
@@ -419,11 +478,17 @@ impl Profile {
     /// `webkit.messageHandlers[name]`, in a world or the page's own. Channels
     /// only get added; one already open stays at its index.
     pub fn set_channels(&self, channels: &[(String, Option<String>)]) {
+        self.each_private(|private| private.set_channels(channels));
         let start = self.content.borrow().channels.len();
         for (name, world) in channels.iter().skip(start) {
             let channel = (crate::c_string(name.as_str()), world.as_ref().map(|w| crate::c_string(w.as_str())));
             self.content.borrow_mut().channels.push(channel);
         }
+        self.open_channels(start);
+    }
+
+    /// Opens the channels from `start` on in every page.
+    fn open_channels(&self, start: usize) {
         let end = self.content.borrow().channels.len();
         let managers = self.content.borrow().managers.clone();
         for manager in managers {
@@ -452,42 +517,63 @@ impl Profile {
 }
 
 /// Gets the address asked for, the origin the asking page is trusted as
-/// (see [`crate::Page::trust`]), and the address of the asking page.
-type SchemeHandler = Box<dyn Fn(&str, Option<&str>, &str) -> Option<Served>>;
+/// (see [`crate::Page::trust`]), the address of the asking page, and
+/// whether that page is private.
+pub(crate) type SchemeHandler = Rc<dyn Fn(&str, Option<&str>, &str, bool) -> Option<Served>>;
+
+/// A scheme as one web context serves it.
+struct SchemeData {
+    handler: SchemeHandler,
+    private: bool,
+}
 
 impl Engine {
-    /// Serves addresses with `scheme`. The handler gets the address and the
-    /// address of the page asking, and returns the content and its type.
-    /// The scheme counts as secure, so HTTPS pages can load from it.
+    /// Serves addresses with `scheme`. The handler gets the address, the
+    /// address of the page asking and whether it's private, and returns the
+    /// content and its type. The scheme counts as secure, so HTTPS pages can
+    /// load from it.
     pub fn register_scheme(
         &self,
         scheme: &str,
-        handler: impl Fn(&str, Option<&str>, &str) -> Option<Served> + 'static,
+        handler: impl Fn(&str, Option<&str>, &str, bool) -> Option<Served> + 'static,
     ) {
         let name = crate::c_string(scheme);
-        let handler: Box<SchemeHandler> = Box::new(Box::new(handler));
-        unsafe {
-            let context = self.context;
-            wk::webkit_web_context_register_uri_scheme(
-                context,
-                name.as_ptr(),
-                Some(scheme_request),
-                Box::into_raw(handler).cast(),
-                Some(free_scheme),
-            );
-            let security = wk::webkit_web_context_get_security_manager(context);
-            wk::webkit_security_manager_register_uri_scheme_as_secure(security, name.as_ptr());
-            wk::webkit_security_manager_register_uri_scheme_as_cors_enabled(security, name.as_ptr());
+        let handler: SchemeHandler = Rc::new(handler);
+        unsafe { serve_scheme(self.context, &name, handler.clone(), false) };
+        if let Some(&context) = self.private_context.get() {
+            unsafe { serve_scheme(context, &name, handler.clone(), true) };
         }
+        self.schemes.borrow_mut().push((name, handler));
+    }
+}
+
+/// Serves `name` in `context`.
+pub(crate) unsafe fn serve_scheme(
+    context: *mut wk::WebKitWebContext,
+    name: &CStr,
+    handler: SchemeHandler,
+    private: bool,
+) {
+    unsafe {
+        wk::webkit_web_context_register_uri_scheme(
+            context,
+            name.as_ptr(),
+            Some(scheme_request),
+            Box::into_raw(Box::new(SchemeData { handler, private })).cast(),
+            Some(free_scheme),
+        );
+        let security = wk::webkit_web_context_get_security_manager(context);
+        wk::webkit_security_manager_register_uri_scheme_as_secure(security, name.as_ptr());
+        wk::webkit_security_manager_register_uri_scheme_as_cors_enabled(security, name.as_ptr());
     }
 }
 
 unsafe extern "C" fn free_scheme(data: gpointer) {
-    drop(unsafe { Box::from_raw(data as *mut SchemeHandler) });
+    drop(unsafe { Box::from_raw(data as *mut SchemeData) });
 }
 
 unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, data: gpointer) {
-    let handler = unsafe { &*(data as *const SchemeHandler) };
+    let data = unsafe { &*(data as *const SchemeData) };
     unsafe {
         let text = |s: *const std::ffi::c_char| {
             if s.is_null() { String::new() } else { CStr::from_ptr(s).to_string_lossy().into_owned() }
@@ -496,7 +582,7 @@ unsafe extern "C" fn scheme_request(request: *mut wk::WebKitURISchemeRequest, da
         let view = wk::webkit_uri_scheme_request_get_web_view(request);
         let from = if view.is_null() { String::new() } else { text(wk::webkit_web_view_get_uri(view)) };
         let trusted = if view.is_null() { None } else { crate::page::trusted_origin(view) };
-        match handler(&uri, trusted.as_deref(), &from) {
+        match (data.handler)(&uri, trusted.as_deref(), &from, data.private) {
             Some(served) => {
                 let length = served.body.len() as i64;
                 let bytes = glib_sys::g_bytes_new(served.body.as_ptr().cast(), served.body.len());

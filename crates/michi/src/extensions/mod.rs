@@ -54,6 +54,9 @@ pub struct Installed {
     /// Optional permissions it asked for and got, such as `tabs`.
     #[serde(default)]
     pub granted: Vec<String>,
+    /// Whether private tabs exist for it.
+    #[serde(default)]
+    pub private_tabs: bool,
 }
 
 impl Installed {
@@ -148,6 +151,7 @@ impl ExtensionStore {
                 sites: Vec::new(),
                 welcomed: false,
                 granted: Vec::new(),
+                private_tabs: false,
             }),
         }
         if let Err(error) = self.save() {

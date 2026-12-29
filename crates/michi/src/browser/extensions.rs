@@ -110,7 +110,10 @@ pub(super) struct Extensions {
     focus: FocusHandle,
     buttons: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     seen: HashMap<u64, Seen>,
+    /// The tab extensions were last told is shown: those not allowed in
+    /// private tabs, and those that are.
     active: Option<u64>,
+    active_private: Option<u64>,
     /// The tab each extension with `activeTab` may see, since its button
     /// or shortcut was used there, and the origin the tab was on.
     active_grants: HashMap<String, (u64, String)>,
@@ -138,6 +141,7 @@ struct Seen {
     url: String,
     title: String,
     loading: bool,
+    private: bool,
 }
 
 struct Popup {
@@ -194,6 +198,7 @@ impl Extensions {
             buttons: Rc::default(),
             seen: HashMap::new(),
             active: None,
+            active_private: None,
             active_grants: HashMap::new(),
             popup_sizes: HashMap::new(),
             slots,
@@ -242,10 +247,14 @@ impl Browser {
     /// their pages talk through, and the installed ones.
     pub(super) fn start_extensions(&mut self, cx: &mut Context<Self>) {
         let files = self.ext.files.clone();
-        self.engine.register_scheme(SCHEME, move |uri, trusted, from| {
+        self.engine.register_scheme(SCHEME, move |uri, trusted, from, private| {
             let rest = uri.strip_prefix(&format!("{SCHEME}://"))?;
             let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
             let extension = files.borrow().get(host).cloned()?;
+            // To a private page, one not allowed there isn't installed.
+            if private && !extension.installed.private_tabs {
+                return None;
+            }
             extension.serve(path, trusted, from)
         });
         let events = self.events.clone();
@@ -327,7 +336,35 @@ impl Browser {
             }
         }
         self.apply_extension_scripts();
+        self.leave_private_pages();
         cx.notify();
+    }
+
+    /// Cuts extensions not allowed in private tabs off from the private
+    /// pages open, where one may have been allowed until now. Their scripts
+    /// there go as the pages next load, and can't reach them meanwhile.
+    fn leave_private_pages(&mut self) {
+        let pages: HashSet<u64> = self
+            .tabs
+            .iter()
+            .filter(|tab| tab.is_private())
+            .filter_map(|tab| tab.page.as_ref().map(|page| page.content_id()))
+            .collect();
+        let mut cut = Vec::new();
+        for (host, running) in &self.ext.host.running {
+            if !running.extension.installed.private_tabs {
+                cut.extend(self.ext.host.contexts_where(host, |c| pages.contains(&c.page)));
+            }
+        }
+        for context in cut {
+            self.ext.host.drop_context(&context);
+        }
+        let tabs = &self.tabs;
+        let running = &self.ext.host.running;
+        self.ext.active_grants.retain(|host, (id, _)| {
+            running.get(host).is_some_and(|r| r.extension.installed.private_tabs)
+                || !tabs.iter().any(|t| t.id == *id && t.is_private())
+        });
     }
 
     fn start_extension(&mut self, extension: Rc<Extension>, cx: &mut Context<Self>) {
@@ -526,36 +563,49 @@ impl Browser {
     }
 
     fn apply_extension_scripts(&self) {
-        let mut scripts = Vec::new();
+        let (mut scripts, mut private, mut worlds) = (Vec::new(), Vec::new(), Vec::new());
         for running in self.ext.host.running.values() {
-            scripts.extend(page_scripts(&running.extension, &running.channel, &running.token));
+            let own = page_scripts(&running.extension, &running.channel, &running.token);
+            if running.extension.installed.private_tabs {
+                private.extend(own.iter().cloned());
+                worlds.push(extensions::host_world(running.extension.host()));
+            }
+            scripts.extend(own);
         }
         self.profile.set_scripts(&scripts);
+        self.profile.set_private_scripts(&private, &worlds);
     }
 
     fn ext_tab_id(id: u64) -> i64 {
         id as i64 + 1
     }
 
-    fn tab_by_ext_id(&self, id: i64) -> Option<&Tab> {
-        self.ext_tabs().find(|t| Self::ext_tab_id(t.id) == id)
+    fn tab_by_ext_id(&self, id: i64, viewer: &Extension) -> Option<&Tab> {
+        self.ext_tabs(viewer).find(|t| Self::ext_tab_id(t.id) == id)
     }
 
-    /// The tabs extensions know of: all but private ones, which to them
-    /// don't exist.
-    fn ext_tabs(&self) -> impl Iterator<Item = &Tab> {
-        self.tabs.iter().filter(|tab| !tab.is_private())
+    /// Whether a tab exists for the extension: a private one doesn't,
+    /// unless the extension is allowed in private tabs.
+    fn knows_tab(extension: &Extension, tab: &Tab) -> bool {
+        !tab.is_private() || extension.installed.private_tabs
+    }
+
+    /// The tabs an extension knows of.
+    fn ext_tabs(&self, viewer: &Extension) -> impl Iterator<Item = &Tab> {
+        let private = viewer.installed.private_tabs;
+        self.tabs.iter().filter(move |tab| private || !tab.is_private())
     }
 
     /// The tab shown, for an extension that means the current one.
-    fn ext_active(&self) -> Option<u64> {
-        self.tab(self.active).filter(|tab| !tab.is_private()).map(|tab| tab.id)
+    fn ext_active(&self, viewer: &Extension) -> Option<u64> {
+        self.tab(self.active).filter(|tab| Self::knows_tab(viewer, tab)).map(|tab| tab.id)
     }
 
-    /// Whether a private tab is shown. Extensions' buttons and shortcuts are
-    /// off meanwhile, as using one would tell the extension about the tab.
-    fn shows_private(&self) -> bool {
-        self.tab(self.active).is_some_and(|tab| tab.is_private())
+    /// Whether the tab shown is one the extension mustn't know of. Its
+    /// button and shortcuts are off meanwhile, as using one would tell it
+    /// about the tab.
+    fn off_here(&self, extension: &Extension) -> bool {
+        self.tab(self.active).is_some_and(|tab| !Self::knows_tab(extension, tab))
     }
 
     fn tab_for_page(&self, page: u64) -> Option<&Tab> {
@@ -585,7 +635,7 @@ impl Browser {
     /// `tabs` permission, access to its site, or `activeTab` after its
     /// button or shortcut was used there.
     fn can_see_tab(&self, extension: &Extension, tab: &Tab) -> bool {
-        !tab.is_private()
+        Self::knows_tab(extension, tab)
             && (extension.has_permission("tabs")
                 || extension.may_access(&tab.uri)
                 || extension.has_permission("activeTab")
@@ -597,7 +647,8 @@ impl Browser {
     /// The extension's button or shortcut was used: with `activeTab`, it
     /// may see the active tab until the tab leaves its site.
     fn grant_active_tab(&mut self, host: &str) {
-        if let Some(tab) = self.tab(self.active).filter(|tab| !tab.is_private())
+        let Some(extension) = self.ext.host.running.get(host).map(|r| r.extension.clone()) else { return };
+        if let Some(tab) = self.tab(self.active).filter(|tab| Self::knows_tab(&extension, tab))
             && let Some(origin) = michi_engine::url::origin(&tab.uri)
         {
             self.ext.active_grants.insert(host.to_string(), (tab.id, origin));
@@ -605,9 +656,9 @@ impl Browser {
     }
 
     /// A tab as an extension sees it: without its address and title when
-    /// it may not see them. `None` shows everything.
-    fn tab_json(&self, tab: &Tab, viewer: Option<&Extension>) -> Value {
-        let index = self.ext_tabs().position(|t| t.id == tab.id).unwrap_or(0);
+    /// it may not see them.
+    fn tab_json(&self, tab: &Tab, viewer: &Extension) -> Value {
+        let index = self.ext_tabs(viewer).position(|t| t.id == tab.id).unwrap_or(0);
         let active = tab.id == self.active;
         let (width, height) = self.page_size.get();
         let mut value = json!({
@@ -618,7 +669,7 @@ impl Browser {
             "highlighted": active,
             "selected": active,
             "pinned": tab.pinned.is_some(),
-            "incognito": false,
+            "incognito": tab.is_private(),
             "discarded": tab.page.is_none(),
             "autoDiscardable": true,
             "audible": false,
@@ -630,7 +681,7 @@ impl Browser {
             "height": height,
             "lastAccessed": host::now_ms(),
         });
-        if viewer.is_some_and(|extension| !self.can_see_tab(extension, tab))
+        if !self.can_see_tab(viewer, tab)
             && let Some(object) = value.as_object_mut()
         {
             object.remove("url");
@@ -651,7 +702,7 @@ impl Browser {
         Some(json!({
             "id": id, "focused": tab.id == self.active, "top": 0, "left": 0, "width": width, "height": height,
             "incognito": false, "type": "popup", "state": "normal", "alwaysOnTop": false,
-            "tabs": [self.tab_json(tab, Some(viewer))],
+            "tabs": [self.tab_json(tab, viewer)],
         }))
     }
 
@@ -662,7 +713,7 @@ impl Browser {
             "incognito": false, "type": "normal", "state": "normal", "alwaysOnTop": false,
         });
         if populate {
-            window["tabs"] = Value::Array(self.ext_tabs().map(|t| self.tab_json(t, Some(viewer))).collect());
+            window["tabs"] = Value::Array(self.ext_tabs(viewer).map(|t| self.tab_json(t, viewer)).collect());
         }
         window
     }
@@ -680,7 +731,10 @@ impl Browser {
             sender["origin"] = json!(origin);
         }
         if let Some(tab) = self.tab_holding(caller.page) {
-            sender["tab"] = self.tab_json(tab, None);
+            sender["tab"] = self.tab_json(tab, &running.extension);
+            // It's in the page, so it knows.
+            sender["tab"]["url"] = json!(tab.uri);
+            sender["tab"]["title"] = json!(tab.title.to_string());
         }
         sender
     }
@@ -704,6 +758,11 @@ impl Browser {
             self.ext.host.running_for_token(message["t"].as_str().unwrap_or(""))
         };
         let Some(host) = host.map(str::to_string) else { return err(reply, "not an extension") };
+        // One turned off in private tabs may still have scripts in a page.
+        let known = self.ext.host.running.get(&host).zip(self.tab_holding(page));
+        if known.is_some_and(|(running, tab)| !Self::knows_tab(&running.extension, tab)) {
+            return err(reply, "not allowed in private tabs");
+        }
         let context = message["c"].as_str().unwrap_or("").to_string();
         let call = message["call"].as_str().unwrap_or("").to_string();
         let args: Vec<Value> = message["args"].as_array().cloned().unwrap_or_default();
@@ -1096,12 +1155,18 @@ impl Browser {
         }
     }
 
+    /// The page in a tab the extension knows of.
+    fn known_page(&self, host: &str, tab: i64) -> Option<u64> {
+        let extension = &self.ext.host.running.get(host)?.extension;
+        self.tab_by_ext_id(tab, extension)?.page.as_ref().map(|p| p.content_id())
+    }
+
     /// Who a message or port reaches: the extension's own pages, or the
     /// frames of a tab.
     fn message_targets(&self, caller: &Caller, target: &Value) -> Vec<String> {
         match target["tabId"].as_i64() {
             Some(tab) => {
-                let Some(page) = self.tab_by_ext_id(tab).and_then(|t| t.page.as_ref()).map(|p| p.content_id()) else {
+                let Some(page) = self.known_page(&caller.host, tab) else {
                     return Vec::new();
                 };
                 let frame = target["frameId"].as_i64();
@@ -1158,7 +1223,7 @@ impl Browser {
             }
             "runtime.openOptionsPage" => match extension.options_page() {
                 Some(url) => {
-                    self.extension_open_tab(&url, true, &extension, window, cx);
+                    self.extension_open_tab(&url, true, None, &extension, window, cx);
                     ok(reply, Value::Null);
                 }
                 None => err(reply, "this extension has no options page"),
@@ -1176,19 +1241,20 @@ impl Browser {
             "tabs.query" => {
                 let query = arg(args, 0);
                 let found: Vec<Value> = self
-                    .ext_tabs()
+                    .ext_tabs(&extension)
                     .filter(|t| self.tab_matches(t, &query, &extension))
-                    .map(|t| self.tab_json(t, Some(&extension)))
+                    .map(|t| self.tab_json(t, &extension))
                     .collect();
                 ok(reply, Value::Array(found));
             }
-            "tabs.get" => match args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)) {
-                Some(tab) => ok(reply, self.tab_json(tab, Some(&extension))),
-                None => err(reply, "No tab with that id"),
-            },
+            "tabs.get" => {
+                match args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id, &extension)) {
+                    Some(tab) => ok(reply, self.tab_json(tab, &extension)),
+                    None => err(reply, "No tab with that id"),
+                }
+            }
             "tabs.getCurrent" => {
-                let tab =
-                    self.tab_holding(caller.page).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
+                let tab = self.tab_holding(caller.page).map(|t| self.tab_json(t, &extension)).unwrap_or(Value::Null);
                 ok(reply, tab);
             }
             "tabs.create" => {
@@ -1198,20 +1264,22 @@ impl Browser {
                     Err(error) => return err(reply, error),
                 };
                 let active = details["active"].as_bool().or(details["selected"].as_bool()).unwrap_or(true);
-                match self.extension_open_tab(url.as_deref().unwrap_or(""), active, &extension, window, cx) {
+                let opener = details["openerTabId"].as_i64();
+                let beside = opener.and_then(|id| self.tab_by_ext_id(id, &extension)).map(|t| t.id);
+                match self.extension_open_tab(url.as_deref().unwrap_or(""), active, beside, &extension, window, cx) {
                     Some(id) => {
-                        let tab = self.tab(id).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
+                        let tab = self.tab(id).map(|t| self.tab_json(t, &extension)).unwrap_or(Value::Null);
                         ok(reply, tab);
                     }
                     None => err(reply, "couldn't open a tab"),
                 }
             }
             "tabs.duplicate" => {
-                let url =
-                    args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id)).map(|t| t.uri.clone());
-                match url.and_then(|url| self.extension_open_tab(&url, true, &extension, window, cx)) {
+                let from = args.first().and_then(Value::as_i64).and_then(|id| self.tab_by_ext_id(id, &extension));
+                let from = from.map(|t| (t.id, t.uri.clone()));
+                match from.and_then(|(id, url)| self.extension_open_tab(&url, true, Some(id), &extension, window, cx)) {
                     Some(id) => {
-                        let tab = self.tab(id).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
+                        let tab = self.tab(id).map(|t| self.tab_json(t, &extension)).unwrap_or(Value::Null);
                         ok(reply, tab);
                     }
                     None => err(reply, "No tab with that id"),
@@ -1219,8 +1287,8 @@ impl Browser {
             }
             "tabs.update" => {
                 let id = match args.first().and_then(Value::as_i64) {
-                    Some(id) => self.tab_by_ext_id(id).map(|t| t.id),
-                    None => self.ext_active(),
+                    Some(id) => self.tab_by_ext_id(id, &extension).map(|t| t.id),
+                    None => self.ext_active(&extension),
                 };
                 let Some(id) = id else { return err(reply, "No tab with that id") };
                 let details = arg(args, 1);
@@ -1245,7 +1313,7 @@ impl Browser {
                     }
                 }
                 cx.notify();
-                let tab = self.tab(id).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
+                let tab = self.tab(id).map(|t| self.tab_json(t, &extension)).unwrap_or(Value::Null);
                 ok(reply, tab);
             }
             "tabs.remove" => {
@@ -1254,7 +1322,7 @@ impl Browser {
                     .into_iter()
                     .flatten()
                     .filter_map(Value::as_i64)
-                    .filter_map(|id| self.tab_by_ext_id(id).map(|t| t.id))
+                    .filter_map(|id| self.tab_by_ext_id(id, &extension).map(|t| t.id))
                     .collect();
                 for id in ids {
                     self.close(id, window, cx);
@@ -1263,11 +1331,11 @@ impl Browser {
             }
             "tabs.reload" => {
                 let id = match args.first().and_then(Value::as_i64) {
-                    Some(id) => match self.tab_by_ext_id(id) {
+                    Some(id) => match self.tab_by_ext_id(id, &extension) {
                         Some(tab) => tab.id,
                         None => return err(reply, "No tab with that id"),
                     },
-                    None => match self.ext_active() {
+                    None => match self.ext_active(&extension) {
                         Some(id) => id,
                         None => return err(reply, "No tab with that id"),
                     },
@@ -1306,7 +1374,7 @@ impl Browser {
                 let popup = details["type"].as_str() == Some("popup");
                 let mut opened = None;
                 for url in urls {
-                    opened = self.extension_open_tab(&url, true, &extension, window, cx);
+                    opened = self.extension_open_tab(&url, true, None, &extension, window, cx);
                 }
                 // A small window of its own shows as a tab, but keeps an ID,
                 // so the extension can close it when it's done.
@@ -1428,7 +1496,7 @@ impl Browser {
             }
             "webNavigation.getAllFrames" | "webNavigation.getFrame" => {
                 let details = arg(args, 0);
-                let Some(tab) = details["tabId"].as_i64().and_then(|id| self.tab_by_ext_id(id)) else {
+                let Some(tab) = details["tabId"].as_i64().and_then(|id| self.tab_by_ext_id(id, &extension)) else {
                     return ok(reply, Value::Null);
                 };
                 let page = tab.page.as_ref().map(|p| p.content_id());
@@ -1593,7 +1661,7 @@ impl Browser {
             return false;
         }
         if let Some(index) = query["index"].as_u64()
-            && self.ext_tabs().position(|t| t.id == tab.id) != Some(index as usize)
+            && self.ext_tabs(viewer).position(|t| t.id == tab.id) != Some(index as usize)
         {
             return false;
         }
@@ -1625,7 +1693,7 @@ impl Browser {
             return Err("this needs the scripting permission".into());
         }
         let id = details["target"]["tabId"].as_i64().ok_or("this needs a tab")?;
-        let tab = self.tab_by_ext_id(id).ok_or("No tab with that id")?;
+        let tab = self.tab_by_ext_id(id, extension).ok_or("No tab with that id")?;
         let page = tab.page.clone().ok_or("the tab hasn't loaded")?;
         let uri = page.uri().unwrap_or_default();
         if !extension.may_access(&uri) {
@@ -1713,16 +1781,22 @@ impl Browser {
         });
     }
 
-    /// Opens a tab for an extension. Returns its ID.
+    /// Opens a tab for an extension. Returns its ID. A web page it opens from
+    /// a private tab, `beside` or else the one shown, opens in the same
+    /// identity, so nothing of it reaches History or the ordinary cookies.
     fn extension_open_tab(
         &mut self,
         url: &str,
         active: bool,
+        beside: Option<u64>,
         extension: &Extension,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<u64> {
-        let id = match self.open_tab(None, None, cx) {
+        let private = self
+            .private_of(beside.unwrap_or(self.active))
+            .filter(|_| extension.installed.private_tabs && michi_engine::url::is_web(url));
+        let id = match self.open_tab(None, private, cx) {
             Ok(id) => id,
             Err(error) => {
                 log::warn!("couldn't open a tab for {}: {error:#}", extension.name);
@@ -1758,7 +1832,7 @@ impl Browser {
         let removed: Vec<u64> = seen.keys().filter(|id| self.tab(**id).is_none()).copied().collect();
         // Created tabs have no earlier state.
         let mut changed: Vec<(u64, Option<Seen>)> = Vec::new();
-        for tab in self.tabs.iter().filter(|tab| !tab.is_private()) {
+        for tab in &self.tabs {
             let page = tab.page.as_ref().map(|p| p.content_id());
             match seen.get_mut(&tab.id) {
                 Some(s) if s.page == page && s.loading == tab.loading && s.url == tab.uri && *s.title == *tab.title => {
@@ -1768,20 +1842,36 @@ impl Browser {
                         gone_pages.extend(s.page);
                     }
                     changed.push((tab.id, Some(s.clone())));
-                    *s = Seen { page, url: tab.uri.clone(), title: tab.title.to_string(), loading: tab.loading };
+                    *s = Seen {
+                        page,
+                        url: tab.uri.clone(),
+                        title: tab.title.to_string(),
+                        loading: tab.loading,
+                        private: tab.is_private(),
+                    };
                 }
                 None => {
                     changed.push((tab.id, None));
                     seen.insert(
                         tab.id,
-                        Seen { page, url: tab.uri.clone(), title: tab.title.to_string(), loading: tab.loading },
+                        Seen {
+                            page,
+                            url: tab.uri.clone(),
+                            title: tab.title.to_string(),
+                            loading: tab.loading,
+                            private: tab.is_private(),
+                        },
                     );
                 }
             }
         }
+        let mut gone_private = HashSet::new();
         for id in &removed {
             if let Some(before) = seen.remove(id) {
                 gone_pages.extend(before.page);
+                if before.private {
+                    gone_private.insert(*id);
+                }
             }
             self.ext.host.forget_tab(Self::ext_tab_id(*id));
             self.ext.active_grants.retain(|_, (tab, _)| tab != id);
@@ -1804,19 +1894,26 @@ impl Browser {
             }
         }
         if self.ext.host.running.is_empty() {
-            self.ext.active = self.ext_active().or(self.ext.active);
+            let ordinary = self.tab(self.active).filter(|tab| !tab.is_private()).map(|tab| tab.id);
+            self.ext.active = ordinary.or(self.ext.active);
+            self.ext.active_private = Some(self.active);
             return;
         }
         for id in removed {
             let args = json!([Self::ext_tab_id(id), { "windowId": WINDOW_ID, "isWindowClosing": false }]);
-            self.fire_to_listeners("tabs.onRemoved", |_, _| Some(args.clone()));
+            let private = gone_private.contains(&id);
+            self.fire_to_listeners("tabs.onRemoved", |_, e| {
+                (!private || e.installed.private_tabs).then(|| args.clone())
+            });
         }
         for (id, before) in changed {
             let Some(tab) = self.tab(id) else { continue };
             let ext_id = Self::ext_tab_id(id);
             let (url, loading) = (tab.uri.clone(), tab.loading);
             let Some(before) = before else {
-                self.fire_to_listeners("tabs.onCreated", |b, e| Some(json!([b.tab_json(b.tab(id)?, Some(e))])));
+                self.fire_to_listeners("tabs.onCreated", |b, e| {
+                    b.tab(id).filter(|tab| Self::knows_tab(e, tab)).map(|tab| json!([b.tab_json(tab, e)]))
+                });
                 continue;
             };
             let stamp = host::now_ms();
@@ -1843,7 +1940,7 @@ impl Browser {
                 self.fire_to_listeners("webNavigation.onCompleted", |b, e| navigating(b, e).then(|| args.clone()));
             }
             self.fire_to_listeners("tabs.onUpdated", |b, e| {
-                let tab = b.tab(id)?;
+                let tab = b.tab(id).filter(|tab| Self::knows_tab(e, tab))?;
                 let mut change = serde_json::Map::new();
                 if tab.loading != before.loading {
                     change.insert("status".into(), json!(if tab.loading { "loading" } else { "complete" }));
@@ -1856,19 +1953,28 @@ impl Browser {
                         change.insert("title".into(), json!(tab.title.to_string()));
                     }
                 }
-                (!change.is_empty()).then(|| json!([ext_id, Value::Object(change), b.tab_json(tab, Some(e))]))
+                (!change.is_empty()).then(|| json!([ext_id, Value::Object(change), b.tab_json(tab, e)]))
             });
         }
-        // A private tab being shown isn't told.
-        let Some(active) = self.ext_active() else { return };
-        if self.ext.active != Some(active) {
+        // A private tab being shown is told only to those allowed there.
+        let activated = |active: u64, previous: Option<u64>| {
             let mut info = json!({ "tabId": Self::ext_tab_id(active), "windowId": WINDOW_ID });
-            if let Some(previous) = self.ext.active {
+            if let Some(previous) = previous {
                 info["previousTabId"] = json!(Self::ext_tab_id(previous));
             }
-            self.fire_to_listeners("tabs.onActivated", |_, _| Some(json!([info.clone()])));
+            json!([info])
+        };
+        let Some((active, private)) = self.tab(self.active).map(|tab| (tab.id, tab.is_private())) else { return };
+        if self.ext.active_private != Some(active) {
+            let args = activated(active, self.ext.active_private);
+            self.fire_to_listeners("tabs.onActivated", |_, e| e.installed.private_tabs.then(|| args.clone()));
+            self.ext.active_private = Some(active);
         }
-        self.ext.active = Some(active);
+        if !private && self.ext.active != Some(active) {
+            let args = activated(active, self.ext.active);
+            self.fire_to_listeners("tabs.onActivated", |_, e| (!e.installed.private_tabs).then(|| args.clone()));
+            self.ext.active = Some(active);
+        }
     }
 
     /// Fires `name` in each extension that listens for it, with the
@@ -1892,7 +1998,7 @@ impl Browser {
     /// Opens an extension's popup, or tells it its button was clicked.
     pub(super) fn open_popup(&mut self, host: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_popup(cx);
-        if self.shows_private() {
+        if self.ext.host.running.get(host).is_some_and(|r| self.off_here(&r.extension)) {
             return;
         }
         self.grant_active_tab(host);
@@ -1914,7 +2020,7 @@ impl Browser {
                 self.toggle_panel(host, cx);
                 return;
             }
-            let tab = self.tab(self.active).map(|t| self.tab_json(t, Some(&extension))).unwrap_or(Value::Null);
+            let tab = self.tab(self.active).map(|t| self.tab_json(t, &extension)).unwrap_or(Value::Null);
             self.ext.host.fire(host, "action.onClicked", json!([tab]));
             return;
         };
@@ -1988,9 +2094,6 @@ impl Browser {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.shows_private() {
-            return false;
-        }
         let keystroke = &event.keystroke;
         // Michi's own shortcuts and text editing keys come first.
         if RESERVED_KEYS.iter().any(|keys| shortcut_matches(keys, keystroke)) {
@@ -1998,6 +2101,9 @@ impl Browser {
         }
         let mut matched: Option<(String, String)> = None;
         'outer: for (host, running) in &self.ext.host.running {
+            if self.off_here(&running.extension) {
+                continue;
+            }
             for (name, keys) in running.extension.shortcuts() {
                 if shortcut_allowed(&keys) && shortcut_matches(&keys, keystroke) {
                     matched = Some((host.clone(), name));
@@ -2016,7 +2122,7 @@ impl Browser {
             let tab = self
                 .tab(self.active)
                 .zip(extension.as_deref())
-                .map(|(t, e)| self.tab_json(t, Some(e)))
+                .map(|(t, e)| self.tab_json(t, e))
                 .unwrap_or(Value::Null);
             self.ext.host.fire(&host, "commands.onCommand", json!([name, tab]));
         }
@@ -2035,9 +2141,6 @@ impl Browser {
 
     /// The extensions' buttons, for the toolbar.
     pub(super) fn render_extension_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        // Dimmed rather than gone in a private tab, so the bookmark button
-        // doesn't move to where they were and get clicked by mistake.
-        let private = self.shows_private();
         let tab = Some(Self::ext_tab_id(self.active));
         let site = self.active_site();
         self.ext
@@ -2046,6 +2149,9 @@ impl Browser {
             .iter()
             .map(|(host, running)| {
                 let extension = &running.extension;
+                // Dimmed rather than gone where it's off, so the bookmark
+                // button doesn't move there and get clicked by mistake.
+                let off = self.off_here(extension);
                 let icon = running.action.icon(tab).or_else(|| extension.icon.clone());
                 let badge = running.action.value("badge", tab).and_then(Value::as_str).unwrap_or("").to_string();
                 let color = running.action.value("badgeColor", tab).and_then(color_of).unwrap_or(0xc8431f);
@@ -2058,13 +2164,13 @@ impl Browser {
                 div()
                     .id(gpui::SharedString::from(format!("extension-{host}")))
                     .when(!open, |b| {
-                        b.tooltip(super::tooltip::plain(if private {
+                        b.tooltip(super::tooltip::plain(if off {
                             format!("{} is off in private tabs", extension.name)
                         } else {
                             extension.name.clone()
                         }))
                     })
-                    .when(private, |b| b.opacity(0.35))
+                    .when(off, |b| b.opacity(0.35))
                     .relative()
                     .size(px(32.))
                     .flex()
@@ -2073,7 +2179,7 @@ impl Browser {
                     .justify_center()
                     .rounded(px(6.))
                     .when(open, |b| b.bg(rgb(SELECTED)))
-                    .when(!private, |b| b.hover(|s| s.bg(rgb(RAISED))))
+                    .when(!off, |b| b.hover(|s| s.bg(rgb(RAISED))))
                     .child(
                         canvas(
                             move |bounds, _, _| {
