@@ -141,6 +141,9 @@ modules:
       - rust-dist/install.sh --prefix="$PWD/rust" --components=rustc,cargo,rust-std-x86_64-unknown-linux-gnu --disable-ldconfig
       - PATH="$PWD/rust/bin:$PATH" cargo build --profile dist --offline --locked
       - install -Dm755 target/dist/michi "${FLATPAK_DEST}/bin/michi"
+      # Hides the installed fonts from private tabs. WebKit loads every library
+      # in this folder into them, so nothing else goes there.
+      - install -Dm755 target/dist/libmichi_private_fonts.so "${FLATPAK_DEST}/lib/michi/private-tabs/libmichi_private_fonts.so"
       - install -Dm644 packaging/io.github.Letdown2491.michi.desktop "${FLATPAK_DEST}/share/applications/io.github.Letdown2491.michi.desktop"
       - install -Dm644 packaging/io.github.Letdown2491.michi.metainfo.xml "${FLATPAK_DEST}/share/metainfo/io.github.Letdown2491.michi.metainfo.xml"
       - install -Dm644 packaging/io.github.Letdown2491.michi.svg "${FLATPAK_DEST}/share/icons/hicolor/scalable/apps/io.github.Letdown2491.michi.svg"

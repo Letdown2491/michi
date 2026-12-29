@@ -1086,8 +1086,9 @@ unsafe extern "C" fn free_close_handler(data: gpointer, _: *mut gobject_sys::GCl
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
 
 /// Stops the reports links and ads send about clicks from a private page.
-/// WebKit already hides the graphics card and rounds timers. It has a
-/// setting to hide installed fonts too, but in WPE it does nothing.
+/// WebKit already hides the graphics card and rounds timers. Its own
+/// setting to hide installed fonts does nothing in WPE, so the
+/// `michi-private-fonts` library does that.
 unsafe fn stop_click_reports(settings: *mut wk::WebKitSettings) {
     unsafe {
         wk::webkit_settings_set_enable_hyperlink_auditing(settings, GFALSE);

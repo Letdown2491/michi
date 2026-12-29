@@ -67,8 +67,27 @@ impl Engine {
             return Ok(context);
         }
         let context = unsafe { new_context()? };
+        match font_hider() {
+            Some(dir) => unsafe {
+                wpe_webkit_sys::webkit_web_context_set_web_process_extensions_directory(context, dir.as_ptr());
+            },
+            None => log::warn!("private tabs can't hide the installed fonts: michi-private-fonts isn't there"),
+        }
         Ok(*self.private_context.get_or_init(|| context))
     }
+}
+
+/// The folder with the library that hides installed fonts from private tabs:
+/// where it's installed, or beside Michi when run from `target/`. WebKit
+/// loads every library in it.
+fn font_hider() -> Option<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    let exe = std::env::current_exe().ok()?;
+    let beside = exe.parent()?;
+    let dir = [beside.join("../lib/michi/private-tabs"), beside.to_path_buf()]
+        .into_iter()
+        .find(|dir| dir.join("libmichi_private_fonts.so").is_file())?;
+    std::ffi::CString::new(dir.as_os_str().as_bytes()).ok()
 }
 
 unsafe fn new_context() -> Result<*mut wpe_webkit_sys::WebKitWebContext> {

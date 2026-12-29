@@ -1,0 +1,10 @@
+[package]
+name = "michi-private-fonts"
+description = "Loaded into the web processes of Michi's private tabs, to hide which fonts are installed."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[lib]
+crate-type = ["cdylib"]

@@ -3710,6 +3710,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "michi-private-fonts"
+version = "0.4.0"
+
+[[package]]
 name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"

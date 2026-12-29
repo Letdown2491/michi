@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/michi-engine", "crates/michi"]
+members = ["crates/michi-engine", "crates/michi", "crates/michi-private-fonts"]
 
 [workspace.package]
 edition = "2024"
