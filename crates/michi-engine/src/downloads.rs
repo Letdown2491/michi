@@ -40,7 +40,6 @@ pub enum DownloadEvent {
 type Listener = Rc<dyn Fn(DownloadEvent)>;
 pub(crate) struct Downloads {
     dir: RefCell<PathBuf>,
-    next_id: Cell<u64>,
     listener: RefCell<Option<Listener>>,
     /// Downloads in progress, each holding a reference.
     running: RefCell<HashMap<u64, *mut wk::WebKitDownload>>,
@@ -49,6 +48,7 @@ pub(crate) struct Downloads {
 /// One download's signal data.
 struct Tracked {
     downloads: Rc<Downloads>,
+    session: *mut wk::WebKitNetworkSession,
     id: u64,
     failed: Cell<bool>,
     /// The last progress reported, so not every packet makes news.
@@ -57,12 +57,8 @@ struct Tracked {
 
 impl Downloads {
     pub(crate) fn new(session: *mut wk::WebKitNetworkSession, dir: PathBuf) -> Rc<Self> {
-        let downloads = Rc::new(Self {
-            dir: RefCell::new(dir),
-            next_id: Cell::new(1),
-            listener: RefCell::default(),
-            running: RefCell::default(),
-        });
+        let downloads =
+            Rc::new(Self { dir: RefCell::new(dir), listener: RefCell::default(), running: RefCell::default() });
         unsafe {
             connect(
                 session.cast(),
@@ -73,6 +69,16 @@ impl Downloads {
             );
         }
         downloads
+    }
+
+    pub(crate) fn dir(&self) -> PathBuf {
+        self.dir.borrow().clone()
+    }
+
+    /// Sends this profile's news where `other`'s goes, and its files too.
+    pub(crate) fn follow(&self, other: &Downloads) {
+        *self.dir.borrow_mut() = other.dir.borrow().clone();
+        *self.listener.borrow_mut() = other.listener.borrow().clone();
     }
 
     fn tell(&self, event: DownloadEvent) {
@@ -94,11 +100,13 @@ impl Profile {
         if let Err(error) = std::fs::create_dir_all(&dir) {
             log::warn!("couldn't create {}: {error}", dir.display());
         }
+        self.each_private(|private| *private.downloads.dir.borrow_mut() = dir.clone());
         *self.downloads.dir.borrow_mut() = dir;
     }
 
     /// Stops a download. It then fails as cancelled.
     pub fn cancel_download(&self, id: u64) {
+        self.each_private(|private| private.cancel_download(id));
         // Not borrowed while cancelling: WebKit may say it finished at once.
         let download = self.downloads.running.borrow().get(&id).copied();
         if let Some(download) = download {
@@ -117,7 +125,7 @@ unsafe extern "C" fn free_tracked(data: gpointer, _: *mut GClosure) {
 }
 
 unsafe extern "C" fn download_started(
-    _: *mut wk::WebKitNetworkSession,
+    session: *mut wk::WebKitNetworkSession,
     download: *mut wk::WebKitDownload,
     data: gpointer,
 ) {
@@ -127,11 +135,17 @@ unsafe extern "C" fn download_started(
         Rc::increment_strong_count(downloads as *const Downloads);
         Rc::from_raw(downloads as *const Downloads)
     };
-    let id = downloads.next_id.get();
-    downloads.next_id.set(id + 1);
-    unsafe { g_object_ref(download.cast()) };
+    // Numbered across profiles, as private ones share the list.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    unsafe {
+        g_object_ref(download.cast());
+        // Kept until it's done, so closing a private tab, which lets go of
+        // its session, doesn't cut its downloads short.
+        g_object_ref(session.cast());
+    }
     downloads.running.borrow_mut().insert(id, download);
-    let tracked = Rc::new(Tracked { downloads, id, failed: Cell::new(false), reported: Cell::new(0.) });
+    let tracked = Rc::new(Tracked { downloads, session, id, failed: Cell::new(false), reported: Cell::new(0.) });
     let signals: [(&CStr, *const ()); 4] = [
         (c"decide-destination", decide_destination as *const ()),
         (c"received-data", received_data as *const ()),
@@ -224,7 +238,10 @@ unsafe extern "C" fn failed(download: *mut wk::WebKitDownload, error: *mut GErro
 unsafe extern "C" fn finished(download: *mut wk::WebKitDownload, data: gpointer) {
     let tracked = unsafe { &*(data as *const Tracked) };
     if tracked.downloads.running.borrow_mut().remove(&tracked.id).is_some() {
-        unsafe { g_object_unref(download.cast()) };
+        unsafe {
+            g_object_unref(download.cast());
+            g_object_unref(tracked.session.cast());
+        }
     }
     if !tracked.failed.get() {
         log::info!("download finished");

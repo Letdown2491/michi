@@ -54,6 +54,7 @@ icons!(
     "chevron-left",
     "globe",
     "puzzle",
+    "venetian-mask",
 );
 
 pub struct Assets;

@@ -31,7 +31,7 @@ impl Browser {
                     };
                     match self.active_page() {
                         Some(page) => page.load_uri(&address),
-                        None => match self.open_tab(Some(&address), cx) {
+                        None => match self.open_tab(Some(&address), None, cx) {
                             Ok(id) => self.activate(id, window, cx),
                             Err(error) => {
                                 request.answer(format!("error: {error:#}"));

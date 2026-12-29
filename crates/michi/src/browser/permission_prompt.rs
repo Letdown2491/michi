@@ -54,9 +54,13 @@ fn icon(permission: Permission) -> &'static str {
 }
 
 impl Browser {
-    pub(super) fn connect_permissions(&self, id: u64, page: &Page) {
+    pub(super) fn connect_permissions(&self, id: u64, page: &Page, private: bool) {
         let events = self.events.clone();
         page.on_permission(move |request| events.borrow_mut().push(PageEvent::Permission { tab: id, request }));
+        // A private tab's page isn't told what the site was answered before.
+        if private {
+            return;
+        }
         let answers = self.answers.clone();
         page.on_permission_query(move |host, permission| {
             answers.borrow().decision(host, permission).map(|d| d == Decision::Allow)
@@ -65,9 +69,15 @@ impl Browser {
 
     /// Answers from what's remembered, or asks.
     pub(super) fn permission_requested(&mut self, tab: u64, request: PermissionRequest, cx: &mut Context<Self>) {
+        let private = self.tab(tab).is_some_and(|tab| tab.is_private());
+        // The desktop may keep notifications, which would outlive the tab.
+        if private && request.permissions.contains(&Permission::Notifications) {
+            return request.deny();
+        }
         let store = sites::get(cx);
         // WebKit has the answers for embeds, and asks only when it has none.
-        if request.embedded.is_some() {
+        // A private tab is asked each time, whatever the site was answered.
+        if request.embedded.is_some() || private {
             self.prompts.retain(|p| p.tab != tab);
             self.prompts.push(Prompt { tab, request, asked: Instant::now() });
             cx.notify();
@@ -97,8 +107,9 @@ impl Browser {
         let site = prompt.request.site.clone();
         let permissions = prompt.request.permissions.clone();
         let embed = prompt.request.embedded.is_some();
+        let private = self.tab(tab).is_some_and(|tab| tab.is_private());
         sites::update(cx, |store| {
-            if embed {
+            if embed || private {
                 return;
             }
             for permission in permissions {

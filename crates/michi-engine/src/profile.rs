@@ -1,9 +1,10 @@
 //! A browsing profile: where cookies, site data and cache live, and where
 //! downloads go.
 
+use std::cell::RefCell;
 use std::ffi::{CStr, CString};
 use std::path::Path;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use anyhow::{Context, Result};
 use glib_sys::{GFALSE, GTRUE, gboolean, gpointer};
@@ -14,6 +15,7 @@ use crate::content::SharedContent;
 use crate::downloads::Downloads;
 use crate::filters::ContentFilter;
 use crate::https::HttpsOnly;
+use crate::privacy::CookiePolicy;
 
 pub struct Profile {
     pub(crate) session: *mut wk::WebKitNetworkSession,
@@ -26,6 +28,11 @@ pub struct Profile {
     pub(crate) gpc: std::cell::Cell<bool>,
     /// Sites that get another browser's name.
     pub(crate) agents: crate::agents::Agents,
+    /// The cookie setting, for private profiles made later.
+    pub(crate) cookies: std::cell::Cell<CookiePolicy>,
+    private: bool,
+    /// The private profiles open beside this one, which follow its settings.
+    beside: RefCell<Vec<Weak<Profile>>>,
 }
 
 impl Profile {
@@ -65,6 +72,40 @@ impl Profile {
         Ok(profile)
     }
 
+    /// A profile for a private tab, and the tabs it opens: a throwaway
+    /// identity kept only in memory and gone when it's dropped. It blocks
+    /// what this profile blocks and follows its settings, but shares none
+    /// of its cookies or sign-ins, and extensions don't reach it.
+    pub fn private(&self) -> Result<Rc<Self>> {
+        let session = unsafe { wk::webkit_network_session_new_ephemeral() };
+        anyhow::ensure!(!session.is_null(), "WebKit couldn't create a network session");
+        let dir = self.downloads.dir();
+        let mut profile = Self::with_session(session, &dir);
+        profile.private = true;
+        profile.content = Rc::new(RefCell::new(self.content.borrow().for_private()));
+        profile.protect();
+        profile.downloads.follow(&self.downloads);
+        profile.set_https_only(self.https.enabled());
+        profile.set_site_browsers(self.agents.borrow().clone());
+        profile.set_cookie_policy(self.cookies.get());
+        profile.gpc.set(self.gpc.get());
+        profile.set_global_privacy_control(true);
+        let profile = Rc::new(profile);
+        self.beside.borrow_mut().push(Rc::downgrade(&profile));
+        Ok(profile)
+    }
+
+    pub fn is_private(&self) -> bool {
+        self.private
+    }
+
+    /// Does something to each private profile open beside this one.
+    pub(crate) fn each_private(&self, mut act: impl FnMut(&Profile)) {
+        self.beside.borrow_mut().retain(|profile| profile.strong_count() > 0);
+        let open: Vec<_> = self.beside.borrow().iter().filter_map(Weak::upgrade).collect();
+        open.iter().for_each(|profile| act(profile));
+    }
+
     fn with_session(session: *mut wk::WebKitNetworkSession, downloads_dir: &Path) -> Self {
         unsafe {
             let manager = wk::webkit_network_session_get_website_data_manager(session);
@@ -78,6 +119,9 @@ impl Profile {
             https: Rc::default(),
             gpc: Default::default(),
             agents: Rc::default(),
+            cookies: std::cell::Cell::new(CookiePolicy::BlockCrossSite),
+            private: false,
+            beside: RefCell::default(),
         };
         profile.share_https();
         profile.share_agents();
@@ -87,6 +131,7 @@ impl Profile {
     /// Makes `filter` the profile's content blocker, replacing any other.
     /// Pages already open pick it up on their next load.
     pub fn set_content_filter(&self, filter: &ContentFilter) {
+        self.each_private(|private| private.set_content_filter(filter));
         self.content.borrow_mut().set_filter(Some(filter.0));
         crate::wake();
     }
@@ -94,6 +139,7 @@ impl Profile {
     /// Blocks what `guard` lists on every site, including those let off
     /// the content filter; `None` stops.
     pub fn set_guard_filter(&self, guard: Option<&ContentFilter>) {
+        self.each_private(|private| private.set_guard_filter(guard));
         self.content.borrow_mut().set_guard(guard.map(|g| g.0));
         crate::wake();
     }

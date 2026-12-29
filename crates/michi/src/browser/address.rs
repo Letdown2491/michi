@@ -138,6 +138,7 @@ impl Browser {
         }
         self.address_open = false;
         self.address_for_new_tab = false;
+        self.address_private = false;
         let shown = michi_engine::url::display(&self.address_shown);
         self.address.update(cx, |input, cx| input.set_value(shown, window, cx));
         self.page_focus.focus(window, cx);
@@ -293,6 +294,19 @@ impl Browser {
                 .text_color(rgb(TEXT_STRONG))
                 .child(Input::new(&self.address).appearance(false)),
         );
+        // What a private tab does and doesn't hide, before it's opened.
+        let field = field.when(self.address_private, |field| {
+            field.child(
+                div()
+                    .pt(px(12.))
+                    .flex()
+                    .gap(px(10.))
+                    .text_size(px(13.))
+                    .text_color(rgb(STATUS))
+                    .child(super::private_mark(16.))
+                    .child(div().flex_1().min_w_0().child(super::PRIVATE_NOTE)),
+            )
+        });
 
         let described = describe(&links);
         let links_section = (!described.is_empty()).then(|| {

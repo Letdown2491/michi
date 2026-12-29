@@ -47,6 +47,13 @@ type ClearDone = Box<dyn FnOnce(bool)>;
 
 impl Profile {
     pub fn set_cookie_policy(&self, policy: CookiePolicy) {
+        self.cookies.set(policy);
+        self.each_private(|private| private.set_cookie_policy(policy));
+        // Never looser in a private tab than cookies from the site itself.
+        let policy = match policy {
+            CookiePolicy::AllowAll if self.is_private() => CookiePolicy::BlockCrossSite,
+            policy => policy,
+        };
         let policy = match policy {
             CookiePolicy::BlockCrossSite => wk::WEBKIT_COOKIE_POLICY_ACCEPT_NO_THIRD_PARTY,
             CookiePolicy::AllowAll => wk::WEBKIT_COOKIE_POLICY_ACCEPT_ALWAYS,
@@ -69,10 +76,13 @@ impl Profile {
     /// Whether pages are told the reader asks not to have their data sold or
     /// shared. Applies to pages loaded after the change.
     pub fn set_global_privacy_control(&self, enabled: bool) {
+        // Private tabs always say so, so they all look alike.
+        let enabled = enabled || self.is_private();
         if enabled == self.gpc.get() {
             return;
         }
         self.gpc.set(enabled);
+        self.each_private(|private| private.set_global_privacy_control(enabled));
         let script = enabled.then(|| {
             crate::content::user_script(&crate::content::PageScript {
                 source: GPC_SCRIPT.to_string_lossy().into_owned(),
@@ -89,6 +99,7 @@ impl Profile {
 
     /// Stops blocking content.
     pub fn clear_content_filter(&self) {
+        self.each_private(Profile::clear_content_filter);
         let mut content = self.content.borrow_mut();
         content.set_filter(None);
         content.set_guard(None);
@@ -131,6 +142,7 @@ impl Profile {
     /// clearing the memory cache is the one way to end them early. Pages
     /// still open lose only their in-memory cache.
     pub fn end_idle_processes(&self) {
+        self.each_private(Profile::end_idle_processes);
         unsafe {
             let manager = wk::webkit_network_session_get_website_data_manager(self.session);
             wk::webkit_website_data_manager_clear(

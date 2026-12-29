@@ -99,12 +99,13 @@ impl Browser {
     }
 
     fn read_site_data(&mut self, host: String, uri: String, cx: &mut Context<Self>) {
+        let profile = self.private_of(self.active).unwrap_or_else(|| self.profile.clone());
         let (data_tx, data_rx) = async_channel::bounded(1);
-        self.profile.site_data(move |data| {
+        profile.site_data(move |data| {
             data_tx.try_send(data).ok();
         });
         let (cookies_tx, cookies_rx) = async_channel::bounded(1);
-        self.profile.cookie_count(&uri, move |count| {
+        profile.cookie_count(&uri, move |count| {
             cookies_tx.try_send(count).ok();
         });
         cx.spawn(async move |browser, cx| {
@@ -172,7 +173,12 @@ impl Browser {
     /// stays, for the tab still uses it.
     pub(super) fn delete_site_data(&self, host: &str) {
         let host = michi_engine::url::site(host).to_string();
-        let open: Vec<String> = self.tabs.iter().filter_map(|tab| michi_engine::url::host(&tab.uri)).collect();
+        let open: Vec<String> = self
+            .tabs
+            .iter()
+            .filter(|tab| !tab.is_private())
+            .filter_map(|tab| michi_engine::url::host(&tab.uri))
+            .collect();
         // Its History goes too, once none of its pages are open.
         if !open.iter().any(|h| michi_engine::url::within(h, &host) || michi_engine::url::within(&host, h))
             && let Err(error) = self.history.forget_site(&host)
@@ -201,6 +207,7 @@ impl Browser {
         self.follow_page(cx);
         let panel = self.privacy.as_ref()?;
         let tab = self.tab(self.active)?;
+        let private = tab.is_private();
         let host = panel.host.clone();
         let store = sites::get(cx);
         let site = site_for(store, panel.data.as_deref(), &host);
@@ -320,11 +327,12 @@ impl Browser {
         }
         let third_party = match cookies_policy {
             Cookies::BlockCrossSite | Cookies::BlockAll => "never allowed",
+            Cookies::AllowAll if private => "never allowed",
             Cookies::AllowAll => "allowed",
         };
         blocked_section = blocked_section.child(row("Third-party cookies", value(third_party)));
 
-        let mut stored = section("Stored on this device");
+        let mut stored = section(if private { "Kept until you close this tab" } else { "Stored on this device" });
         let cookies = match panel.cookies {
             None => "…".to_string(),
             Some(0) => "none".to_string(),
@@ -340,7 +348,10 @@ impl Browser {
         if let Some(data) = site.data.as_ref().filter(|d| d.cache && d.bytes > 0) {
             stored = stored.child(row("Cached files", value(&super::downloads::size(data.bytes))));
         }
-        if answered.is_empty() {
+        // What's remembered about a site is for ordinary tabs: a private
+        // one neither uses it nor adds to it.
+        let answered = if private { Vec::new() } else { answered };
+        if answered.is_empty() && !private {
             stored = stored.child(row("Camera, microphone, location", value("not asked")));
         }
         for (permission, decision) in answered {
@@ -388,7 +399,9 @@ impl Browser {
                 .into_any_element();
             stored = stored.child(row(permission_title(permission), control));
         }
-        stored = stored.child(self.forget_control(panel, &site, cx));
+        if !private {
+            stored = stored.child(self.forget_control(panel, &site, cx));
+        }
 
         let delete_host = host.clone();
         let keep_host = host.clone();
@@ -450,7 +463,9 @@ impl Browser {
         // Ads and trackers: blocked here, or allowed when blocking breaks
         // the site. A reload shows the change.
         let blocking_on = settings::get(cx).ad_blocking;
-        blocked_section = if blocking_on {
+        blocked_section = if private && blocking_on {
+            blocked_section
+        } else if blocking_on {
             let block_host = host.clone();
             let allow_host = host.clone();
             blocked_section
@@ -514,11 +529,15 @@ impl Browser {
                         .flex_col()
                         .gap(px(22.))
                         .child(header)
+                        .when(private, |panel| {
+                            panel.child(
+                                section("Private tab").child(div().text_color(rgb(STATUS)).child(super::PRIVATE_NOTE)),
+                            )
+                        })
                         .child(connection)
                         .child(blocked_section)
                         .child(stored)
-                        .child(on_close)
-                        .child(browser_section)
+                        .when(!private, |panel| panel.child(on_close).child(browser_section))
                         .child(footer),
                 )
                 .into_any_element(),

@@ -29,6 +29,11 @@ unsafe extern "C" {
 pub struct Engine {
     pub(crate) display: *mut ffi::WPEDisplay,
     pub(crate) context: *mut wpe_webkit_sys::WebKitWebContext,
+    /// The context of private pages, made with the first. It's apart so
+    /// that nothing given to the other reaches them: extensions' files,
+    /// which would tell a site what's installed, and the sites allowed to
+    /// notify.
+    private_context: std::cell::OnceCell<*mut wpe_webkit_sys::WebKitWebContext>,
 }
 
 /// Memory, in MB, a web process is meant to stay within. WebKit lets go of
@@ -39,47 +44,66 @@ const MEMORY_LIMIT_MB: u32 = 768;
 
 impl Engine {
     pub fn new() -> Result<Self> {
-        use wpe_webkit_sys as wk;
         unsafe {
             // Created first: it supplies the EGL display and DRM device.
             headless_display()?;
-            // Web and network processes free caches well before memory runs
-            // short, rather than at WebKit's default of most of the machine.
-            let pressure = wk::webkit_memory_pressure_settings_new();
-            wk::webkit_memory_pressure_settings_set_memory_limit(pressure, MEMORY_LIMIT_MB);
-            wk::webkit_memory_pressure_settings_set_conservative_threshold(pressure, 0.33);
-            wk::webkit_memory_pressure_settings_set_strict_threshold(pressure, 0.5);
-            wk::webkit_memory_pressure_settings_set_poll_interval(pressure, 15.0);
-            // Applies to sessions made after this, which is all of them.
-            wk::webkit_network_session_set_memory_pressure_settings(pressure);
-            let context = g_object_new(
-                wk::webkit_web_context_get_type(),
-                c"memory-pressure-settings".as_ptr(),
-                pressure,
-                ptr::null::<c_char>(),
-            ) as *mut wk::WebKitWebContext;
-            wk::webkit_memory_pressure_settings_free(pressure);
-            anyhow::ensure!(!context.is_null(), "WebKit couldn't create a web context");
-            // Keeps fewer pages and resources in memory than a full web
-            // browser's model; back and forward stay quick.
-            wk::webkit_web_context_set_cache_model(context, wk::WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER);
-            // Text fields check spelling in the languages the system is set
-            // to; those without a dictionary are skipped.
-            let languages = spelling_languages();
-            let languages: Vec<std::ffi::CString> =
-                languages.into_iter().filter_map(|l| std::ffi::CString::new(l).ok()).collect();
-            let mut pointers: Vec<*const c_char> = languages.iter().map(|l| l.as_ptr()).collect();
-            pointers.push(ptr::null());
-            wk::webkit_web_context_set_spell_checking_languages(context, pointers.as_ptr());
-            wk::webkit_web_context_set_spell_checking_enabled(context, GTRUE);
+            let context = new_context()?;
             let display = g_object_new(display_type(), ptr::null()) as *mut ffi::WPEDisplay;
             let mut error: *mut GError = ptr::null_mut();
             if ffi::wpe_display_connect(display, &mut error) == GFALSE {
                 bail!("couldn't connect the WPE display: {}", take_error(error));
             }
             ffi::wpe_display_set_primary(display);
-            Ok(Self { display, context })
+            Ok(Self { display, context, private_context: std::cell::OnceCell::new() })
         }
+    }
+
+    /// The context a page of `profile` belongs in.
+    pub(crate) fn context_for(&self, profile: &crate::Profile) -> Result<*mut wpe_webkit_sys::WebKitWebContext> {
+        if !profile.is_private() {
+            return Ok(self.context);
+        }
+        if let Some(&context) = self.private_context.get() {
+            return Ok(context);
+        }
+        let context = unsafe { new_context()? };
+        Ok(*self.private_context.get_or_init(|| context))
+    }
+}
+
+unsafe fn new_context() -> Result<*mut wpe_webkit_sys::WebKitWebContext> {
+    use wpe_webkit_sys as wk;
+    unsafe {
+        // Web and network processes free caches well before memory runs
+        // short, rather than at WebKit's default of most of the machine.
+        let pressure = wk::webkit_memory_pressure_settings_new();
+        wk::webkit_memory_pressure_settings_set_memory_limit(pressure, MEMORY_LIMIT_MB);
+        wk::webkit_memory_pressure_settings_set_conservative_threshold(pressure, 0.33);
+        wk::webkit_memory_pressure_settings_set_strict_threshold(pressure, 0.5);
+        wk::webkit_memory_pressure_settings_set_poll_interval(pressure, 15.0);
+        // Applies to sessions made after this, which is all of them.
+        wk::webkit_network_session_set_memory_pressure_settings(pressure);
+        let context = g_object_new(
+            wk::webkit_web_context_get_type(),
+            c"memory-pressure-settings".as_ptr(),
+            pressure,
+            ptr::null::<c_char>(),
+        ) as *mut wk::WebKitWebContext;
+        wk::webkit_memory_pressure_settings_free(pressure);
+        anyhow::ensure!(!context.is_null(), "WebKit couldn't create a web context");
+        // Keeps fewer pages and resources in memory than a full web
+        // browser's model; back and forward stay quick.
+        wk::webkit_web_context_set_cache_model(context, wk::WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER);
+        // Text fields check spelling in the languages the system is set
+        // to; those without a dictionary are skipped.
+        let languages = spelling_languages();
+        let languages: Vec<std::ffi::CString> =
+            languages.into_iter().filter_map(|l| std::ffi::CString::new(l).ok()).collect();
+        let mut pointers: Vec<*const c_char> = languages.iter().map(|l| l.as_ptr()).collect();
+        pointers.push(ptr::null());
+        wk::webkit_web_context_set_spell_checking_languages(context, pointers.as_ptr());
+        wk::webkit_web_context_set_spell_checking_enabled(context, GTRUE);
+        Ok(context)
     }
 }
 

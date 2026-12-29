@@ -43,6 +43,13 @@ impl Browser {
                 wait = Some(wait.unwrap_or_default().max(SHOWN_FOR - shown));
                 continue;
             }
+            // Nothing of a private tab goes in History, only what its
+            // bookmark button needs.
+            if tab.is_private() {
+                tab.bookmark = history.bookmark_for(&tab.uri);
+                tab.noted = (tab.uri.clone(), tab.title.clone());
+                continue;
+            }
             let step = page.step();
             if tab.noted.0 != tab.uri {
                 // On the same step, the page changed its own address.
@@ -139,7 +146,7 @@ impl Browser {
     }
 
     /// Moves tabs nobody has looked at for a while into History, under
-    /// Earlier, as the settings ask. Pinned tabs, the tab shown, and tabs
+    /// Earlier, as the settings ask. Pinned and private tabs, the tab shown, and tabs
     /// loading or playing sound stay. A tab on a site whose data goes when
     /// its tab closes is closed, as if by hand.
     pub(super) fn settle_idle_tabs(&mut self, cx: &mut Context<Self>) {
@@ -148,7 +155,7 @@ impl Browser {
         let idle: Vec<u64> = self
             .tabs
             .iter()
-            .filter(|tab| tab.id != self.active && tab.pinned.is_none() && !tab.loading)
+            .filter(|tab| tab.id != self.active && tab.pinned.is_none() && !tab.loading && !tab.is_private())
             .filter(|tab| michi_engine::url::is_web(&tab.uri))
             .filter(|tab| !tab.page.as_ref().is_some_and(|page| page.is_playing_audio()))
             .filter(|tab| now.duration_since(tab.seen).is_ok_and(|unseen| unseen >= after))

@@ -5,7 +5,7 @@ use std::ffi::{CString, c_char};
 use std::ptr;
 
 use anyhow::Result;
-use glib_sys::gpointer;
+use glib_sys::{GFALSE, gpointer};
 use gobject_sys::{GObject, g_object_new, g_object_unref};
 use wpe_platform_sys as ffi;
 use wpe_webkit_sys as wk;
@@ -48,6 +48,7 @@ impl Page {
     /// Creates a page of `width` × `height` logical pixels in `profile`, whose
     /// frames go to `sink`.
     pub fn new(engine: &Engine, profile: &Profile, width: i32, height: i32, sink: Box<dyn FrameSink>) -> Result<Self> {
+        let context = engine.context_for(profile)?;
         let manager = Content::new_manager(&profile.content);
         unsafe {
             let web_view = g_object_new(
@@ -55,7 +56,7 @@ impl Page {
                 c"display".as_ptr(),
                 engine.display,
                 c"web-context".as_ptr(),
-                engine.context,
+                context,
                 c"network-session".as_ptr(),
                 profile.session,
                 c"user-content-manager".as_ptr(),
@@ -117,6 +118,9 @@ impl Page {
             let agent = USER_AGENT;
             wk::webkit_settings_set_user_agent(settings, crate::c_string(agent).as_ptr());
             save_power(web_view);
+            if wk::webkit_network_session_is_ephemeral(wk::webkit_web_view_get_network_session(web_view)) != GFALSE {
+                stop_click_reports(settings);
+            }
             // Clicks are noted first, as HTTPS-only may take a click over.
             let gesture: *mut crate::profile::LastGesture = Box::into_raw(Box::default());
             gobject_sys::g_object_set_data_full(
@@ -1080,6 +1084,23 @@ unsafe extern "C" fn free_close_handler(data: gpointer, _: *mut gobject_sys::GCl
 /// standing out. Like Safari, it keeps the macOS version frozen. Move the
 /// Safari version on when Safari's moves.
 pub const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Safari/605.1.15";
+
+/// Stops the reports links and ads send about clicks from a private page.
+/// WebKit already hides the graphics card and rounds timers. It has a
+/// setting to hide installed fonts too, but in WPE it does nothing.
+unsafe fn stop_click_reports(settings: *mut wk::WebKitSettings) {
+    unsafe {
+        wk::webkit_settings_set_enable_hyperlink_auditing(settings, GFALSE);
+        let list = wk::webkit_settings_get_all_features();
+        let feature = wk::webkit_feature_list_find(list, c"PrivateClickMeasurement".as_ptr());
+        if feature.is_null() {
+            log::warn!("WebKit has no PrivateClickMeasurement feature");
+        } else {
+            wk::webkit_settings_set_feature_enabled(settings, feature, GFALSE);
+        }
+        wk::webkit_feature_list_unref(list);
+    }
+}
 
 /// Hidden pages wake less: their timers slow down the longer they stay
 /// hidden, and their CSS animations pause, as in Safari. WPE leaves these

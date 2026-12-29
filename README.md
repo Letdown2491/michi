@@ -17,6 +17,7 @@ Michi is young. It's used every day by its author, but expect rough edges.
 - **Tabs on the left,** with pinned tabs, drag to reorder, and a list that folds away when the window gets narrow. Tabs you haven't looked at in half a day fade and show how long it's been, and after a day they move to History, under Earlier, ready to come back as they were. Pinned tabs show when there's something unread.
 - **Privacy and site data** beside the page, from the padlock: how the page reached you, what was blocked on it, what the site stores, and whether its data goes when you close its tab.
 - **History that follows your tabs.** Every page you read is listed under its day, with that day's pages from one tab kept together, and Reopen tab brings a tab back with its back and forward history. Search covers titles, addresses and the text of pages you read, kept on your device only. Each page fades as it ages and goes after 90 days, and clearing History or forgetting a site deletes it for good.
+- **Private tabs** with Ctrl+Shift+P. Each is an identity of its own, shared only with the tabs it opens. Nothing about it is written to disk, extensions can't see it, and closing it deletes everything but files you downloaded and pages you bookmarked. Sites and your network can still see your IP address.
 - **Bookmarks with tags** rather than folders. Import a bookmarks file from any browser, and its folders become tags; export them the same way. History, Bookmarks and Settings open in a panel over the page rather than taking a tab.
 - **Per-site settings** for zoom, permissions, ads and trackers, the reading view, stored data, and the browser Michi says it is, each with a one-click Forget this site.
 - **Links from the page** in the address bar: its next and previous pages, its feed, and the page in other languages, when the page offers them. As you type, it also offers to search the site you're on with the site's own search.
@@ -83,6 +84,7 @@ flatpak --user install -y --reinstall michi-local io.github.Letdown2491.michi
 | Keys | Action |
 |---|---|
 | Ctrl+T, Ctrl+N | New tab |
+| Ctrl+Shift+P | New private tab |
 | Ctrl+W | Close tab |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next or previous tab (also Ctrl+Page Down and Ctrl+Page Up) |
 | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | Move the tab up or down |

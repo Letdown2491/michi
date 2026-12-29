@@ -154,7 +154,7 @@ impl Browser {
                 page.load_uri(&uri);
             }
             // A feed's source is shown only this once.
-            if let Some(host) = host.filter(|_| !tab.links.feed) {
+            if let Some(host) = host.filter(|_| !tab.links.feed && !tab.is_private()) {
                 crate::sites::update(cx, |sites| sites.set_reading(&host, false));
             }
             cx.notify();
@@ -195,7 +195,10 @@ impl Browser {
                         return;
                     };
                     let Some(page) = tab.page.clone() else { return };
-                    if asked && let Some(host) = michi_engine::url::host(&uri) {
+                    if asked
+                        && !tab.is_private()
+                        && let Some(host) = michi_engine::url::host(&uri)
+                    {
                         crate::sites::update(cx, |sites| sites.set_reading(&host, true));
                     }
                     let settings = crate::settings::get(cx);

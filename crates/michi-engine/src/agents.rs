@@ -62,6 +62,7 @@ impl Profile {
     /// Sites that get another browser's name in place of Safari's. A reload
     /// shows the change.
     pub fn set_site_browsers(&self, sites: BTreeMap<String, BrowserName>) {
+        self.each_private(|private| private.set_site_browsers(sites.clone()));
         *self.agents.borrow_mut() = sites;
     }
 

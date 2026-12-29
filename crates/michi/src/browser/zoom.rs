@@ -25,7 +25,16 @@ impl Browser {
             let Some(page) = &tab.page else { continue };
             let site = site_of(&tab.uri).unwrap_or_default();
             if site != tab.zoom_site {
-                page.set_zoom(crate::sites::get(cx).zoom(&site).unwrap_or(default));
+                // Cleared, the zoom is only being applied again.
+                let site_changed = !tab.zoom_site.is_empty();
+                // A site's own zoom would tell it whose private tab this is.
+                let level = if tab.is_private() {
+                    tab.own_zoom.take_if(|_| site_changed);
+                    tab.own_zoom
+                } else {
+                    crate::sites::get(cx).zoom(&site)
+                };
+                page.set_zoom(level.unwrap_or(default));
                 tab.zoom_site = site;
             }
         }
@@ -33,7 +42,11 @@ impl Browser {
 
     /// The active site's own zoom, if it has one.
     pub(super) fn active_zoom(&self, cx: &gpui::App) -> Option<f64> {
-        crate::sites::get(cx).zoom(&site_of(&self.tab(self.active)?.uri)?)
+        let tab = self.tab(self.active)?;
+        if tab.is_private() {
+            return tab.own_zoom;
+        }
+        crate::sites::get(cx).zoom(&site_of(&tab.uri)?)
     }
 
     /// Gives every page its zoom again, after the default changed.
@@ -47,9 +60,17 @@ impl Browser {
     fn set_active_zoom(&mut self, change: impl Fn(f64) -> f64, cx: &mut Context<Self>) {
         let Some(site) = self.tab(self.active).and_then(|tab| site_of(&tab.uri)) else { return };
         let default = crate::settings::get(cx).default_zoom;
+        if let Some(tab) = self.tab_mut(self.active).filter(|tab| tab.is_private()) {
+            let level = change(tab.own_zoom.unwrap_or(default));
+            tab.own_zoom = (level != default).then_some(level);
+            if let Some(page) = &tab.page {
+                page.set_zoom(level);
+            }
+            return cx.notify();
+        }
         let level = change(crate::sites::get(cx).zoom(&site).unwrap_or(default));
         crate::sites::update(cx, |sites| sites.set_zoom(&site, level, default));
-        for tab in self.tabs.iter().filter(|tab| tab.zoom_site == site) {
+        for tab in self.tabs.iter().filter(|tab| tab.zoom_site == site && !tab.is_private()) {
             if let Some(page) = &tab.page {
                 page.set_zoom(level);
             }

@@ -103,6 +103,8 @@ pub(crate) struct Content {
     scripts: Vec<*mut wk::WebKitUserScript>,
     /// Message channels: a handler name and the world it's in.
     channels: Vec<(CString, Option<CString>)>,
+    /// Whether only the channels of Michi's own scripts are opened.
+    private: bool,
     handler: Option<MessageHandler>,
     /// Sites the blocker leaves alone, and the pages showing one now.
     unblocked_sites: Vec<String>,
@@ -112,6 +114,9 @@ pub(crate) struct Content {
 }
 
 pub(crate) type SharedContent = Rc<RefCell<Content>>;
+
+/// The worlds of Michi's own scripts that answer through a channel.
+const OWN_WORLDS: [&str; 2] = [crate::forms::FORMS_WORLD, crate::dialog::FRAMES_WORLD];
 
 const PAGE_ID: &CStr = c"michi-page-id";
 
@@ -156,8 +161,32 @@ unsafe extern "C" fn message_received(
 }
 
 impl Content {
+    /// What a private profile's pages get: the blocker, and Michi's own
+    /// scripts with the channels those answer through, but nothing of the
+    /// extensions'.
+    pub(crate) fn for_private(&self) -> Self {
+        let mut content = Self::default();
+        content.private = true;
+        content.channels = self.channels.clone();
+        content.handler = self.handler.clone();
+        content.unblocked_sites = self.unblocked_sites.clone();
+        unsafe {
+            content.filter = self.filter.map(|f| wk::webkit_user_content_filter_ref(f));
+            content.guard = self.guard.map(|g| wk::webkit_user_content_filter_ref(g));
+            for (name, script) in &self.own_scripts {
+                content.own_scripts.push((name, wk::webkit_user_script_ref(*script)));
+            }
+        }
+        content
+    }
+
     fn add_channel(content: &SharedContent, manager: *mut wk::WebKitUserContentManager, index: usize) {
         let (name, world) = content.borrow().channels[index].clone();
+        if content.borrow().private
+            && !OWN_WORLDS.iter().any(|own| world.as_ref().is_some_and(|w| w.to_bytes() == own.as_bytes()))
+        {
+            return;
+        }
         unsafe {
             wk::webkit_user_content_manager_register_script_message_handler_with_reply(
                 manager,
@@ -384,6 +413,7 @@ impl Profile {
     /// Sites the blocker leaves alone, such as `example.com`, which covers
     /// its subdomains. Open pages change at once; a reload shows the change.
     pub fn set_unblocked_sites(&self, sites: Vec<String>) {
+        self.each_private(|private| private.set_unblocked_sites(sites.clone()));
         let mut content = self.content.borrow_mut();
         content.unblocked_sites = sites;
         for (manager, host) in content.hosts.clone() {

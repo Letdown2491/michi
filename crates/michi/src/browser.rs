@@ -56,6 +56,7 @@ actions!(
     michi,
     [
         NewTab,
+        NewPrivateTab,
         CloseTab,
         NextTab,
         PreviousTab,
@@ -103,6 +104,7 @@ pub fn key_bindings() -> Vec<gpui::KeyBinding> {
         KeyBinding::new("ctrl-t", NewTab, None),
         // Michi has one window, so a new window is a new tab.
         KeyBinding::new("ctrl-n", NewTab, None),
+        KeyBinding::new("ctrl-shift-p", NewPrivateTab, None),
         KeyBinding::new("ctrl-w", CloseTab, None),
         KeyBinding::new("ctrl-tab", NextTab, None),
         KeyBinding::new("ctrl-pagedown", NextTab, None),
@@ -229,6 +231,8 @@ enum PageEvent {
         page: Page,
         shown: Rc<Cell<bool>>,
         opener: u64,
+        /// The opener's identity, if it's private.
+        private: Option<Rc<Profile>>,
     },
     CloseRequested(u64),
     /// A link to open in a new tab, next to the tab it came from.
@@ -367,6 +371,8 @@ pub struct Browser {
     /// The address panel is open for a new tab: going somewhere opens one,
     /// and closing the panel leaves none behind.
     address_for_new_tab: bool,
+    /// Whether that new tab is a private one.
+    address_private: bool,
     history: Rc<History>,
     /// The popover for the page's bookmark, while it's open.
     bookmark_editor: Option<bookmark::BookmarkEditor>,
@@ -682,6 +688,7 @@ impl Browser {
             privacy: None,
             address_open: false,
             address_for_new_tab: false,
+            address_private: false,
             history,
             bookmark_editor: None,
             recall: Default::default(),
@@ -899,10 +906,10 @@ impl Browser {
     }
 
     /// A page for a tab, with its frames going through `shown`.
-    fn create_page(&self, shown: &Rc<Cell<bool>>, cx: &gpui::App) -> Result<Rc<Page>> {
+    fn create_page(&self, shown: &Rc<Cell<bool>>, private: Option<&Rc<Profile>>, cx: &gpui::App) -> Result<Rc<Page>> {
         let (width, height) = self.page_size.get();
         let sink = TabSink { presenter: self.presenter.clone(), shown: shown.clone() };
-        let page = Page::new(&self.engine, &self.profile, width, height, Box::new(sink))?;
+        let page = Page::new(&self.engine, private.unwrap_or(&self.profile), width, height, Box::new(sink))?;
         // Drawn once its tab is shown.
         page.set_visible(false);
         page.set_scale(self.scale.get());
@@ -912,7 +919,10 @@ impl Browser {
     }
 
     /// Hooks up a tab's page: its requests for new windows and for closing.
-    fn connect_page(&self, id: u64, page: &Page) {
+    /// Windows a private tab opens share its identity, so signing in through
+    /// one works.
+    fn connect_page(&self, id: u64, page: &Page, private: Option<Rc<Profile>>) {
+        let is_private = private.is_some();
         self.connect_dialogs(id, page);
         self.connect_fullscreen(id, page);
         let engine = self.engine.clone();
@@ -927,13 +937,13 @@ impl Browser {
             match request.create(&engine, width, height, Box::new(sink)) {
                 Ok(page) => {
                     page.set_scale(scale.get());
-                    events.borrow_mut().push(PageEvent::Opened { page, shown, opener: id });
+                    events.borrow_mut().push(PageEvent::Opened { page, shown, opener: id, private: private.clone() });
                 }
                 Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
             }
         });
         self.connect_find(id, page);
-        self.connect_permissions(id, page);
+        self.connect_permissions(id, page, is_private);
         let events = self.events.clone();
         page.on_context_menu(move |target| events.borrow_mut().push(PageEvent::Menu { tab: id, target }));
         let events = self.events.clone();
@@ -968,7 +978,7 @@ impl Browser {
         // Each new tab goes on top, so the last address opens first.
         let mut first = None;
         for uri in uris.iter().rev().filter(|uri| !is_screen_uri(uri)) {
-            first = Some(self.open_tab(Some(uri), cx)?);
+            first = Some(self.open_tab(Some(uri), None, cx)?);
         }
         let Some(first) = first else { return Ok(false) };
         self.activate(first, window, cx);
@@ -1001,11 +1011,18 @@ impl Browser {
         cx.notify();
     }
 
-    /// Opens a tab at the top of the open tabs. Doesn't switch to it.
-    fn open_tab(&mut self, uri: Option<&str>, cx: &gpui::App) -> Result<u64> {
+    /// The identity a tab lives in, if it's private.
+    fn private_of(&self, id: u64) -> Option<Rc<Profile>> {
+        self.tab(id)?.private.clone()
+    }
+
+    /// Opens a tab at the top of the open tabs, in `private`'s identity when
+    /// it's given. Doesn't switch to it.
+    fn open_tab(&mut self, uri: Option<&str>, private: Option<Rc<Profile>>, cx: &gpui::App) -> Result<u64> {
         let mut tab = Tab::new(self.take_id());
-        let page = self.create_page(&tab.shown, cx)?;
-        self.connect_page(tab.id, &page);
+        let page = self.create_page(&tab.shown, private.as_ref(), cx)?;
+        self.connect_page(tab.id, &page, private.clone());
+        tab.private = private;
         if let Some(uri) = uri {
             page.load_uri(uri);
             tab.uri = uri.to_string();
@@ -1099,9 +1116,10 @@ impl Browser {
             return;
         }
         let shown = self.tab(id).map(|tab| tab.shown.clone()).unwrap_or_default();
-        match self.create_page(&shown, cx) {
+        let private = self.private_of(id);
+        match self.create_page(&shown, private.as_ref(), cx) {
             Ok(page) => {
-                self.connect_page(id, &page);
+                self.connect_page(id, &page, private);
                 let tab = self.tab_mut(id).expect("checked above");
                 let restored = tab.history.take().is_some_and(|history| page.restore_history(&history));
                 if !restored {
@@ -1177,6 +1195,7 @@ impl Browser {
     fn go_to_typed_address(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let new_tab =
             (self.address_open && std::mem::take(&mut self.address_for_new_tab)) || self.tab(self.active).is_none();
+        let private = std::mem::take(&mut self.address_private);
         self.address_open = false;
         let typed = self.address.read(cx).value().to_string();
         // The address shown, unchanged: load it exactly, not as decoded.
@@ -1194,6 +1213,16 @@ impl Browser {
         }
         if new_tab {
             let mut tab = Tab::new(self.take_id());
+            if private {
+                match self.profile.private() {
+                    Ok(profile) => tab.private = Some(profile),
+                    // Never an ordinary tab in its place.
+                    Err(error) => {
+                        crate::store::tell(format!("Michi couldn't open a private tab: {error:#}"));
+                        return cx.notify();
+                    }
+                }
+            }
             tab.uri = uri;
             let id = tab.id;
             let at = self.pinned_count();
@@ -1305,7 +1334,7 @@ impl Browser {
     fn close(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else { return };
         let was_active = id == self.active;
-        let closed_host = michi_engine::url::host(&self.tabs[index].uri);
+        let closed_host = michi_engine::url::host(&self.tabs[index].uri).filter(|_| !self.tabs[index].is_private());
         if self.tabs[index].pinned.is_some() {
             // Closing a pinned tab only puts its page away.
             let tab = &mut self.tabs[index];
@@ -1317,7 +1346,8 @@ impl Browser {
             }
         } else {
             let mut tab = self.tabs.remove(index);
-            if !tab.uri.is_empty() {
+            // A private tab is gone once closed, with all it had.
+            if !tab.uri.is_empty() && !tab.is_private() {
                 let history = match &tab.page {
                     Some(page) => page.history(),
                     None => tab.history.take(),
@@ -1363,7 +1393,8 @@ impl Browser {
     }
 
     fn toggle_pin(&mut self, id: u64, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(id) else { return };
+        // A pinned tab is kept on disk, which a private one never is.
+        let Some(index) = self.index_of(id).filter(|&at| !self.tabs[at].is_private()) else { return };
         let mut tab = self.tabs.remove(index);
         if tab.pinned.take().is_none() {
             tab.pinned = Some(tab.uri.clone());
@@ -1398,12 +1429,13 @@ impl Browser {
         let events = std::mem::take(&mut *self.events.borrow_mut());
         for event in events {
             match event {
-                PageEvent::Opened { page, shown, opener } => {
+                PageEvent::Opened { page, shown, opener, private } => {
                     let settings = settings::get(cx);
                     page.set_font_sizes(settings.font_size, settings.minimum_font_size);
                     let mut tab = Tab::new(self.take_id());
                     tab.shown = shown;
-                    self.connect_page(tab.id, &page);
+                    self.connect_page(tab.id, &page, private.clone());
+                    tab.private = private;
                     tab.page = Some(Rc::new(page));
                     let id = tab.id;
                     // Next to the tab that opened it, or at the top.
@@ -1415,16 +1447,18 @@ impl Browser {
                     self.activate_behind(id, window, cx);
                 }
                 PageEvent::CloseRequested(id) => self.close(id, window, cx),
-                PageEvent::OpenLink { uri, opener, switch } => match self.open_tab(Some(&uri), cx) {
-                    Ok(id) => {
-                        self.place_next_to(id, opener);
-                        if switch {
-                            self.activate(id, window, cx);
+                PageEvent::OpenLink { uri, opener, switch } => {
+                    match self.open_tab(Some(&uri), self.private_of(opener), cx) {
+                        Ok(id) => {
+                            self.place_next_to(id, opener);
+                            if switch {
+                                self.activate(id, window, cx);
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
+                        Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
                     }
-                    Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
-                },
+                }
                 PageEvent::Menu { tab, target } => {
                     if tab == self.active {
                         self.open_page_menu(tab, target, cx);
@@ -1575,7 +1609,7 @@ impl Browser {
             }
             HistoryEvent::OpenPage(url) => {
                 self.close_screen(window, cx);
-                if let Ok(id) = self.open_tab(Some(url), cx) {
+                if let Ok(id) = self.open_tab(Some(url), None, cx) {
                     self.activate(id, window, cx);
                 }
             }
@@ -1704,6 +1738,13 @@ impl Browser {
         self.address.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
+    /// Opens the address panel for a new private tab, each an identity of
+    /// its own.
+    fn new_private_tab(&mut self, _: &NewPrivateTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.new_tab(&NewTab, window, cx);
+        self.address_private = true;
+    }
+
     /// With no tab to show, the address panel over an empty page: the tab
     /// comes when there's somewhere to go, so the list never holds an empty
     /// one.
@@ -1723,6 +1764,7 @@ impl Browser {
         self.close_find(&CloseFind, window, cx);
         self.address_open = true;
         self.address_for_new_tab = false;
+        self.address_private = false;
         self.recall = Default::default();
         cx.notify();
         self.address.update(cx, |input, cx| {
@@ -1785,10 +1827,38 @@ fn open_profile() -> Result<(Profile, PathBuf)> {
     Ok((Profile::persistent(&data, &cache, &downloads)?, data))
 }
 
+/// What a private tab does, and what it can't, in the address panel and the
+/// privacy panel.
+const PRIVATE_NOTE: &str = "Nothing from this tab is kept: no History, cookies or sign-ins, and extensions can't see it. Closing it deletes everything but files you download and pages you bookmark. Sites and your network can still see your IP address.";
+
+/// The mark of a private tab.
+fn private_mark(size: f32) -> impl IntoElement {
+    svg().path("icons/venetian-mask.svg").size(px(size)).flex_shrink_0().text_color(rgb(PRIVATE))
+}
+
+/// Says beside the address that the tab is private.
+fn private_badge() -> impl IntoElement {
+    div()
+        .mr(px(6.))
+        .h(px(22.))
+        .px(px(7.))
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .gap(px(5.))
+        .rounded(px(5.))
+        .bg(rgb(SELECTED))
+        .text_size(px(12.))
+        .text_color(rgb(PRIVATE))
+        .child(private_mark(13.))
+        .child("Private")
+}
+
 /// What shows with no tab open: the keys that open one, quietly.
 fn empty_screen(can_reopen: bool) -> impl IntoElement {
     let rows = [
         Some(("New tab", "Ctrl+T")),
+        Some(("New private tab", "Ctrl+Shift+P")),
         can_reopen.then_some(("Reopen closed tab", "Ctrl+Shift+T")),
         Some(("Search or enter address", "Ctrl+L")),
     ];
@@ -1999,6 +2069,7 @@ impl Render for Browser {
         let loading = active.is_some_and(|tab| tab.loading);
         let progress = active.map(|tab| tab.progress).unwrap_or_default();
         let security = active.map(|tab| tab.security).unwrap_or_default();
+        let private = active.is_some_and(|tab| tab.is_private());
         let page = self.active_page();
         let can_back = page.as_ref().is_some_and(|p| p.can_go_back());
         let can_forward = page.as_ref().is_some_and(|p| p.can_go_forward());
@@ -2098,7 +2169,10 @@ impl Render for Browser {
                                     cx.listener(|b, _: &gpui::ClickEvent, window, cx| b.toggle_privacy(window, cx)),
                                 )
                         };
-                        field.child(badge).child(self.render_address_path(cx))
+                        field
+                            .child(badge)
+                            .when(private, |field| field.child(private_badge()))
+                            .child(self.render_address_path(cx))
                     }),
             )
             .children(self.render_page_actions(cx))
@@ -2223,6 +2297,7 @@ impl Render for Browser {
                     }
                 }))
                 .on_action(cx.listener(Self::new_tab))
+                .on_action(cx.listener(Self::new_private_tab))
                 .on_action(cx.listener(Self::focus_address))
                 .on_action(cx.listener(Self::toggle_reading))
                 // With a screen over the page, Ctrl+W puts the screen away, as
@@ -2504,6 +2579,7 @@ impl Browser {
                     }))
                     .child(div().when(age.is_some(), |icon| icon.opacity(0.55)).child(tab_icon(tab, 16.)))
                     .child(div().flex_1().min_w_0().truncate().child(tab.label()))
+                    .when(tab.is_private() && age.is_none(), |row| row.child(private_mark(13.)))
                     .when_some(age, |row, age| {
                         // It gives way to the close button when hovered.
                         row.child(
@@ -2751,7 +2827,9 @@ impl Browser {
             })
             .when(web, |menu| menu.child(item("copy-address", "Copy address", TabCommand::CopyAddress)))
             .child(line())
-            .child(item("pin", if tab.pinned.is_some() { "Unpin tab" } else { "Pin tab" }, TabCommand::Pin))
+            .when(!tab.is_private(), |menu| {
+                menu.child(item("pin", if tab.pinned.is_some() { "Unpin tab" } else { "Pin tab" }, TabCommand::Pin))
+            })
             .when(tab.drifted(), |menu| {
                 menu.child(item("back-to-pinned", "Back to pinned page", TabCommand::BackToPinned))
             })
@@ -2770,7 +2848,7 @@ impl Browser {
                 // A put-away page loads again when shown.
                 None => self.activate(id, window, cx),
             },
-            TabCommand::Duplicate => match self.open_tab(Some(&uri), cx) {
+            TabCommand::Duplicate => match self.open_tab(Some(&uri), self.private_of(id), cx) {
                 Ok(copy) => self.place_next_to(copy, id),
                 Err(error) => log::warn!("couldn't open a new tab: {error:#}"),
             },

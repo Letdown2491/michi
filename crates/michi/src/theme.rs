@@ -37,6 +37,8 @@ pub const WARNING: u32 = 0xe0a24a;
 pub const ICON_TILE: u32 = 0xd6d1c5;
 /// A count of blocked requests.
 pub const BLOCKED: u32 = 0xef7a55;
+/// A private tab's mark.
+pub const PRIVATE: u32 = 0xb3a1dc;
 /// Menus, lists and questions shown over everything else.
 pub const POPOVER: u32 = 0x1b1a18;
 pub const POPOVER_LINE: u32 = 0x3a3936;

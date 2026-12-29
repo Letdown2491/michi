@@ -33,6 +33,10 @@ pub(crate) struct HttpsOnly {
 }
 
 impl HttpsOnly {
+    pub(crate) fn enabled(&self) -> bool {
+        self.enabled.get()
+    }
+
     /// The HTTPS address to load instead of `uri`, if it should be upgraded.
     fn upgrade(&self, uri: &str) -> Option<String> {
         if !self.enabled.get() {
@@ -155,6 +159,7 @@ impl Profile {
     /// Whether HTTP addresses are loaded over HTTPS.
     pub fn set_https_only(&self, enabled: bool) {
         self.https.enabled.set(enabled);
+        self.each_private(|private| private.set_https_only(enabled));
     }
 
     /// Makes the HTTPS-only state reachable from the profile's web views.

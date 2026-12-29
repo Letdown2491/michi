@@ -70,6 +70,12 @@ pub struct Tab {
     /// The page holds a frame from another site, which may be what opens
     /// a dialog, as WebKit doesn't say which frame did.
     pub embeds: bool,
+    /// The throwaway identity a private tab lives in, shared with the tabs
+    /// it opens and gone with the last of them. Nothing about the tab is
+    /// written to disk.
+    pub private: Option<Rc<michi_engine::Profile>>,
+    /// A private tab's zoom, which its site isn't remembered by.
+    pub own_zoom: Option<f64>,
     /// The tab's History entry, and the page in it last noted.
     pub entry: Option<i64>,
     pub entry_page: Option<i64>,
@@ -365,6 +371,8 @@ impl Tab {
             read_next: None,
             loads: 0,
             embeds: false,
+            private: None,
+            own_zoom: None,
             entry: None,
             entry_page: None,
             noted: Default::default(),
@@ -390,6 +398,10 @@ impl Tab {
         }
     }
 
+    pub fn is_private(&self) -> bool {
+        self.private.is_some()
+    }
+
     /// A pinned tab that has wandered away from the page it was pinned on.
     pub fn drifted(&self) -> bool {
         match &self.pinned {
@@ -411,7 +423,7 @@ impl Tab {
             || uri != self.uri
             || loading != self.loading
             || (loading && (progress - self.progress).abs() > 0.02);
-        if loading != self.loading {
+        if loading != self.loading && !self.is_private() {
             log::debug!("{} {uri} ({:.0}%)", if loading { "loading" } else { "loaded" }, progress * 100.);
         }
         // Any load but the reading view's own, or another address, leaves it.
@@ -811,7 +823,7 @@ fn session_hash(tabs: &[Tab], active: u64) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     active.hash(&mut hasher);
-    for tab in tabs {
+    for tab in tabs.iter().filter(|tab| !tab.is_private()) {
         let seen = tab.seen.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         (tab.id, &tab.uri, tab.title.as_ref(), tab.pinned.is_some(), tab.history_version, seen, tab.entry)
             .hash(&mut hasher);
@@ -820,7 +832,8 @@ fn session_hash(tabs: &[Tab], active: u64) -> u64 {
 }
 
 fn session_json(tabs: &[Tab], active: u64) -> String {
-    let open: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_none() && !tab.uri.is_empty()).collect();
+    let open: Vec<&Tab> =
+        tabs.iter().filter(|tab| tab.pinned.is_none() && !tab.uri.is_empty() && !tab.is_private()).collect();
     let pinned: Vec<&Tab> = tabs.iter().filter(|tab| tab.pinned.is_some()).collect();
     let active = match (pinned.iter().position(|tab| tab.id == active), open.iter().position(|tab| tab.id == active)) {
         (Some(index), _) => serde_json::json!({ "pinned": index }),
@@ -925,6 +938,24 @@ mod session_tests {
         assert_eq!(session.active, Active::Open(1));
         assert_eq!(parse_session(&session_json(&tabs, 1)).unwrap().active, Active::Pinned(0));
         assert_eq!(parse_session(&session_json(&tabs, 3)).unwrap().active, Active::None);
+    }
+
+    #[test]
+    fn keeps_private_tabs_out_of_the_session() {
+        let dir = std::env::temp_dir().join(format!("michi-private-{}", std::process::id()));
+        let profile = michi_engine::Profile::ephemeral(&dir).unwrap();
+        let mut tabs = [tab(1, "https://a.org/", false), tab(2, "https://secret.org/", false)];
+        tabs[1].private = Some(profile.private().unwrap());
+        assert!(tabs[1].private.as_ref().is_some_and(|private| private.is_private()));
+        let text = session_json(&tabs, 2);
+        assert!(!text.contains("secret") && !text.contains("Title 2"));
+        let session = parse_session(&text).unwrap();
+        assert_eq!((session.open.len(), session.active), (1, Active::None));
+        // Not even a reason to write the file again.
+        let before = session_hash(&tabs, 1);
+        tabs[1].uri = "https://secret.org/more".into();
+        assert_eq!(session_hash(&tabs, 1), before);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
