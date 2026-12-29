@@ -2,6 +2,17 @@
 
 Each release's section becomes its notes on GitHub, so write it before tagging. The header must read `## vX.Y.Z (YYYY-MM-DD)`.
 
+## v0.5.0 (2026-12-28)
+
+Michi now has private tabs that leave nothing behind, and History keeps every page you read.
+
+- **Private tabs.** Ctrl+Shift+P opens one, marked with a small mask. Each starts with no cookies or sign-ins and shares its own only with the tabs it opens. Michi writes nothing about it to disk, and closing it deletes everything but files you downloaded and pages you bookmarked. Sites and your network can still see your IP address, and your system may move some of what's in memory to disk.
+- **Harder to recognise.** Private tabs hide which fonts you have installed, beyond the common ones, and don't send the click reports some links ask for. A site can still go by details such as your screen size, language and time zone.
+- **Extensions stay out of private tabs** unless you let one in: each has an "Allow in private tabs" switch in Settings, under Extensions. One you allow may keep what it sees.
+- **History misses fewer pages.** Pages you left before they finished loading, pages opened quickly one after another, and older pages from a tab you'd used for hours could all go missing. They're now kept, and addresses that never answered no longer show up.
+- **History by day.** Each page is listed under the day you read it, rather than the day you last used its tab. Show more, at the end of the list, goes further back.
+- **No more crash loops.** If Michi crashes soon after opening a page, the next start lists your tabs without opening any, so one bad page can't keep Michi from starting.
+
 ## v0.4.0 (2026-12-26)
 
 Michi can now be your default browser, and extensions can open a side panel.

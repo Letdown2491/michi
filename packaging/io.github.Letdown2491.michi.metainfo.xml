@@ -46,6 +46,11 @@
   </provides>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-12-28">
+      <description>
+        <p>Private tabs that leave nothing behind, a History that keeps every page you read, and no more crash loops.</p>
+      </description>
+    </release>
     <release version="0.4.0" date="2026-12-26">
       <description>
         <p>Michi can now be your default browser, and extensions such as the Sidecar Nostr signer can open a side panel.</p>
